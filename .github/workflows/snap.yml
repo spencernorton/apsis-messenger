@@ -38,12 +38,19 @@ jobs:
         run: |
           sudo snap install lxd
           sudo lxd init --auto
+          # GitHub runners ship Docker with FORWARD DROP, which blocks lxdbr0 egress.
+          sudo iptables -P FORWARD ACCEPT
+          sudo ip6tables -P FORWARD ACCEPT || true
           sudo usermod -a -G lxd "$USER"
           sudo snap install snapcraft --classic
           snapcraft --version
       - name: Pack strictly confined core26 snap
         run: |
-          sg lxd -c 'snapcraft pack --use-lxd --verbosity=brief'
+          sg lxd -c 'snapcraft pack --use-lxd --verbosity=brief' || {
+            log="$(ls -t "$HOME"/.local/state/snapcraft/log/snapcraft-*.log 2>/dev/null | head -n 1 || true)"
+            [ -n "$log" ] && tail -n 120 "$log"
+            exit 1
+          }
           ls -lh apsis-messenger_*.snap
       - name: Verify private libraries and smoke-test snap install
         run: |
