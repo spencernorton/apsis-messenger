@@ -1,0 +1,67 @@
+# Build and smoke-test the strictly confined core26 Ubuntu Snap in LXD.
+# Uses only GitHub-owned actions pinned by full commit SHA.
+name: Snap
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'snap/**'
+      - 'data/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'meson.build'
+      - 'build-aux/**'
+      - '.github/workflows/snap.yml'
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: snap-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-snap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+      - name: Install LXD and Snapcraft
+        run: |
+          sudo snap install lxd
+          sudo lxd init --auto
+          sudo usermod -a -G lxd "$USER"
+          sudo snap install snapcraft --classic
+          snapcraft --version
+      - name: Pack strictly confined core26 snap
+        run: |
+          sg lxd -c 'snapcraft pack --use-lxd --verbosity=brief'
+          ls -lh apsis-messenger_*.snap
+      - name: Verify private libraries and smoke-test snap install
+        run: |
+          set -euo pipefail
+          snap_file="$(ls -1 apsis-messenger_*.snap | head -n 1)"
+          unsquashfs -l "$snap_file" | grep -q 'usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1.2200.4'
+          unsquashfs -l "$snap_file" | grep -q 'usr/lib/x86_64-linux-gnu/apsis-messenger/libtdjson.so.1.8.71'
+          sudo snap install core26 gnome-core26 mesa-2604 gtk-common-themes
+          sudo snap install --dangerous "$snap_file"
+          sudo snap run apsis-messenger --version
+          sudo snap run apsis-messenger --doctor || true
+          sha256sum "$snap_file" > SHA256SUMS.snap.txt
+          cat SHA256SUMS.snap.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: apsis-messenger-snap
+          path: |
+            apsis-messenger_*.snap
+            SHA256SUMS.snap.txt
+          if-no-files-found: error
+          retention-days: 14

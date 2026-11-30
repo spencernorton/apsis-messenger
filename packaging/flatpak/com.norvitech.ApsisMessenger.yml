@@ -97,11 +97,11 @@ modules:
         url: https://download.gnome.org/sources/gtk/4.22/gtk-4.22.4.tar.xz
         sha256: 51bd9f60c7d23a665a556c7364c21fb2e4e282566b3e7e092455e8f910330893
       - type: patch
-        path: ../../build-aux/gtk-reversed-list-4.22.patch
+        path: patches/gtk-reversed-list-4.22.patch
       - type: patch
-        path: ../../build-aux/gtk-gstsink-gl-context-leak-4.22.patch
+        path: patches/gtk-gstsink-gl-context-leak-4.22.patch
       - type: patch
-        path: ../../build-aux/gtk-gstmediafile-play-last-ref-4.22.patch
+        path: patches/gtk-gstmediafile-play-last-ref-4.22.patch
 
   # TDLib 1.8.71 (tdjson shared library only, bounded parallel jobs for low-RAM builders).
   - name: tdlib

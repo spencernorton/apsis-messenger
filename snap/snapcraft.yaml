@@ -89,7 +89,7 @@ parts:
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$CRAFT_PART_INSTALL/opt/apsis-tdlib" \
         -DTD_ENABLE_LTO=OFF
-      cmake --build "$CRAFT_PART_WORK/tdlib-build" --target tdjson -j "${SNAPCRAFT_PARALLEL_BUILD_COUNT:-2}"
+      cmake --build "$CRAFT_PART_WORK/tdlib-build" --target tdjson -j 2
       install -d \
         "$CRAFT_PART_INSTALL/opt/apsis-tdlib/lib/pkgconfig" \
         "$CRAFT_PART_INSTALL/opt/apsis-tdlib/include/td/telegram" \

@@ -1,0 +1,56 @@
+GtkGstSink: release the sink's GStreamer GL context, and keep GDK's EGL display alive.
+
+GTK 4.22.4 creates a GstGLContext per sink (gtk_gst_sink_initialize_gl) and
+never unrefs it, so every destroyed GtkMediaFile leaks a GL context with its
+thread, file descriptors and memory. Backport of three upstream commits:
+
+  9139597a74c5bfad1758a903e349386bd18d9064
+    gtkgstsink: release GL context on disposal (upstream GTK MR 10367)
+  d4fa0b3ba61c1054a9179b8868779c30c9f31d96
+    gstreamer: mark EGL display as foreign (upstream GTK MR 10550, issue #8456)
+  9b8dab93661798cba9f6a25e2779efd5e8fe2e95
+    gstsink: Fix building for Wayland only (upstream GTK MR 10772)
+
+The first one alone is not safe on Wayland: once the context is released, the
+GstGLDisplayWayland is finalized and eglTerminate()s the EGLDisplay GDK renders
+with (issue #8456, a GTK 4.24.1 regression). The second marks that display
+foreign; the third adds the header include it needs on Wayland-only builds.
+All three are in GTK main; gtk-4-24 carries the first two (the second as
+95b7ec19b01c).
+
+diff --git a/gtk/media/gtkgstsink.c b/gtk/media/gtkgstsink.c
+index ab52faa..8a81b30 100644
+--- a/gtk/media/gtkgstsink.c
++++ b/gtk/media/gtkgstsink.c
+@@ -43,7 +43,7 @@
+ #include <gst/d3d12/gstd3d12.h>
+ #endif
+ 
+-#if GST_GL_HAVE_PLATFORM_EGL && (GST_GL_HAVE_WINDOW_WIN32 || GST_GL_HAVE_WINDOW_X11)
++#if GST_GL_HAVE_PLATFORM_EGL && (GST_GL_HAVE_WINDOW_WAYLAND || GST_GL_HAVE_WINDOW_WIN32 || GST_GL_HAVE_WINDOW_X11)
+ #include <gst/gl/egl/gstgldisplay_egl.h>
+ #endif
+ 
+@@ -944,9 +944,14 @@ G_GNUC_END_IGNORE_DEPRECATIONS
+       if (gl_handle)
+         {
+           struct wl_display *wayland_display;
++          gpointer display_ptr;
+ 
+           wayland_display = gdk_wayland_display_get_wl_display (display);
+           self->gst_display = GST_GL_DISPLAY (gst_gl_display_wayland_new_with_display (wayland_display));
++          display_ptr = gst_gl_display_egl_from_gl_display (self->gst_display);
++          g_assert (display_ptr);
++          gst_gl_display_egl_set_foreign (display_ptr, TRUE);
++          gst_object_unref (display_ptr);
+           self->gst_gdk_context = gst_gl_context_new_wrapped (self->gst_display, gl_handle, platform, gl_api);
+         }
+       else
+@@ -1137,6 +1142,7 @@ gtk_gst_sink_dispose (GObject *object)
+ 
+   g_clear_pointer (&self->color_state, gdk_color_state_unref);
+   g_clear_object (&self->paintable);
++  g_clear_object (&self->gst_context);
+   g_clear_object (&self->gst_gdk_context);
+   g_clear_object (&self->gst_display);
+   g_clear_object (&self->gdk_context);
