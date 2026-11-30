@@ -9,6 +9,13 @@ arch="x86_64-linux-gnu"
 private_lib="$SNAP/usr/lib/$arch/apsis-messenger"
 
 export XDG_DATA_DIRS="$SNAP/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+if [ -n "${SNAP_USER_DATA:-}" ]; then
+    export XDG_CONFIG_HOME="$SNAP_USER_DATA/.config"
+    export XDG_DATA_HOME="$SNAP_USER_DATA/.local/share"
+fi
+if [ -n "${SNAP_USER_COMMON:-}" ]; then
+    export XDG_CACHE_HOME="$SNAP_USER_COMMON/.cache"
+fi
 export GSETTINGS_SCHEMA_DIR="$SNAP/usr/share/glib-2.0/schemas"
 export GIO_MODULE_DIR="$SNAP/usr/lib/$arch/gio/modules"
 export LD_LIBRARY_PATH="$private_lib:$SNAP/usr/lib/$arch:$SNAP/usr/lib/$arch/libproxy:$SNAP/usr/lib/$arch/webkitgtk-6.0/injected-bundle:$SNAP/usr/lib/$arch/pulseaudio${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -24,8 +31,26 @@ export FONTCONFIG_FILE="$SNAP/etc/fonts/apsis-messenger.conf"
 xml_path() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
-fontconfig_user="${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig"
-mkdir -p "$fontconfig_user" "${SNAP_USER_COMMON:-$HOME/.cache}/fontconfig"
+# Create directories one level at a time without `mkdir -p` on absolute paths:
+# core26's uutils `mkdir -p` stats ancestors starting from `/` and hits AppArmor
+# EACCES on confined parent directories (such as `/root` or `$HOME/snap`).
+ensure_dir() {
+    [ -d "$1" ] || mkdir "$1"
+}
+if [ -n "${SNAP_USER_DATA:-}" ]; then
+    ensure_dir "$SNAP_USER_DATA/.config"
+    ensure_dir "$SNAP_USER_DATA/.local"
+    ensure_dir "$SNAP_USER_DATA/.local/share"
+fi
+if [ -n "${SNAP_USER_COMMON:-}" ]; then
+    ensure_dir "$SNAP_USER_COMMON/.cache"
+fi
+cfg_base="${XDG_CONFIG_HOME:-$HOME/.config}"
+fontconfig_user="$cfg_base/fontconfig"
+fontconfig_cache="${SNAP_USER_COMMON:-$HOME/.cache}/fontconfig"
+ensure_dir "$cfg_base"
+ensure_dir "$fontconfig_user"
+ensure_dir "$fontconfig_cache"
 {
     echo '<?xml version="1.0"?>'
     echo '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">'
@@ -34,8 +59,8 @@ mkdir -p "$fontconfig_user" "${SNAP_USER_COMMON:-$HOME/.cache}/fontconfig"
         echo "  <dir>$(xml_path "$SNAP_REAL_HOME/.local/share/fonts")</dir>"
         echo "  <dir>$(xml_path "$SNAP_REAL_HOME/.fonts")</dir>"
     fi
-    echo "  <cachedir>$(xml_path "${SNAP_USER_COMMON:-$HOME/.cache}/fontconfig")</cachedir>"
+    echo "  <cachedir>$(xml_path "$fontconfig_cache")</cachedir>"
     echo '</fontconfig>'
-} > "$fontconfig_user/fonts.conf.new" && mv "$fontconfig_user/fonts.conf.new" "$fontconfig_user/fonts.conf"
+} > "$fontconfig_user/fonts.conf.new" && mv -f "$fontconfig_user/fonts.conf.new" "$fontconfig_user/fonts.conf"
 
 exec "$SNAP/usr/bin/apsis-messenger" "$@"
