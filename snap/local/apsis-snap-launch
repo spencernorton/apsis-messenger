@@ -1,0 +1,18 @@
+#!/bin/sh
+# Snap launcher for Apsis Messenger: ensures the private patched GTK 4.22.4
+# and TDLib 1.8.71 libraries take precedence over gnome-platform's stock GTK,
+# exposes staged GStreamer WebRTC/media plugins, and avoids nested WebKitGTK
+# bubblewrap conflicts inside Snap's strict AppArmor/seccomp confinement.
+set -eu
+
+arch="x86_64-linux-gnu"
+private_lib="$SNAP/usr/lib/$arch/apsis-messenger"
+
+export LD_LIBRARY_PATH="$private_lib:$SNAP/usr/lib/$arch${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export GST_PLUGIN_SYSTEM_PATH_1_0="$SNAP/usr/lib/$arch/gstreamer-1.0:$SNAP/gnome-platform/usr/lib/$arch/gstreamer-1.0${GST_PLUGIN_SYSTEM_PATH_1_0:+:$GST_PLUGIN_SYSTEM_PATH_1_0}"
+export GST_PLUGIN_SCANNER="$SNAP/gnome-platform/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+export APSIS_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/resources.gresource"
+export APSIS_UI_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/ui-resources.gresource"
+
+exec "$SNAP/usr/bin/apsis-messenger" "$@"

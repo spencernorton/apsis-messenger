@@ -55,15 +55,19 @@ async fn settle_ui(ms: u64) {
     glib::timeout_future(Duration::from_millis(ms)).await;
 }
 
-fn capture_window_png(
+fn capture_window_png_scaled(
     window: &impl IsA<gtk::Widget>,
     out_path: &Path,
+    scale: f32,
 ) -> Result<(i32, i32), String> {
     let widget = window.as_ref();
     let paintable = gtk::WidgetPaintable::new(Some(widget));
     let w = widget.width().max(paintable.intrinsic_width()).max(1);
     let h = widget.height().max(paintable.intrinsic_height()).max(1);
     let snapshot = gtk::Snapshot::new();
+    if (scale - 1.0).abs() > f32::EPSILON {
+        snapshot.scale(scale, scale);
+    }
     paintable.snapshot(&snapshot, f64::from(w), f64::from(h));
     let node = snapshot
         .to_node()
@@ -72,12 +76,21 @@ fn capture_window_png(
         .native()
         .and_then(|n| n.renderer())
         .ok_or_else(|| "Widget has no realized GSK renderer".to_string())?;
-    let bounds = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+    let pw = ((w as f32) * scale).round().max(1.0) as i32;
+    let ph = ((h as f32) * scale).round().max(1.0) as i32;
+    let bounds = graphene::Rect::new(0.0, 0.0, pw as f32, ph as f32);
     let texture = renderer.render_texture(&node, Some(&bounds));
     texture
         .save_to_png(out_path)
         .map_err(|e| format!("save_to_png failed: {e}"))?;
-    Ok((w, h))
+    Ok((pw, ph))
+}
+
+fn capture_window_png(
+    window: &impl IsA<gtk::Widget>,
+    out_path: &Path,
+) -> Result<(i32, i32), String> {
+    capture_window_png_scaled(window, out_path, 1.0)
 }
 
 fn create_gradient_photo(path: &Path, w: u32, h: u32, palette: u8) -> Result<(), String> {
@@ -4570,26 +4583,7 @@ async fn qa_hero_showcase(
     let style_manager = adw::StyleManager::default();
     let prev_scheme = style_manager.color_scheme();
 
-    // Synthesize a clean indigo/cobalt/amber cover texture for the link preview card.
-    let (cw, ch) = (360usize, 150usize);
-    let mut rgba = vec![0u8; cw * ch * 4];
-    for y in 0..ch {
-        for x in 0..cw {
-            let idx = (y * cw + x) * 4;
-            rgba[idx] = (18 + (x * 46 / cw) + (y * 24 / ch)) as u8;
-            rgba[idx + 1] = (40 + (y * 74 / ch)) as u8;
-            rgba[idx + 2] = (110 + (x * 110 / cw)) as u8;
-            rgba[idx + 3] = 255;
-        }
-    }
-    let cover_tex = gdk::MemoryTexture::new(
-        cw as i32,
-        ch as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &glib::Bytes::from_owned(rgba),
-        cw * 4,
-    )
-    .upcast::<gdk::Texture>();
+    let cover_tex = synthesize_orbital_cover_texture(720, 300);
 
     // Left chats sidebar (synthetic demo chats).
     let chat_list = gtk::ListBox::builder()
@@ -6878,4 +6872,827 @@ fn qa_upload_capture(
             captures.push(json!({"name": file, "ok": false, "error": e}));
         }
     }
+}
+
+/// Synthesize a crisp editorial orbital-horizon cover artwork for synthetic link previews.
+fn synthesize_orbital_cover_texture(w: usize, h: usize) -> gdk::Texture {
+    let mut rgba = vec![0u8; w * h * 4];
+    let wf = w as f32;
+    let hf = h as f32;
+    for y in 0..h {
+        let fy = y as f32 / hf;
+        for x in 0..w {
+            let fx = x as f32 / wf;
+            // Deep twilight navy -> cobalt -> subtle indigo gradient
+            let mut r = 14.0 + 22.0 * fx + 18.0 * fy;
+            let mut g = 24.0 + 38.0 * (1.0 - fy) * 0.5 + 26.0 * fx;
+            let mut b = 58.0 + 78.0 * fx + 34.0 * (1.0 - fy);
+
+            // Warm apsis sunrise glow on the lower-right horizon
+            let dx_glow = (fx - 0.78) * 1.4;
+            let dy_glow = (fy - 0.56) * 2.1;
+            let glow = (-((dx_glow * dx_glow + dy_glow * dy_glow) * 3.8)).exp();
+            r += glow * 215.0;
+            g += glow * 112.0;
+            b += glow * 42.0;
+
+            // Cool cyan-violet atmospheric nebula upper-left
+            let dx_cool = (fx - 0.24) * 1.5;
+            let dy_cool = (fy - 0.30) * 1.9;
+            let cool = (-((dx_cool * dx_cool + dy_cool * dy_cool) * 4.2)).exp();
+            r += cool * 24.0;
+            g += cool * 92.0;
+            b += cool * 135.0;
+
+            // Crisp elliptical orbital arc (apsis trajectory)
+            let ox = (fx - 0.50) * 1.05;
+            let oy = (fy - 0.72) * 1.95;
+            let dist = (ox * ox + oy * oy).sqrt();
+            let ring = (-((dist - 0.58) / 0.0085).powi(2)).exp();
+            r += ring * 235.0;
+            g += ring * 155.0;
+            b += ring * 92.0;
+
+            // Subtle secondary outer arc
+            let ring2 = (-((dist - 0.74) / 0.0065).powi(2)).exp() * 0.42;
+            r += ring2 * 140.0;
+            g += ring2 * 185.0;
+            b += ring2 * 245.0;
+
+            // Bright orbital node dot along the arc
+            let nx = fx - 0.72;
+            let ny = fy - 0.46;
+            let node = (-((nx * nx * 1.8 + ny * ny * 1.8) * 260.0)).exp();
+            r += node * 255.0;
+            g += node * 215.0;
+            b += node * 155.0;
+
+            // Layered minimal mountain-ridge foreground silhouettes
+            let ridge1 = 0.74 + 0.06 * (fx * 5.2 + 0.6).sin() + 0.035 * (fx * 11.4).cos();
+            let ridge2 = 0.84 + 0.045 * (fx * 6.8 + 2.1).sin() + 0.025 * (fx * 14.0).cos();
+            if fy > ridge1 {
+                let blend = ((fy - ridge1) * 40.0).min(1.0);
+                r = r * (1.0 - 0.58 * blend) + 16.0 * 0.58 * blend;
+                g = g * (1.0 - 0.58 * blend) + 22.0 * 0.58 * blend;
+                b = b * (1.0 - 0.58 * blend) + 40.0 * 0.58 * blend;
+            }
+            if fy > ridge2 {
+                let blend = ((fy - ridge2) * 55.0).min(1.0);
+                r = r * (1.0 - 0.78 * blend) + 10.0 * 0.78 * blend;
+                g = g * (1.0 - 0.78 * blend) + 14.0 * 0.78 * blend;
+                b = b * (1.0 - 0.78 * blend) + 26.0 * 0.78 * blend;
+            }
+
+            let idx = (y * w + x) * 4;
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    gdk::MemoryTexture::new(
+        w as i32,
+        h as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(rgba),
+        w * 4,
+    )
+    .upcast::<gdk::Texture>()
+}
+
+/// Synthesize a soft dark studio portrait backdrop texture for the call showcase.
+fn synthesize_studio_call_texture(w: usize, h: usize, warm_variant: bool) -> gdk::Texture {
+    let mut rgba = vec![0u8; w * h * 4];
+    let wf = w as f32;
+    let hf = h as f32;
+    for y in 0..h {
+        let fy = y as f32 / hf;
+        for x in 0..w {
+            let fx = x as f32 / wf;
+            let (mut r, mut g, mut b) = if warm_variant {
+                (22.0 + 18.0 * fx, 26.0 + 18.0 * (1.0 - fy), 42.0 + 28.0 * (1.0 - fx))
+            } else {
+                (16.0 + 14.0 * fx, 22.0 + 18.0 * (1.0 - fy), 38.0 + 30.0 * fx)
+            };
+
+            // Soft bokeh ambient lights
+            let d1 = ((fx - 0.30).powi(2) * 1.4 + (fy - 0.34).powi(2) * 1.8).sqrt();
+            let g1 = (-(d1 * d1 * 5.2)).exp();
+            let d2 = ((fx - 0.72).powi(2) * 1.5 + (fy - 0.28).powi(2) * 1.7).sqrt();
+            let g2 = (-(d2 * d2 * 6.0)).exp();
+            if warm_variant {
+                r += g1 * 120.0 + g2 * 52.0;
+                g += g1 * 64.0 + g2 * 78.0;
+                b += g1 * 38.0 + g2 * 112.0;
+            } else {
+                r += g1 * 38.0 + g2 * 130.0;
+                g += g1 * 88.0 + g2 * 64.0;
+                b += g1 * 138.0 + g2 * 44.0;
+            }
+
+            // Minimal abstract frosted caller silhouette + concentric voice pulse rings
+            let cx = fx - 0.50;
+            let cy = fy - 0.44;
+            let dist_c = (cx * cx * (wf / hf).powi(2) + cy * cy).sqrt();
+            let pulse1 = (-((dist_c - 0.21) / 0.008).powi(2)).exp() * 0.40;
+            let pulse2 = (-((dist_c - 0.29) / 0.007).powi(2)).exp() * 0.22;
+            let pulse3 = (-((dist_c - 0.37) / 0.007).powi(2)).exp() * 0.11;
+            let rings = pulse1 + pulse2 + pulse3;
+            r += rings * 245.0;
+            g += rings * 145.0;
+            b += rings * 78.0;
+
+            // Soft avatar medallion circle
+            if dist_c < 0.145 {
+                let edge = ((0.145 - dist_c) * 90.0).min(1.0);
+                let mr = if warm_variant { 66.0 + 30.0 * (1.0 - fy) } else { 42.0 + 38.0 * fx };
+                let mg = if warm_variant { 108.0 + 25.0 * fx } else { 88.0 + 45.0 * (1.0 - fy) };
+                let mb = if warm_variant { 165.0 } else { 155.0 + 42.0 * fx };
+                r = r * (1.0 - edge) + mr * edge;
+                g = g * (1.0 - edge) + mg * edge;
+                b = b * (1.0 - edge) + mb * edge;
+                // Minimal user head & shoulders emblem inside medallion
+                let head_d = ((fx - 0.50).powi(2) * (wf / hf).powi(2) + (fy - 0.405).powi(2)).sqrt();
+                let body_d = ((fx - 0.50).powi(2) * (wf / hf).powi(2) * 0.75 + (fy - 0.545).powi(2)).sqrt();
+                let glyph = if head_d < 0.041 {
+                    ((0.041 - head_d) * 260.0).clamp(0.0, 1.0)
+                } else if body_d < 0.089 && fy > 0.452 {
+                    let g_edge = ((0.089 - body_d) * 260.0).clamp(0.0, 1.0);
+                    let m_edge = ((0.143 - dist_c) * 260.0).clamp(0.0, 1.0);
+                    g_edge.min(m_edge)
+                } else {
+                    0.0
+                };
+                if glyph > 0.0 {
+                    r = r * (1.0 - glyph * 0.88) + 244.0 * glyph * 0.88;
+                    g = g * (1.0 - glyph * 0.88) + 247.0 * glyph * 0.88;
+                    b = b * (1.0 - glyph * 0.88) + 252.0 * glyph * 0.88;
+                }
+            }
+
+            // Gentle vignette
+            let vig = ((fx - 0.5).powi(2) + (fy - 0.5).powi(2)) * 1.1;
+            let mult = (1.0 - vig * 0.45).max(0.45);
+            let idx = (y * w + x) * 4;
+            rgba[idx] = (r * mult).clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = (g * mult).clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = (b * mult).clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    gdk::MemoryTexture::new(
+        w as i32,
+        h as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(rgba),
+        w * 4,
+    )
+    .upcast::<gdk::Texture>()
+}
+
+/// Captures a curated, store-ready set of 2x HiDPI showcase screenshots (960x600 logical -> 1920x1200 PNG)
+/// demonstrating Apsis Messenger's core Telegram features in both Light and Dark modes.
+pub(crate) fn run_showcase_screenshots(app: &Application, main_window: &ui::Window, out_dir: PathBuf) {
+    let app = app.clone();
+    let main_window = main_window.clone();
+    let _ = std::fs::create_dir_all(&out_dir);
+
+    glib::MainContext::default().spawn_local(clone!(@strong app, @strong main_window => async move {
+        settle_ui(350).await;
+        let style_manager = adw::StyleManager::default();
+        let prev_scheme = style_manager.color_scheme();
+        let settings = gio::Settings::new(config::APP_ID);
+        let _ = settings.set_string("accent-preset", "norvi");
+        let _ = settings.set_string("bubble-theme", "default");
+        let _ = settings.set_int("bubble-radius", 16);
+        let _ = settings.set_int("message-font-size", 15);
+
+        let scale = 2.0_f32;
+        let win_w = 1000;
+        let win_h = 680;
+
+        let build_chat_sidebar = |selected_idx: i32| -> adw::NavigationPage {
+            let chat_list = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::Single)
+                .css_classes(["navigation-sidebar"])
+                .build();
+            let demo_chats = [
+                ("Apsis Design Lab", "Maya: Rich link previews look crisp", "12:41", "3"),
+                ("Linux Desktop Group", "Devon: Wayland smooth scroll landed", "12:18", "7"),
+                ("Alex Rivera", "Secret chat · timer 30s", "11:50", ""),
+                ("Ubuntu Desktop News", "GNOME 50 & GTK 4.22 highlights", "10:15", "2"),
+                ("Release Ops", "Snap & Flatpak builds verified", "09:40", ""),
+                ("Saved Messages", "Draft architecture notes", "Yesterday", ""),
+            ];
+            for (i, (title, sub, time, badge)) in demo_chats.iter().enumerate() {
+                let row_box = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(10)
+                    .margin_top(7)
+                    .margin_bottom(7)
+                    .margin_start(6)
+                    .margin_end(6)
+                    .build();
+                let av = adw::Avatar::builder()
+                    .size(36)
+                    .text(*title)
+                    .show_initials(true)
+                    .build();
+                row_box.append(&av);
+                let text_col = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .spacing(2)
+                    .hexpand(true)
+                    .valign(gtk::Align::Center)
+                    .build();
+                let top_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let name_lbl = gtk::Label::builder()
+                    .label(*title)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["heading"])
+                    .build();
+                let time_lbl = gtk::Label::builder()
+                    .label(*time)
+                    .css_classes(["caption", "dim-label"])
+                    .build();
+                top_row.append(&name_lbl);
+                top_row.append(&time_lbl);
+                let bot_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let sub_lbl = gtk::Label::builder()
+                    .label(*sub)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "dim-label"])
+                    .build();
+                bot_row.append(&sub_lbl);
+                if !badge.is_empty() {
+                    bot_row.append(&gtk::Label::builder().label(*badge).css_classes(["unread-count"]).build());
+                }
+                text_col.append(&top_row);
+                text_col.append(&bot_row);
+                row_box.append(&text_col);
+                chat_list.append(&row_box);
+                if i as i32 == selected_idx {
+                    if let Some(row) = chat_list.row_at_index(selected_idx) {
+                        chat_list.select_row(Some(&row));
+                    }
+                }
+            }
+            let sidebar_toolbar = adw::ToolbarView::new();
+            let sidebar_hb = adw::HeaderBar::builder()
+                .show_end_title_buttons(false)
+                .title_widget(&adw::WindowTitle::new("Apsis Messenger", "Direct · 18 ms"))
+                .build();
+            sidebar_hb.pack_end(&gtk::Button::builder().icon_name("security-high-symbolic").css_classes(["flat"]).build());
+            sidebar_toolbar.add_top_bar(&sidebar_hb);
+            sidebar_toolbar.set_content(Some(&gtk::ScrolledWindow::builder().child(&chat_list).build()));
+            adw::NavigationPage::new(&sidebar_toolbar, "Chats")
+        };
+
+        // 1. Main Telegram Client Showcase (Light + Dark): Forum Topics, Rich Link Preview, Inline Reply Thread
+        {
+            let cover_tex = synthesize_orbital_cover_texture(720, 148);
+            let topics_col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .margin_top(52)
+                .margin_bottom(56)
+                .margin_start(8)
+                .margin_end(8)
+                .build();
+            for (idx, (label, count)) in [
+                ("General", ""),
+                ("UI & Polish", "3"),
+                ("Packaging", ""),
+                ("Privacy & Tor", "2"),
+                ("Releases", ""),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let pill = gtk::ToggleButton::builder()
+                    .active(idx == 1)
+                    .css_classes(["flat", "forum-topic-pill"])
+                    .build();
+                let pbox = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let dot = adw::Avatar::builder().size(20).text(*label).show_initials(true).build();
+                let lbl = gtk::Label::builder().label(*label).xalign(0.0).hexpand(true).build();
+                pbox.append(&dot);
+                pbox.append(&lbl);
+                if !count.is_empty() {
+                    pbox.append(&gtk::Label::builder().label(*count).css_classes(["unread-count"]).build());
+                }
+                pill.set_child(Some(&pbox));
+                topics_col.append(&pill);
+            }
+            let topics_panel = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .css_classes(["forum-topics-panel", "side"])
+                .build();
+            topics_panel.append(&topics_col);
+
+            let msg_col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(8)
+                .margin_top(8)
+                .margin_bottom(10)
+                .margin_start(14)
+                .margin_end(14)
+                .hexpand(true)
+                .vexpand(true)
+                .build();
+            msg_col.add_css_class("chat-history");
+
+            let msg1: ui::MessageBubble = glib::Object::new();
+            msg1.add_css_class("group-solo");
+            msg1.set_halign(gtk::Align::Start);
+            msg1.set_label(
+                "Architecture notes for our native GTK4 Telegram client:\n<a href='https://norvitech.com/apsis-messenger/'>https://norvitech.com/apsis-messenger/</a>"
+                    .to_string(),
+            );
+            let preview_card = ui::LinkPreview::new_qa_preview(
+                "https://norvitech.com/apsis-messenger/",
+                "NorviTech",
+                "Apsis Messenger — Native GTK4 Telegram Client for Linux",
+                "Secret Chats, WebRTC calls, forum topics, inline threads, Mini Apps, and Tor/VLESS routing.",
+                Some(&cover_tex),
+                true,
+            );
+            msg1.set_link_preview(Some(preview_card.upcast_ref()));
+            msg_col.append(&msg1);
+
+            let msg2_wrap = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let msg2: ui::MessageBubble = glib::Object::new();
+            msg2.add_css_class("outgoing");
+            msg2.add_css_class("group-solo");
+            msg2.set_halign(gtk::Align::End);
+            msg2.set_label(
+                "Topics run behind the chrome now, and reactions float directly over chat.".to_string(),
+            );
+            msg2_wrap.append(&msg2);
+            let spine = ui::InlineThread::new_qa_preview(
+                &["Maya", "Devon", "You"],
+                &[
+                    ui::QaThreadReply {
+                        sender_name: "Maya".into(),
+                        body: "Instant startup and butter-smooth scrolling on Wayland.".into(),
+                        time_text: "12:39".into(),
+                        is_outgoing: false,
+                    },
+                    ui::QaThreadReply {
+                        sender_name: "You".into(),
+                        body: "Ready for Ubuntu APT, Snap Store, and Flathub!".into(),
+                        time_text: "12:41 ✓✓".into(),
+                        is_outgoing: true,
+                    },
+                ],
+                true,
+            );
+            msg2_wrap.append(&spine);
+            msg_col.append(&msg2_wrap);
+
+            let chat_scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .vexpand(true)
+                .hexpand(true)
+                .margin_top(48)
+                .margin_bottom(54)
+                .child(&msg_col)
+                .build();
+            let chat_canvas = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .css_classes(["norvi-opaque-canvas"])
+                .build();
+            chat_canvas.append(&chat_scroll);
+
+            let topics_split = adw::OverlaySplitView::builder()
+                .show_sidebar(true)
+                .min_sidebar_width(155.0)
+                .max_sidebar_width(175.0)
+                .sidebar_width_fraction(0.22)
+                .sidebar(&topics_panel)
+                .content(&chat_canvas)
+                .css_classes(["forum-topics-split"])
+                .build();
+
+            let composer_bar = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .css_classes(["toolbar", "composer-bar-surface"])
+                .build();
+            composer_bar.append(&gtk::Button::builder().icon_name("mail-attachment-symbolic").css_classes(["flat"]).build());
+            composer_bar.append(&gtk::Entry::builder().hexpand(true).placeholder_text("Message in UI & Polish…").build());
+            composer_bar.append(&gtk::Button::builder().icon_name("audio-input-microphone-symbolic").css_classes(["flat"]).build());
+
+            let content_toolbar = adw::ToolbarView::builder()
+                .extend_content_to_top_edge(true)
+                .extend_content_to_bottom_edge(true)
+                .content(&topics_split)
+                .build();
+            let content_hb = adw::HeaderBar::builder()
+                .title_widget(&adw::WindowTitle::new("Apsis Design Lab · UI & Polish", "14 members · Telegram Forum"))
+                .build();
+            content_hb.pack_end(&gtk::Button::builder().icon_name("system-search-symbolic").css_classes(["flat"]).build());
+            content_hb.pack_end(&gtk::Button::builder().icon_name("call-start-symbolic").css_classes(["flat"]).build());
+            content_toolbar.add_top_bar(&content_hb);
+            content_toolbar.add_bottom_bar(&composer_bar);
+
+            let split = adw::NavigationSplitView::builder()
+                .min_sidebar_width(245.0)
+                .max_sidebar_width(265.0)
+                .sidebar(&build_chat_sidebar(0))
+                .content(&adw::NavigationPage::new(&content_toolbar, "Chat"))
+                .css_classes(["main-split"])
+                .build();
+
+            let win = adw::Window::builder()
+                .title("Apsis Messenger")
+                .transient_for(&main_window)
+                .default_width(win_w)
+                .default_height(win_h)
+                .content(&split)
+                .build();
+            theme::mark_reading_surface(&win);
+            style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+            let _ = settings.set_string("color-scheme", "dark");
+            win.present();
+            settle_ui(500).await;
+            style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
+            let _ = settings.set_string("color-scheme", "light");
+            win.queue_draw();
+            settle_ui(500).await;
+            if let Err(e) = capture_window_png_scaled(&win, &out_dir.join("main-light.png"), scale) {
+                eprintln!("SHOWCASE_ERR main-light.png: {e}");
+            }
+
+            style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+            let _ = settings.set_string("color-scheme", "dark");
+            win.queue_draw();
+            settle_ui(500).await;
+            if let Err(e) = capture_window_png_scaled(&win, &out_dir.join("main-dark.png"), scale) {
+                eprintln!("SHOWCASE_ERR main-dark.png: {e}");
+            }
+            win.destroy();
+        }
+
+        // 2. Secret Chats & E2EE Key Verification Showcase (Light + Dark)
+        {
+            let sample_key = secret_chat::compute_layer46_key_hash(b"apsis-messenger-showcase-secret-chat-dh-key");
+            let grid = secret_chat::identicon_grid_12x12(&sample_key);
+            let emojis = secret_chat::derive_secret_chat_emojis(&sample_key).join("  ");
+            let hex_fp = secret_chat::format_key_fingerprint_hex(&sample_key);
+
+            let chat_col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(12)
+                .margin_top(16)
+                .margin_bottom(16)
+                .margin_start(16)
+                .margin_end(16)
+                .hexpand(true)
+                .vexpand(true)
+                .build();
+            chat_col.add_css_class("chat-history");
+
+            let banner = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .halign(gtk::Align::Center)
+                .margin_top(4)
+                .margin_bottom(8)
+                .css_classes(["card"])
+                .build();
+            let banner_inner = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .margin_top(10)
+                .margin_bottom(10)
+                .margin_start(16)
+                .margin_end(16)
+                .build();
+            let b_title = gtk::Label::builder().label("End-to-End Encrypted Secret Chat").css_classes(["heading"]).build();
+            let b_sub = gtk::Label::builder()
+                .label("Device-only keys · No cloud sync · Self-destruct timer: 30s")
+                .css_classes(["caption", "dim-label"])
+                .build();
+            banner_inner.append(&b_title);
+            banner_inner.append(&b_sub);
+            banner.append(&banner_inner);
+            chat_col.append(&banner);
+
+            let sm1: ui::MessageBubble = glib::Object::new();
+            sm1.add_css_class("group-solo");
+            sm1.set_halign(gtk::Align::Start);
+            sm1.set_label("Started a Secret Chat from Linux desktop — keys stay strictly on our two devices.".to_string());
+            chat_col.append(&sm1);
+
+            let sm2: ui::MessageBubble = glib::Object::new();
+            sm2.add_css_class("outgoing");
+            sm2.add_css_class("group-solo");
+            sm2.set_halign(gtk::Align::End);
+            sm2.set_label("Identicon and four-emoji fingerprint match on my side. Self-destruct timer is set to 30 seconds.".to_string());
+            chat_col.append(&sm2);
+
+            let sm3: ui::MessageBubble = glib::Object::new();
+            sm3.add_css_class("group-solo");
+            sm3.set_halign(gtk::Align::Start);
+            sm3.set_label("Perfect — sending the signed recovery instructions now.".to_string());
+            chat_col.append(&sm3);
+
+            // Right key-verification inspector pane
+            let inspector = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(12)
+                .margin_top(16)
+                .margin_bottom(16)
+                .margin_start(14)
+                .margin_end(14)
+                .width_request(290)
+                .build();
+            let k_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let k_title = gtk::Label::builder().label("Encryption Key").xalign(0.0).hexpand(true).css_classes(["title-4"]).build();
+            let e2ee_pill = gtk::Label::builder().label("E2EE · L144").css_classes(["call-quality-excellent", "caption"]).build();
+            k_hdr.append(&k_title);
+            k_hdr.append(&e2ee_pill);
+            inspector.append(&k_hdr);
+
+            let identicon = gtk::DrawingArea::builder()
+                .content_width(136)
+                .content_height(136)
+                .halign(gtk::Align::Center)
+                .build();
+            identicon.set_draw_func(move |_, cr, width, height| {
+                let cell = (width.min(height) as f64) / 12.0;
+                for (index, &palette_idx) in grid.iter().enumerate() {
+                    let (r, g, b) = secret_chat::IDENTICON_PALETTE[(palette_idx as usize) & 3];
+                    cr.set_source_rgb(r, g, b);
+                    cr.rectangle((index % 12) as f64 * cell, (index / 12) as f64 * cell, cell + 0.5, cell + 0.5);
+                    let _ = cr.fill();
+                }
+            });
+            let id_frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            id_frame.add_css_class("card");
+            id_frame.set_halign(gtk::Align::Center);
+            id_frame.set_overflow(gtk::Overflow::Hidden);
+            id_frame.append(&identicon);
+            inspector.append(&id_frame);
+
+            let emoji_lbl = gtk::Label::builder().label(&emojis).halign(gtk::Align::Center).css_classes(["call-emoji-pill"]).build();
+            inspector.append(&emoji_lbl);
+
+            let fp_lbl = gtk::Label::builder()
+                .label(&hex_fp)
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .halign(gtk::Align::Center)
+                .css_classes(["monospace", "caption"])
+                .build();
+            inspector.append(&fp_lbl);
+
+            let ttl_labels: Vec<&str> = secret_chat::SECRET_TTL_PRESETS.iter().map(|(_, l)| *l).collect();
+            let ttl_row = adw::ComboRow::builder()
+                .title("Self-Destruct")
+                .model(&gtk::StringList::new(&ttl_labels))
+                .selected(3)
+                .build();
+            let grp = adw::PreferencesGroup::new();
+            grp.add(&ttl_row);
+            inspector.append(&grp);
+
+            let center_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            let chat_canvas = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).css_classes(["norvi-opaque-canvas"]).build();
+            chat_canvas.append(&chat_col);
+            center_row.append(&chat_canvas);
+            center_row.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            center_row.append(&inspector);
+
+            let composer_bar = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .css_classes(["toolbar", "composer-bar-surface"])
+                .build();
+            composer_bar.append(&gtk::Button::builder().icon_name("mail-attachment-symbolic").css_classes(["flat"]).build());
+            composer_bar.append(&gtk::Entry::builder().hexpand(true).placeholder_text("Secret message (auto-deletes in 30s)…").build());
+            composer_bar.append(&gtk::Button::builder().icon_name("audio-input-microphone-symbolic").css_classes(["flat"]).build());
+
+            let sc_toolbar = adw::ToolbarView::new();
+            let sc_hb = adw::HeaderBar::builder()
+                .title_widget(&adw::WindowTitle::new("Alex Rivera", "Secret Chat · End-to-End Encrypted"))
+                .build();
+            sc_hb.pack_end(&gtk::Button::builder().icon_name("channel-secure-symbolic").css_classes(["flat"]).build());
+            sc_toolbar.add_top_bar(&sc_hb);
+            sc_toolbar.set_content(Some(&center_row));
+            sc_toolbar.add_bottom_bar(&composer_bar);
+
+            let split = adw::NavigationSplitView::builder()
+                .min_sidebar_width(245.0)
+                .max_sidebar_width(265.0)
+                .sidebar(&build_chat_sidebar(2))
+                .content(&adw::NavigationPage::new(&sc_toolbar, "Secret Chat"))
+                .css_classes(["main-split"])
+                .build();
+
+            let win = adw::Window::builder()
+                .title("Apsis Messenger — Secret Chats")
+                .transient_for(&main_window)
+                .default_width(win_w)
+                .default_height(win_h)
+                .content(&split)
+                .build();
+            theme::mark_reading_surface(&win);
+            win.present();
+
+            style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
+            let _ = settings.set_string("color-scheme", "light");
+            settle_ui(400).await;
+            let _ = capture_window_png_scaled(&win, &out_dir.join("secret-chats-light.png"), scale);
+
+            style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+            let _ = settings.set_string("color-scheme", "dark");
+            settle_ui(400).await;
+            let _ = capture_window_png_scaled(&win, &out_dir.join("secret-chats-dark.png"), scale);
+            win.destroy();
+        }
+
+        // 3. Privacy & Censorship Circumvention Showcase (Light + Dark)
+        {
+            let grid = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(24)
+                .homogeneous(true)
+                .margin_top(20)
+                .margin_bottom(20)
+                .margin_start(24)
+                .margin_end(24)
+                .build();
+
+            // Left column: Connection & Multi-Protocol Routing
+            let left = gtk::Box::new(gtk::Orientation::Vertical, 18);
+            let built_in = adw::PreferencesGroup::builder()
+                .title("Built-In Connection")
+                .description("Routes Telegram, Mini Apps, and media cleanly")
+                .build();
+            let direct_row = adw::ActionRow::builder().title("Direct").subtitle("Your own internet connection").build();
+            direct_row.add_suffix(&gtk::Label::builder().label("18 ms").css_classes(["dim-label", "numeric"]).build());
+            let tor_row = adw::ActionRow::builder().title("Tor (Managed)").subtitle("Connected · Hides your IP address from Telegram").build();
+            tor_row.add_prefix(&gtk::Image::from_icon_name("security-high-symbolic"));
+            tor_row.add_suffix(&gtk::Label::builder().label("Active").valign(gtk::Align::Center).css_classes(["secret-e2ee-pill", "caption"]).build());
+            let bridge_row = adw::ComboRow::builder()
+                .title("Tor Pluggable Transport")
+                .subtitle("Bypass DPI firewalls where Tor is blocked")
+                .model(&gtk::StringList::new(&["None", "obfs4", "Snowflake"]))
+                .selected(2)
+                .build();
+            built_in.add(&direct_row);
+            built_in.add(&tor_row);
+            built_in.add(&bridge_row);
+            left.append(&built_in);
+
+            let saved = adw::PreferencesGroup::builder()
+                .title("Saved Proxy &amp; Bridge Routes")
+                .description("Top 5 lowest-ping routes appear in the sidebar quick switcher")
+                .build();
+            for (host, kind, ping) in [
+                ("eu-relay.example:443", "VLESS + Reality · sing-box", "34 ms"),
+                ("mtproto.example:443", "Telegram MTProto (Fake TLS)", "48 ms"),
+                ("socks-tls.example:1080", "SOCKS5 over TLS · SSH tunnel", "62 ms"),
+            ] {
+                let r = adw::ActionRow::builder().title(host).subtitle(kind).build();
+                r.add_suffix(&gtk::Label::builder().label(ping).css_classes(["dim-label", "numeric"]).build());
+                saved.add(&r);
+            }
+            left.append(&saved);
+
+            // Right column: Fail-Closed Safety & Anti-Telemetry
+            let right = gtk::Box::new(gtk::Orientation::Vertical, 18);
+            let fail = adw::PreferencesGroup::builder()
+                .title("Fail-Closed Protection")
+                .description("Prevent accidental direct connections when a route drops")
+                .build();
+            let kill = adw::SwitchRow::builder()
+                .title("Never connect directly")
+                .subtitle("Stay offline instead of exposing your real IP")
+                .active(true)
+                .build();
+            let auto_sw = adw::SwitchRow::builder()
+                .title("Switch to next fastest")
+                .subtitle("Fail over automatically after 25s stall")
+                .active(true)
+                .build();
+            fail.add(&kill);
+            fail.add(&auto_sw);
+            right.append(&fail);
+
+            let priv_grp = adw::PreferencesGroup::builder()
+                .title("Privacy &amp; Anti-Telemetry")
+                .description("Local controls with zero analytics or tracking")
+                .build();
+            priv_grp.add(&adw::SwitchRow::builder()
+                .title("Block Channel Sponsored Ads")
+                .subtitle("Hide injected sponsored posts in public channels")
+                .active(true)
+                .build());
+            priv_grp.add(&adw::SwitchRow::builder()
+                .title("Ghost Privacy Mode")
+                .subtitle("Suppress read receipts, typing, and online presence")
+                .active(true)
+                .build());
+            priv_grp.add(&adw::SwitchRow::builder()
+                .title("Auto-Offline on Inactivity")
+                .subtitle("Appear offline after 30 seconds idle")
+                .active(true)
+                .build());
+            priv_grp.add(&adw::ActionRow::builder()
+                .title("Local Passcode Lock")
+                .subtitle("PBKDF2-SHA256 lock screen with notification redaction")
+                .build());
+            right.append(&priv_grp);
+
+            grid.append(&left);
+            grid.append(&right);
+
+            let tv = adw::ToolbarView::new();
+            let hb = adw::HeaderBar::builder()
+                .title_widget(&adw::WindowTitle::new("Privacy & Connection Routing", "Tor · Bridges · VLESS · MTProto · Anti-Telemetry"))
+                .build();
+            tv.add_top_bar(&hb);
+            tv.set_content(Some(&grid));
+
+            let win = adw::Window::builder()
+                .title("Privacy & Connection Routing")
+                .transient_for(&main_window)
+                .default_width(win_w)
+                .default_height(win_h)
+                .content(&tv)
+                .build();
+            win.present();
+
+            style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
+            let _ = settings.set_string("color-scheme", "light");
+            settle_ui(400).await;
+            let _ = capture_window_png_scaled(&win, &out_dir.join("privacy-routing-light.png"), scale);
+
+            style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+            let _ = settings.set_string("color-scheme", "dark");
+            settle_ui(400).await;
+            let _ = capture_window_png_scaled(&win, &out_dir.join("privacy-routing-dark.png"), scale);
+            win.destroy();
+        }
+
+        // 4. Native Encrypted WebRTC Calls Showcase (Dark)
+        {
+            style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+            let _ = settings.set_string("color-scheme", "dark");
+            let remote_tex = synthesize_studio_call_texture(1280, 720, false);
+            let local_tex = synthesize_studio_call_texture(392, 280, true);
+            let cw = ui::CallWindow::new_sandbox_demo(
+                Some(main_window.upcast_ref()),
+                false,
+                Some(&remote_tex),
+                Some(&local_tex),
+            );
+            cw.set_default_size(win_w, win_h);
+            cw.present();
+            settle_ui(500).await;
+            let _ = capture_window_png_scaled(&cw, &out_dir.join("calls-dark.png"), scale);
+            cw.destroy();
+        }
+
+        // 5. Live Bubble Themes & Appearance Customization (Light + Dark)
+        {
+            let prefs: ui::PreferencesWindow = glib::Object::new();
+            prefs.set_transient_for(Some(&main_window));
+            prefs.set_default_size(win_w, win_h);
+            prefs.present();
+            settle_ui(200).await;
+            prefs.set_visible_page_name("appearance");
+            // Clear widget focus so the Appearance tab header stays highlighted cleanly.
+            gtk::prelude::GtkWindowExt::set_focus(&prefs, gtk::Widget::NONE);
+
+            style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
+            let _ = settings.set_string("color-scheme", "light");
+            let _ = settings.set_string("accent-preset", "sky");
+            let _ = settings.set_string("bubble-theme", "telegram");
+            settle_ui(450).await;
+            let _ = capture_window_png_scaled(&prefs, &out_dir.join("themes-light.png"), scale);
+
+            style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+            let _ = settings.set_string("color-scheme", "dark");
+            let _ = settings.set_string("accent-preset", "norvi");
+            let _ = settings.set_string("bubble-theme", "default");
+            settle_ui(450).await;
+            let _ = capture_window_png_scaled(&prefs, &out_dir.join("themes-dark.png"), scale);
+            prefs.destroy();
+        }
+
+        style_manager.set_color_scheme(prev_scheme);
+        let cm = main_window.client_manager_view().client_manager();
+        cm.shutdown().await;
+        main_window.set_hide_on_close(false);
+        main_window.close();
+        app.quit();
+    }));
 }

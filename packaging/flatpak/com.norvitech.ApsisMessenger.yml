@@ -1,0 +1,137 @@
+# Flatpak manifest for Apsis Messenger (com.norvitech.ApsisMessenger).
+#
+# Local build:
+#   flatpak-builder --user --install --force-clean builddir \
+#       packaging/flatpak/com.norvitech.ApsisMessenger.yml
+#
+# Flathub builds run completely offline; Cargo crates are pinned in
+# packaging/flatpak/cargo-sources.json (regenerated via scripts/flatpak-sources.sh).
+id: com.norvitech.ApsisMessenger
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: apsis-messenger
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --talk-name=org.kde.StatusNotifierWatcher
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/app/bin
+  env:
+    CARGO_HOME: /run/build/apsis-messenger/cargo
+    CARGO_NET_OFFLINE: 'true'
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/girepository-1.0
+  - /lib/pkgconfig
+  - /libexec
+  - /share/doc
+  - /share/gir-1.0
+  - /share/gtk-doc
+  - /share/installed-tests
+  - /share/man
+  - /share/pkgconfig
+  - '*.la'
+  - '*.a'
+modules:
+  - name: rlottie
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+      - -Dexample=false
+      - -Dwerror=false
+    sources:
+      - type: git
+        url: https://github.com/Samsung/rlottie.git
+        commit: ea06d2f29ba01b8d06c00a838d107f5e484ae59b
+
+  - name: libshumate
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+      - -Dgtk_doc=false
+      - -Dgir=false
+      - -Dvapi=false
+      - -Ddemos=false
+      - -Dvector_renderer=false
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/libshumate/1.5/libshumate-1.5.5.tar.xz
+        sha256: ce27d88537a37cd5c45959c3bb7cc18c1c18b3d2e663d02bcf46fc66f7414a92
+
+  # Patched GTK 4.22.4 carrying GtkListView:reversed (required for bottom-anchored
+  # Telegram chat history, following Paper Plane's Flathub precedent) plus two
+  # upstreamed GStreamer Wayland GL context leak and playback fixes.
+  - name: gtk
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+      - -Dvulkan=disabled
+      - -Dintrospection=disabled
+      - -Ddocumentation=false
+      - -Dscreenshots=false
+      - -Dman-pages=false
+      - -Dbuild-demos=false
+      - -Dbuild-testsuite=false
+      - -Dbuild-examples=false
+      - -Dbuild-tests=false
+      - -Dmedia-gstreamer=enabled
+      - -Dprint-cpdb=disabled
+      - -Dprint-cups=disabled
+      - -Dbroadway-backend=false
+      - -Dcloudproviders=disabled
+      - -Dtracker=disabled
+      - -Dcolord=disabled
+      - -Dsysprof=disabled
+    cleanup:
+      - /bin/gtk4-*
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/gtk/4.22/gtk-4.22.4.tar.xz
+        sha256: 51bd9f60c7d23a665a556c7364c21fb2e4e282566b3e7e092455e8f910330893
+      - type: patch
+        path: ../../build-aux/gtk-reversed-list-4.22.patch
+      - type: patch
+        path: ../../build-aux/gtk-gstsink-gl-context-leak-4.22.patch
+      - type: patch
+        path: ../../build-aux/gtk-gstmediafile-play-last-ref-4.22.patch
+
+  # TDLib 1.8.71 (tdjson shared library only, bounded parallel jobs for low-RAM builders).
+  - name: tdlib
+    buildsystem: simple
+    build-commands:
+      - cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/app -DTD_ENABLE_LTO=OFF
+      - cmake --build _build --target tdjson -j4
+      - install -Dm644 _build/libtdjson.so.1.8.71 /app/lib/libtdjson.so.1.8.71
+      - ln -sf libtdjson.so.1.8.71 /app/lib/libtdjson.so
+      - install -Dm644 _build/pkgconfig/tdjson.pc /app/lib/pkgconfig/tdjson.pc
+      - install -d /app/include/td/telegram
+      - install -m644 td/telegram/td_json_client.h td/telegram/td_log.h _build/td/telegram/tdjson_export.h /app/include/td/telegram/
+      - install -Dm644 LICENSE_1_0.txt /app/share/licenses/tdlib/LICENSE_1_0.txt
+    sources:
+      - type: archive
+        url: https://github.com/tdlib/td/archive/f10611ee1f03f91ddae8185483a1ccfd3d664668.tar.gz
+        sha256: adf30aca2355566c37c2ce280440fd1fc46688345e54907a679449c117487ce0
+
+  - name: apsis-messenger
+    buildsystem: meson
+    config-opts:
+      - -Dtg_api_id=0
+      - -Dtg_api_hash=
+    sources:
+      - cargo-sources.json
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - dist
+          - builddir
+          - .flatpak-builder

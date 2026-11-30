@@ -216,7 +216,7 @@ mod imp {
             // otherwise engage passcode lock on startup if configured (skipped in QA/smoke).
             let is_isolated_qa = APPLICATION_OPTS
                 .get()
-                .is_some_and(|o| o.smoke_test || o.qa_sandbox_dir.is_some());
+                .is_some_and(|o| o.smoke_test || o.qa_sandbox_dir.is_some() || o.showcase_dir.is_some());
             if !is_isolated_qa && !crate::api_credentials::is_configured() {
                 self.main_stack.set_visible_child_name("api-setup");
                 self.api_id_row.grab_focus();

@@ -1,0 +1,241 @@
+# Apsis Messenger — strictly confined Ubuntu Snap (core26 + GNOME 50 stack).
+# Build: snapcraft pack
+name: apsis-messenger
+title: Apsis Messenger
+base: core26
+adopt-info: apsis-messenger
+icon: data/icons/com.norvitech.ApsisMessenger.svg
+summary: Native GTK4 Telegram client with secret chats, calls, topics, and Tor
+description: |
+  Apsis Messenger is an unofficial native Telegram desktop client for Linux
+  built in Rust with GTK4, Libadwaita, TDLib 1.8.71, and WebKitGTK 6.
+
+  Features:
+  - End-to-end encrypted Secret Chats with Layer 46+ key identicons and self-destruct timers
+  - Native 1:1 and group WebRTC voice and video calls with echo cancellation and local recording
+  - Forum topics with a full-height sidebar and inline expandable reply threads
+  - In-app Telegram Mini Apps running inside WebKitGTK 6 with unified proxy routing
+  - Frameless emoji and reaction animations, rich article link previews, and smooth scrolling
+  - Built-in censorship circumvention: managed Tor (obfs4/Snowflake), VLESS/Reality, Shadowsocks, SSH, SOCKS5, and MTProto proxies with top-5 lowest-ping quick switcher and kill switch
+  - Customisable dark and light bubble themes, chat folders, and multiple accounts
+
+  Zero embedded shared API keys: on first launch, Apsis Messenger guides you
+  through registering your own free personal Telegram api_id and api_hash at
+  my.telegram.org and saves them locally on your computer only.
+license: GPL-3.0-or-later
+grade: stable
+confinement: strict
+website: https://norvitech.com/apsis-messenger/
+source-code: https://github.com/spencernorton/apsis-messenger
+issues: https://github.com/spencernorton/apsis-messenger/issues
+contact: https://github.com/spencernorton/apsis-messenger/discussions
+
+platforms:
+  amd64:
+
+apps:
+  apsis-messenger:
+    command: bin/apsis-snap-launch
+    extensions: [gnome]
+    desktop: usr/share/applications/com.norvitech.ApsisMessenger.desktop
+    common-id: com.norvitech.ApsisMessenger
+    slots: [dbus-apsis-messenger]
+    plugs:
+      - network
+      - network-status
+      - audio-playback
+      - audio-record
+      - camera
+      - screen-inhibit-control
+      - gsettings
+      - home
+      - unity7
+
+slots:
+  dbus-apsis-messenger:
+    interface: dbus
+    bus: session
+    name: com.norvitech.ApsisMessenger
+
+parts:
+  launcher:
+    plugin: dump
+    source: snap/local
+    organize:
+      apsis-snap-launch: bin/apsis-snap-launch
+    override-prime: |
+      craftctl default
+      chmod 755 bin/apsis-snap-launch
+
+  tdlib:
+    plugin: nil
+    source: .
+    build-packages:
+      - ca-certificates
+      - cmake
+      - g++
+      - gperf
+      - libssl-dev
+      - ninja-build
+      - python3
+      - zlib1g-dev
+    override-build: |
+      python3 scripts/source-inputs.py unpack \
+        --cache "$CRAFT_PART_WORK/src-cache" \
+        --name tdlib \
+        --out "$CRAFT_PART_WORK/tdlib-src" > "$CRAFT_PART_WORK/td_dir"
+      td_src="$(cat "$CRAFT_PART_WORK/td_dir")"
+      cmake -S "$td_src" -B "$CRAFT_PART_WORK/tdlib-build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$CRAFT_PART_INSTALL/opt/apsis-tdlib" \
+        -DTD_ENABLE_LTO=OFF
+      cmake --build "$CRAFT_PART_WORK/tdlib-build" --target tdjson -j "${SNAPCRAFT_PARALLEL_BUILD_COUNT:-2}"
+      install -d \
+        "$CRAFT_PART_INSTALL/opt/apsis-tdlib/lib/pkgconfig" \
+        "$CRAFT_PART_INSTALL/opt/apsis-tdlib/include/td/telegram" \
+        "$CRAFT_PART_INSTALL/usr/lib/x86_64-linux-gnu/apsis-messenger"
+      install -m 0644 "$CRAFT_PART_WORK/tdlib-build/libtdjson.so.1.8.71" \
+        "$CRAFT_PART_INSTALL/opt/apsis-tdlib/lib/libtdjson.so.1.8.71"
+      ln -sf libtdjson.so.1.8.71 "$CRAFT_PART_INSTALL/opt/apsis-tdlib/lib/libtdjson.so"
+      install -m 0644 "$CRAFT_PART_WORK/tdlib-build/libtdjson.so.1.8.71" \
+        "$CRAFT_PART_INSTALL/usr/lib/x86_64-linux-gnu/apsis-messenger/libtdjson.so.1.8.71"
+      install -m 0644 "$CRAFT_PART_WORK/tdlib-build/pkgconfig/tdjson.pc" \
+        "$CRAFT_PART_INSTALL/opt/apsis-tdlib/lib/pkgconfig/tdjson.pc"
+      for hdr in \
+        "$td_src/td/telegram/td_json_client.h" \
+        "$td_src/td/telegram/td_log.h" \
+        "$CRAFT_PART_WORK/tdlib-build/td/telegram/tdjson_export.h"; do
+        [ -f "$hdr" ] && install -m 0644 "$hdr" "$CRAFT_PART_INSTALL/opt/apsis-tdlib/include/td/telegram/"
+      done
+    prime:
+      - usr/lib/x86_64-linux-gnu/apsis-messenger/libtdjson.so.1.8.71
+
+  patched-gtk:
+    plugin: nil
+    source: .
+    build-packages:
+      - ca-certificates
+      - gcc
+      - gettext
+      - meson
+      - ninja-build
+      - patch
+      - pkg-config
+      - python3
+      - sassc
+      - libdrm-dev
+      - libegl-dev
+      - libepoxy-dev
+      - libfontconfig-dev
+      - libfribidi-dev
+      - libgbm-dev
+      - libgl-dev
+      - libgles-dev
+      - libgraphene-1.0-dev
+      - libgstreamer1.0-dev
+      - libgstreamer-plugins-base1.0-dev
+      - libgstreamer-plugins-bad1.0-dev
+      - libharfbuzz-dev
+      - libjpeg-dev
+      - libpango1.0-dev
+      - libpng-dev
+      - libtiff-dev
+      - libwayland-bin
+      - libwayland-dev
+      - libx11-dev
+      - libxcursor-dev
+      - libxdamage-dev
+      - libxext-dev
+      - libxfixes-dev
+      - libxi-dev
+      - libxinerama-dev
+      - libxkbcommon-dev
+      - libxrandr-dev
+      - libxrender-dev
+      - wayland-protocols
+    override-build: |
+      python3 scripts/source-inputs.py unpack \
+        --cache "$CRAFT_PART_WORK/src-cache" \
+        --name gtk \
+        --out "$CRAFT_PART_WORK/gtk-src" > "$CRAFT_PART_WORK/gtk_dir"
+      gtk_src="$(cat "$CRAFT_PART_WORK/gtk_dir")"
+      meson setup "$CRAFT_PART_WORK/gtk-build" "$gtk_src" \
+        --prefix="$CRAFT_PART_INSTALL/opt/apsis-gtk" \
+        --buildtype=release \
+        -Dvulkan=disabled -Dintrospection=disabled -Ddocumentation=false \
+        -Dscreenshots=false -Dman-pages=false -Dbuild-demos=false \
+        -Dbuild-testsuite=false -Dbuild-examples=false -Dbuild-tests=false \
+        -Dmedia-gstreamer=enabled -Dprint-cpdb=disabled \
+        -Dprint-cups=disabled -Dbroadway-backend=false \
+        -Dcloudproviders=disabled -Dtracker=disabled -Dcolord=disabled \
+        -Dsysprof=disabled
+      ninja -C "$CRAFT_PART_WORK/gtk-build" -j "${SNAPCRAFT_PARALLEL_BUILD_COUNT:-4}"
+      ninja -C "$CRAFT_PART_WORK/gtk-build" install
+      install -d "$CRAFT_PART_INSTALL/usr/lib/x86_64-linux-gnu/apsis-messenger"
+      install -m 0644 \
+        "$CRAFT_PART_INSTALL/opt/apsis-gtk/lib/x86_64-linux-gnu/libgtk-4.so.1.2200.4" \
+        "$CRAFT_PART_INSTALL/usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1.2200.4"
+      ln -sf libgtk-4.so.1.2200.4 \
+        "$CRAFT_PART_INSTALL/usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1"
+    prime:
+      - usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1.2200.4
+      - usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1
+
+  apsis-messenger:
+    after: [tdlib, patched-gtk]
+    plugin: nil
+    source: .
+    build-packages:
+      - blueprint-compiler
+      - build-essential
+      - cargo
+      - clang
+      - desktop-file-utils
+      - gettext
+      - libadwaita-1-dev
+      - libgio-2.0-dev-bin
+      - libgstreamer1.0-dev
+      - libgstreamer-plugins-base1.0-dev
+      - libgstreamer-plugins-bad1.0-dev
+      - librlottie-dev
+      - libshumate-dev
+      - libsqlite3-dev
+      - libssl-dev
+      - libwebkitgtk-6.0-dev
+      - meson
+      - ninja-build
+      - pkg-config
+      - python3
+      - rustc
+    stage-packages:
+      - curl
+      - ffmpeg
+      - gstreamer1.0-libav
+      - gstreamer1.0-nice
+      - gstreamer1.0-plugins-bad
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
+      - librlottie0-1
+      - libshumate-1.0-1
+      - obfs4proxy
+      - tor
+    override-build: |
+      export PKG_CONFIG_PATH="$CRAFT_STAGE/opt/apsis-tdlib/lib/pkgconfig:$CRAFT_STAGE/opt/apsis-gtk/lib/x86_64-linux-gnu/pkgconfig:${PKG_CONFIG_PATH:-}"
+      export LD_LIBRARY_PATH="$CRAFT_STAGE/opt/apsis-gtk/lib/x86_64-linux-gnu:$CRAFT_STAGE/opt/apsis-tdlib/lib:${LD_LIBRARY_PATH:-}"
+      meson setup "$CRAFT_PART_WORK/build" "$CRAFT_PART_SRC" \
+        --prefix=/usr \
+        --buildtype=release \
+        -Dtg_api_id=0 \
+        -Dtg_api_hash='' \
+        -Dprivate_libdir='$ORIGIN/../lib/x86_64-linux-gnu/apsis-messenger'
+      ninja -C "$CRAFT_PART_WORK/build"
+      DESTDIR="$CRAFT_PART_INSTALL" meson install --no-rebuild -C "$CRAFT_PART_WORK/build"
+      # Strip TryExec so non-Ubuntu desktops where /snap/bin is not in default PATH still show the launcher.
+      sed -i '/^TryExec=/d' "$CRAFT_PART_INSTALL/usr/share/applications/com.norvitech.ApsisMessenger.desktop"
+      version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+      craftctl set version="$version"
+    parse-info:
+      - usr/share/metainfo/com.norvitech.ApsisMessenger.metainfo.xml
+    override-prime: |
+      craftctl default
+      glib-compile-schemas usr/share/glib-2.0/schemas

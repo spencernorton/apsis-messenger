@@ -1,3 +1,13 @@
+apsis-messenger (0.22.1) resolute; urgency=medium
+
+  * Added strictly confined Ubuntu Snap (core26 + gnome) and Flathub Flatpak
+    (org.gnome.Platform 50) packaging definitions and offline Cargo sources.
+  * Updated AppStream metainfo with branding colors, OARS 1.1 ratings,
+    Telegram discovery keywords, and 2x HiDPI feature showcase screenshots.
+  * Polished appearance preview copy for public storefront clarity.
+
+ -- NorviTech <apt@globalentry.systems>  Mon, 30 Nov 2026 14:30:00 +0000
+
 apsis-messenger (0.22.0) resolute; urgency=medium
 
   * First public beta release of Apsis Messenger for Ubuntu 26.04 LTS.
