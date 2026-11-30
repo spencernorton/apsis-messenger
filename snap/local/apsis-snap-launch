@@ -1,18 +1,41 @@
 #!/bin/sh
-# Snap launcher for Apsis Messenger: ensures the private patched GTK 4.22.4
-# and TDLib 1.8.71 libraries take precedence over gnome-platform's stock GTK,
-# exposes staged GStreamer WebRTC/media plugins, and avoids nested WebKitGTK
-# bubblewrap conflicts inside Snap's strict AppArmor/seccomp confinement.
+# Snap launcher for Apsis Messenger (core26 + gpu extension).
+# Ensures private patched GTK 4.22.4 and TDLib 1.8.71 take precedence,
+# wires GTK/Libadwaita/WebKitGTK/GStreamer/Fontconfig paths inside the snap,
+# and avoids nested WebKitGTK bubblewrap conflicts under Snap strict confinement.
 set -eu
 
 arch="x86_64-linux-gnu"
 private_lib="$SNAP/usr/lib/$arch/apsis-messenger"
 
-export LD_LIBRARY_PATH="$private_lib:$SNAP/usr/lib/$arch${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export GST_PLUGIN_SYSTEM_PATH_1_0="$SNAP/usr/lib/$arch/gstreamer-1.0:$SNAP/gnome-platform/usr/lib/$arch/gstreamer-1.0${GST_PLUGIN_SYSTEM_PATH_1_0:+:$GST_PLUGIN_SYSTEM_PATH_1_0}"
-export GST_PLUGIN_SCANNER="$SNAP/gnome-platform/usr/libexec/gstreamer-1.0/gst-plugin-scanner"
+export XDG_DATA_DIRS="$SNAP/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GSETTINGS_SCHEMA_DIR="$SNAP/usr/share/glib-2.0/schemas"
+export GIO_MODULE_DIR="$SNAP/usr/lib/$arch/gio/modules"
+export LD_LIBRARY_PATH="$private_lib:$SNAP/usr/lib/$arch:$SNAP/usr/lib/$arch/libproxy:$SNAP/usr/lib/$arch/webkitgtk-6.0/injected-bundle:$SNAP/usr/lib/$arch/pulseaudio${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export GST_PLUGIN_SYSTEM_PATH_1_0="$SNAP/usr/lib/$arch/gstreamer-1.0${GST_PLUGIN_SYSTEM_PATH_1_0:+:$GST_PLUGIN_SYSTEM_PATH_1_0}"
+export GST_PLUGIN_SCANNER="$SNAP/usr/lib/$arch/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
+export GTK_USE_PORTAL=1
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 export APSIS_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/resources.gresource"
 export APSIS_UI_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/ui-resources.gresource"
+
+export FONTCONFIG_PATH="$SNAP/etc/fonts"
+export FONTCONFIG_FILE="$SNAP/etc/fonts/apsis-messenger.conf"
+xml_path() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+fontconfig_user="${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig"
+mkdir -p "$fontconfig_user" "${SNAP_USER_COMMON:-$HOME/.cache}/fontconfig"
+{
+    echo '<?xml version="1.0"?>'
+    echo '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">'
+    echo '<fontconfig>'
+    if [ -n "${SNAP_REAL_HOME:-}" ]; then
+        echo "  <dir>$(xml_path "$SNAP_REAL_HOME/.local/share/fonts")</dir>"
+        echo "  <dir>$(xml_path "$SNAP_REAL_HOME/.fonts")</dir>"
+    fi
+    echo "  <cachedir>$(xml_path "${SNAP_USER_COMMON:-$HOME/.cache}/fontconfig")</cachedir>"
+    echo '</fontconfig>'
+} > "$fontconfig_user/fonts.conf.new" && mv "$fontconfig_user/fonts.conf.new" "$fontconfig_user/fonts.conf"
 
 exec "$SNAP/usr/bin/apsis-messenger" "$@"

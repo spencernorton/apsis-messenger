@@ -1,5 +1,7 @@
-# Apsis Messenger — strictly confined Ubuntu Snap (core26 + GNOME 50 stack).
-# Build: snapcraft pack
+# Apsis Messenger — strictly confined Ubuntu Snap (core26 + gpu extension).
+# Stages Ubuntu 26.04 LTS Libadwaita 1.9.1 / WebKitGTK 6.0 / GStreamer alongside
+# our private patched GTK 4.22.4 (GtkListView:reversed + GStreamer GL fixes) and
+# TDLib 1.8.71 so GTK/Libadwaita ABIs match Ubuntu 26.04 cleanly.
 name: apsis-messenger
 title: Apsis Messenger
 base: core26
@@ -36,13 +38,18 @@ platforms:
 apps:
   apsis-messenger:
     command: bin/apsis-snap-launch
-    extensions: [gnome]
+    extensions: [gpu]
     desktop: usr/share/applications/com.norvitech.ApsisMessenger.desktop
     common-id: com.norvitech.ApsisMessenger
     slots: [dbus-apsis-messenger]
     plugs:
       - network
       - network-status
+      - desktop
+      - desktop-legacy
+      - wayland
+      - x11
+      - opengl
       - audio-playback
       - audio-record
       - camera
@@ -50,6 +57,7 @@ apps:
       - gsettings
       - home
       - unity7
+      - browser-support
 
 slots:
   dbus-apsis-messenger:
@@ -57,12 +65,23 @@ slots:
     bus: session
     name: com.norvitech.ApsisMessenger
 
+layout:
+  /usr/lib/x86_64-linux-gnu/webkitgtk-6.0:
+    bind: $SNAP/usr/lib/x86_64-linux-gnu/webkitgtk-6.0
+  /usr/lib/x86_64-linux-gnu/libproxy:
+    bind: $SNAP/usr/lib/x86_64-linux-gnu/libproxy
+  /usr/libexec/glycin-loaders:
+    bind: $SNAP/usr/libexec/glycin-loaders
+  /usr/share/glycin-loaders:
+    bind: $SNAP/usr/share/glycin-loaders
+
 parts:
   launcher:
     plugin: dump
     source: snap/local
     organize:
       apsis-snap-launch: bin/apsis-snap-launch
+      fonts.conf: etc/fonts/apsis-messenger.conf
     override-prime: |
       craftctl default
       chmod 755 bin/apsis-snap-launch
@@ -89,7 +108,7 @@ parts:
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$CRAFT_STAGE/opt/apsis-tdlib" \
         -DTD_ENABLE_LTO=OFF
-      cmake --build "$CRAFT_PART_BUILD/tdlib-build" --target tdjson -j 2
+      cmake --build "$CRAFT_PART_BUILD/tdlib-build" --target tdjson -j 3
       install -d \
         "$CRAFT_PART_INSTALL/opt/apsis-tdlib/lib/pkgconfig" \
         "$CRAFT_PART_INSTALL/opt/apsis-tdlib/include/td/telegram" \
@@ -123,14 +142,18 @@ parts:
       - pkg-config
       - python3
       - sassc
+      - libcairo2-dev
       - libdrm-dev
       - libegl-dev
       - libepoxy-dev
       - libfontconfig-dev
       - libfribidi-dev
       - libgbm-dev
+      - libgdk-pixbuf-2.0-dev
+      - libgio-2.0-dev-bin
       - libgl-dev
       - libgles-dev
+      - libglib2.0-dev
       - libgraphene-1.0-dev
       - libgstreamer1.0-dev
       - libgstreamer-plugins-base1.0-dev
@@ -140,6 +163,7 @@ parts:
       - libpango1.0-dev
       - libpng-dev
       - libtiff-dev
+      - libvulkan-dev
       - libwayland-bin
       - libwayland-dev
       - libx11-dev
@@ -196,9 +220,11 @@ parts:
       - gettext
       - libadwaita-1-dev
       - libgio-2.0-dev-bin
+      - libglib2.0-dev-bin
       - libgstreamer1.0-dev
       - libgstreamer-plugins-base1.0-dev
       - libgstreamer-plugins-bad1.0-dev
+      - libgtk-4-dev
       - librlottie-dev
       - libshumate-dev
       - libsqlite3-dev
@@ -209,17 +235,30 @@ parts:
       - pkg-config
       - python3
       - rustc
+      - shared-mime-info
     stage-packages:
+      - adwaita-icon-theme
       - curl
       - ffmpeg
+      - fonts-dejavu-core
+      - glib-networking
+      - gsettings-desktop-schemas
       - gstreamer1.0-libav
       - gstreamer1.0-nice
       - gstreamer1.0-plugins-bad
       - gstreamer1.0-plugins-base
       - gstreamer1.0-plugins-good
+      - libadwaita-1-0
+      - libgtk-4-1
+      - libjavascriptcoregtk-6.0-1
+      - libproxy1v5
       - librlottie0-1
+      - librsvg2-common
       - libshumate-1.0-1
+      - libwebkitgtk-6.0-4
+      - glycin-loaders
       - obfs4proxy
+      - shared-mime-info
       - tor
     override-build: |
       export PKG_CONFIG_PATH="$CRAFT_STAGE/opt/apsis-tdlib/lib/pkgconfig:$CRAFT_STAGE/opt/apsis-gtk/lib/x86_64-linux-gnu/pkgconfig:${PKG_CONFIG_PATH:-}"
@@ -235,10 +274,11 @@ parts:
       DESTDIR="$CRAFT_PART_INSTALL" meson install --no-rebuild -C "$CRAFT_PART_BUILD/meson-build"
       # Strip TryExec so non-Ubuntu desktops where /snap/bin is not in default PATH still show the launcher.
       sed -i '/^TryExec=/d' "$CRAFT_PART_INSTALL/usr/share/applications/com.norvitech.ApsisMessenger.desktop"
-      version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+      version="$(python3 -c 'import os, tomllib; print(tomllib.load(open(os.path.join(os.environ["CRAFT_PART_SRC"], "Cargo.toml"), "rb"))["package"]["version"])')"
       craftctl set version="$version"
     parse-info:
       - usr/share/metainfo/com.norvitech.ApsisMessenger.metainfo.xml
     override-prime: |
       craftctl default
       glib-compile-schemas usr/share/glib-2.0/schemas
+      update-mime-database usr/share/mime

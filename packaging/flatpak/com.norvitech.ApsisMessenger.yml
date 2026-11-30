@@ -12,6 +12,7 @@ runtime-version: '50'
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm21
 command: apsis-messenger
 finish-args:
   - --share=ipc
@@ -22,10 +23,11 @@ finish-args:
   - --device=dri
   - --talk-name=org.kde.StatusNotifierWatcher
 build-options:
-  append-path: /usr/lib/sdk/rust-stable/bin:/app/bin
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm21/bin:/app/bin
   env:
     CARGO_HOME: /run/build/apsis-messenger/cargo
     CARGO_NET_OFFLINE: 'true'
+    LIBCLANG_PATH: /usr/lib/sdk/llvm21/lib
 cleanup:
   - /include
   - /lib/cmake

@@ -58,7 +58,7 @@ jobs:
           snap_file="$(ls -1 apsis-messenger_*.snap | head -n 1)"
           unsquashfs -l "$snap_file" | grep -q 'usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1.2200.4'
           unsquashfs -l "$snap_file" | grep -q 'usr/lib/x86_64-linux-gnu/apsis-messenger/libtdjson.so.1.8.71'
-          sudo snap install core26 gnome-core26 mesa-2604 gtk-common-themes
+          sudo snap install core26 mesa-2604
           sudo snap install --dangerous "$snap_file"
           sudo snap run apsis-messenger --version
           sudo snap run apsis-messenger --doctor || true
