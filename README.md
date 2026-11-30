@@ -6,57 +6,107 @@
 
 <p align="center">
   <strong>A native GTK4 Telegram client for the Linux desktop with secret chats, calls, topics, Mini Apps, and built-in privacy routing.</strong><br>
-  Built in Rust with GTK4, Libadwaita, TDLib 1.8.71, and WebKitGTK 6 for Ubuntu 26.04 LTS (public beta).
+  Built in Rust with GTK4, Libadwaita, TDLib 1.8.71, and WebKitGTK 6 for Ubuntu, GNOME, and Wayland (public beta).
 </p>
 
 <p align="center">
-  <a href="https://norvitech.com"><img alt="NorviTech Suite" src="https://img.shields.io/badge/NorviTech-Suite-FD8024.svg"></a>
+  <a href="https://norvitech.com/apsis-messenger/"><img alt="Website" src="https://img.shields.io/badge/norvitech.com-Apsis%20Messenger-FD8024.svg"></a>
   <a href="https://github.com/spencernorton/apsis-messenger/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/spencernorton/apsis-messenger/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/spencernorton/apsis-messenger/tags"><img alt="Latest release" src="https://img.shields.io/github/v/tag/spencernorton/apsis-messenger?label=release&sort=semver"></a>
-  <a href="https://norvitech.com/#install"><img alt="APT repository" src="https://img.shields.io/badge/apt-Ubuntu%2026.04-e95420.svg?logo=ubuntu&logoColor=white"></a>
+  <a href="https://snapcraft.io/apsis-messenger"><img alt="Snap Store" src="https://img.shields.io/badge/Snap%20Store-apsis--messenger-82BEA0.svg?logo=snapcraft&logoColor=white"></a>
   <a href="COPYING"><img alt="Licence" src="https://img.shields.io/badge/licence-GPL--3.0--or--later-blue.svg"></a>
   <a href="https://buy.stripe.com/8x26oH2U44f65TRe574wM04"><img alt="Donate" src="https://img.shields.io/badge/donate-Stripe-635bff.svg?logo=stripe&logoColor=white"></a>
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png">
-    <img alt="Apsis Messenger showing a forum group with a full-height topics column, inline reply thread spine, rich hyperlink previews, and native GTK4 controls." src="docs/screenshots/hero-light.png" width="900">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+    <img alt="Apsis Messenger Telegram client showing a forum group with a full-height topics column, inline reply thread spine, rich hyperlink previews, and native GTK4 controls." src="docs/screenshots/main-light.png" width="900">
   </picture>
 </p>
 
 *Demonstration state rendered in an isolated sandbox with synthetic messages and fixtures — nothing personal.*
 
-Apsis Messenger is an unofficial native Telegram desktop client for Ubuntu 26.04 LTS (`resolute`) and GNOME Wayland, currently in **public beta** as it approaches a full `v1.0` release. It is a heavily evolved continuation of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) (forked from upstream commit `ab48a3e`), rebuilt around TDLib 1.8.71 with end-to-end encrypted Secret Chats, WebRTC calls, forum topics, inline reply threads, in-app WebKitGTK 6 Mini Apps, and a multi-protocol censorship-circumvention proxy engine. All traffic goes directly to Telegram (or through a proxy/Tor route you configure) with zero telemetry and zero embedded shared API keys.
+**Apsis Messenger** is an unofficial native **Telegram desktop client** for Linux (Ubuntu 26.04 LTS, GNOME, and Wayland), currently in **public beta** as it approaches a full `v1.0` release. It is an actively maintained continuation of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) (forked from upstream commit `ab48a3e`), rebuilt around TDLib 1.8.71 with end-to-end encrypted Secret Chats, WebRTC voice and video calls, forum topics, inline expandable reply threads, in-app WebKitGTK 6 Telegram Mini Apps, and a built-in multi-protocol censorship-circumvention proxy engine. All traffic goes directly to Telegram (or through a proxy/Tor route you configure) with zero telemetry and zero embedded shared API keys.
+
+## Feature tour
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/secret-chats-dark.png">
+        <img alt="End-to-end encrypted Telegram Secret Chat with Layer 46+ key identicon and self-destruct timer" src="docs/screenshots/secret-chats-light.png">
+      </picture>
+      <br><sub><strong>End-to-end encrypted Secret Chats</strong> — Layer 46+ key identicons, 4-emoji verification, and self-destruct timers on Linux desktop.</sub>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/privacy-routing-dark.png">
+        <img alt="Built-in Tor, bridges, VLESS, MTProto proxies, kill switch, and anti-telemetry controls" src="docs/screenshots/privacy-routing-light.png">
+      </picture>
+      <br><sub><strong>Built-in Tor &amp; multi-protocol routing</strong> — Managed Tor (obfs4/Snowflake), VLESS/Reality, MTProto, fail-closed kill switch, and anti-telemetry toggles.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img alt="Native encrypted Telegram WebRTC voice and video calls with live quality indicators" src="docs/screenshots/calls-dark.png">
+      <br><sub><strong>Native WebRTC voice &amp; video calls</strong> — 1:1 and group calls with acoustic echo cancellation, 4-emoji encryption check, and local Opus recording.</sub>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/themes-dark.png">
+        <img alt="Live chat bubble themes and appearance customization in dark and light modes" src="docs/screenshots/themes-light.png">
+      </picture>
+      <br><sub><strong>Live chat bubble themes</strong> — Paired dark and light palettes, custom wallpapers, typography controls, and optional desktop glass chrome.</sub>
+    </td>
+  </tr>
+</table>
 
 ## What it does
 
-**Native GTK4 & Libadwaita chat ergonomics.** Smooth frame-clock mouse-wheel scrolling, muted inline video autoplay, frameless direct-on-chat emoji and reaction animations, rich article cover link previews (including live composer pre-loading), customisable bubble themes, and optional desktop glass chrome when `norvi-window-glass` is installed.
+**Native GTK4 & Libadwaita Telegram ergonomics.** Smooth frame-clock mouse-wheel scrolling, muted inline video autoplay, frameless direct-on-chat emoji and reaction animations, rich article cover link previews (including live composer pre-loading), customisable bubble themes, and optional desktop glass chrome when `norvi-window-glass` is installed.
 
 **End-to-end encrypted Secret Chats & WebRTC calls.** Create and manage TDLib Secret Chats with self-destruct timers and key identicons on Linux desktop, alongside native 1:1 and group WebRTC voice and video calls with acoustic echo cancellation, noise suppression, and private `0600` local Opus call recording.
 
-**Forum topics & inline expandable threads.** Browse forum groups with a seamless full-height topics column and cursor-anchored right-click management (`New Topic`, `Rename`, `Pin`, `Close`, `Delete`). Expand reply threads inline right inside the chat stream with a vertical spine, stacked replier avatars, and a quick-reply pill.
+**Forum topics & inline expandable threads.** Browse Telegram forum groups with a seamless full-height topics column and cursor-anchored right-click management (`New Topic`, `Rename`, `Pin`, `Close`, `Delete`). Expand reply threads inline right inside the chat stream with a vertical spine, stacked replier avatars, and a quick-reply pill.
 
 **In-app Telegram Mini Apps & clean external links.** Run Telegram Web Apps natively inside WebKitGTK 6 with unified proxy routing, theme sync, and `TelegramWebviewProxy` IPC, while opening external hyperlinks in your desktop browser without library path leakage.
 
-**Built-in censorship circumvention & top-5 proxy switcher.** Orchestrate managed Tor (plain, `obfs4`, `snowflake`), VLESS/Reality and Hysteria2 (via optional `sing-box`), Shadowsocks AEAD, SOCKS5-over-TLS, HTTPS CONNECT, SSH dynamic tunnels, and native Telegram SOCKS5/HTTP/MTProto proxies — with a sidebar quick-switcher showing your 5 lowest-ping routes, kill switch, and automatic failover.
+**Built-in censorship circumvention & top-5 proxy switcher.** Orchestrate managed Tor (plain, `obfs4`, `snowflake`), VLESS/Reality and Hysteria2 (via optional `sing-box`), Shadowsocks AEAD, SOCKS5-over-TLS, HTTPS CONNECT, SSH dynamic tunnels, and native Telegram SOCKS5/HTTP/MTProto proxies — with a sidebar quick-switcher showing your 5 lowest-ping routes, fail-closed kill switch, and automatic failover.
 
 **Personal Telegram API key onboarding (zero shared ban risk).** Apsis Messenger ships with zero embedded API keys. On first launch, a guided 60-second setup screen walks you through registering your own free personal `api_id` and `api_hash` at `my.telegram.org` and saves them privately (`0600`) on your machine only.
 
 ## Install
 
-### Ubuntu 26.04 — from the APT repository
+### Ubuntu App Store (Snap)
+
+```bash
+sudo snap install apsis-messenger --beta
+```
+
+*Strictly confined `core26` Snap with bundled patched GTK 4.22.4, TDLib 1.8.71, WebRTC plugins, and managed Tor. Connect optional microphone/camera plugs for calls via Ubuntu App Center or `sudo snap connect apsis-messenger:audio-record && sudo snap connect apsis-messenger:camera`.*
+
+### Ubuntu 26.04 — APT repository
 
 ```bash
 curl -fsSL https://apt.norvitech.com/setup.sh | sudo sh
 sudo apt install apsis-messenger
 ```
 
-*During the public beta soak, new releases land in the opt-in `resolute-candidate` channel first before promoting to `resolute`. You can also download the `.deb` (with `SHA256SUMS.txt`) directly from [GitHub Releases](https://github.com/spencernorton/apsis-messenger/releases).*
+*You can also download the signed `.deb` (with `SHA256SUMS.txt`) directly from [GitHub Releases](https://github.com/spencernorton/apsis-messenger/releases).*
 
-### Other platforms — from source
+### Flatpak (Flathub submission & local build)
 
-Ubuntu 26.04 LTS (`resolute`, `amd64`) is currently the only packaged distribution target; Flatpak packages for Ubuntu 24.04, Fedora, and Arch are planned for `v1.0`. To build natively on Ubuntu 26.04:
+```bash
+flatpak-builder --user --install --force-clean builddir \
+    packaging/flatpak/com.norvitech.ApsisMessenger.yml
+flatpak run com.norvitech.ApsisMessenger
+```
+
+*Flathub submission for `com.norvitech.ApsisMessenger` is tracked in `packaging/flatpak/`.*
+
+### From source (Ubuntu 26.04)
 
 ```bash
 scripts/build-native.sh --apt
@@ -66,6 +116,7 @@ Run `apsis-messenger --doctor` afterwards to verify patched GTK, GStreamer WebRT
 
 ## Documentation
 
+- [Website & overview](https://norvitech.com/apsis-messenger/) — product page, full feature showcase, and install guide.
 - [CHANGELOG.md](CHANGELOG.md) — release history and upgrade notes.
 - [FORK.md](FORK.md) — fork contract, patched GTK 4.22.4 details, and Telegram API credential custody.
 - [docs/message-support.md](docs/message-support.md) — supported Telegram message types and media features.
@@ -96,6 +147,7 @@ Nothing leaves your machine except direct connections to Telegram (and any exter
 ```bash
 cargo test                                                        # unit tests (no display required)
 meson test -C build validate-desktop validate-gschema             # desktop & GSettings schema checks
+appstreamcli validate --pedantic data/com.norvitech.ApsisMessenger.metainfo.xml
 lintian --fail-on error,warning dist/deb/*.deb                    # Debian package lint
 ```
 
@@ -113,6 +165,7 @@ Apsis Messenger is a fork of [Paper Plane](https://github.com/paper-plane-develo
 
 <p align="center">
   <a href="https://github.com/spencernorton/helios">Helios</a> ·
+  <a href="https://github.com/spencernorton/apsis-messenger">Apsis Messenger</a> ·
   <a href="https://github.com/spencernorton/DH-Waypoint">DH-Waypoint</a> ·
   <a href="https://github.com/spencernorton/armiger">Armiger</a> ·
   <a href="https://github.com/spencernorton/arrmes">Arrmes</a> ·

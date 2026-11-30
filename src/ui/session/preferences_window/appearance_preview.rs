@@ -27,7 +27,7 @@ pub(super) const BUBBLE_THEME_TILES: &[(&str, &str)] = &[
 ];
 
 const TEST_MESSAGES: &[&str] = &[
-    "Looks super crisp — Option A sculpted tail + Inter typography!",
+    "Crisp sculpted bubbles and clean typography on Wayland.",
     "Testing live entrance motion right inside Appearance settings.",
     "Try switching Dark/Light or clicking any theme tile below.",
 ];

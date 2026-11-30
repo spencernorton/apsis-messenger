@@ -2,6 +2,15 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.22.1 — 2026-11-30
+
+App Store packaging and storefront metadata release for **Apsis Messenger** (`com.norvitech.ApsisMessenger`).
+
+### Highlights
+- **Ubuntu App Store (Snap) packaging:** Added `snap/snapcraft.yaml` (`core26` + `gnome` extension, strict confinement) bundling private patched GTK 4.22.4, TDLib 1.8.71, GStreamer WebRTC plugins, and managed Tor (`obfs4proxy`).
+- **Flathub (Flatpak) packaging:** Added `packaging/flatpak/com.norvitech.ApsisMessenger.yml` (`org.gnome.Platform` 50), offline `cargo-sources.json`, `flathub.json`, and `scripts/flatpak-sources.sh`.
+- **Storefront AppStream metainfo & HiDPI feature screenshots:** Upgraded `com.norvitech.ApsisMessenger.metainfo.xml` with light/dark branding colours, OARS 1.1 content ratings, Telegram discovery keywords, and 2x HiDPI screenshots covering forum topics, Secret Chats, WebRTC calls, Tor/proxy privacy routing, and bubble themes.
+
 ## 0.22.0 — 2026-11-29
 
 First public beta release of **Apsis Messenger** (`com.norvitech.ApsisMessenger`) for Ubuntu 26.04 LTS (`resolute`).

@@ -43,6 +43,15 @@ mod imp {
             let already_created = self.window.borrow().upgrade().is_some();
             let window = obj.ensure_main_window();
 
+            if let Some(showcase_dir) = APPLICATION_OPTS
+                .get()
+                .and_then(|opts| opts.showcase_dir.clone())
+            {
+                window.present();
+                crate::qa_sandbox::run_showcase_screenshots(&obj, &window, showcase_dir);
+                return;
+            }
+
             if let Some(qa_dir) = APPLICATION_OPTS
                 .get()
                 .and_then(|opts| opts.qa_sandbox_dir.clone())

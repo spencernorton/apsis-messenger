@@ -79,7 +79,8 @@ fn main() -> ! {
         }
 
         let is_isolated_qa = dict.contains("smoke-test")
-            || dict.lookup::<String>("qa-sandbox").ok().flatten().is_some();
+            || dict.lookup::<String>("qa-sandbox").ok().flatten().is_some()
+            || dict.lookup::<String>("showcase-screenshots").ok().flatten().is_some();
         let skip_migration = is_isolated_qa || dict.contains("doctor") || dict.contains("hw-probe");
         if !skip_migration {
             migration::migrate_legacy_state_if_needed();
@@ -165,6 +166,14 @@ fn main() -> ! {
                 }
             }
 
+            if let Ok(Some(showcase_dir)) = dict.lookup::<String>("showcase-screenshots") {
+                application_opts.showcase_dir = Some(PathBuf::from(showcase_dir));
+                app.set_flags(app.flags() | gio::ApplicationFlags::NON_UNIQUE);
+                if let Some(temp) = TEMP_DIR.get() {
+                    application_opts.data_dir = temp.join("showcase-data");
+                }
+            }
+
             match api {
                 Ok(Some(creds)) => {
                     application_opts.client_id = creds.id;
@@ -228,6 +237,7 @@ pub(crate) struct ApplicationOptions {
     pub(crate) background: bool,
     pub(crate) smoke_test: bool,
     pub(crate) qa_sandbox_dir: Option<PathBuf>,
+    pub(crate) showcase_dir: Option<PathBuf>,
     pub(crate) client_id: i32,
     pub(crate) client_secret: Cow<'static, str>,
 }
@@ -239,6 +249,7 @@ impl Default for ApplicationOptions {
             background: false,
             smoke_test: false,
             qa_sandbox_dir: None,
+            showcase_dir: None,
             client_id: config::TG_API_ID,
             client_secret: Cow::Borrowed(config::TG_API_HASH),
         }
@@ -323,6 +334,15 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
         &gettext("Run isolated visual and live WebRTC/media QA sandbox outputting screenshots and JSON report to DIR"),
+        Some("DIR"),
+    );
+
+    app.add_main_option(
+        "showcase-screenshots",
+        glib::Char::from(0),
+        glib::OptionFlags::HIDDEN,
+        glib::OptionArg::String,
+        "Render synthetic store and website showcase screenshots into DIR and exit",
         Some("DIR"),
     );
 
