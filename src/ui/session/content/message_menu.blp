@@ -1,0 +1,138 @@
+using Gtk 4.0;
+
+menu model {
+  section {
+    item {
+      custom: "reactions";
+    }
+
+    item {
+      label: _("_Reply");
+      action: "message-row.reply";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Forward…");
+      action: "message-row.forward";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Edit");
+      action: "message-row.edit";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Select _Messages");
+      action: "message-row.select-message";
+      hidden-when: "action-disabled";
+    }
+  }
+
+  section {
+    item {
+      label: _("Show _Thread / Replies");
+      action: "message-row.view-thread";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("View _Profile");
+      action: "message-row.view-profile";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Seen _By…");
+      action: "message-row.view-read-receipts";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Transcribe _Audio (Local GPU)");
+      action: "message-row.transcribe";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Copy Text");
+      action: "message-row.copy-text";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Copy as _Markdown Quote");
+      action: "message-row.copy-markdown";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Select _Text…");
+      action: "message-row.select-text";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Tra_nslate…");
+      action: "message-row.translate";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Copy Message _Link");
+      action: "message-row.copy-link";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Open");
+      action: "message-row.open";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Save As…");
+      action: "message-row.save-file";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Export _vCard…");
+      action: "message-row.export-vcard";
+      hidden-when: "action-disabled";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Pin Message");
+      action: "message-row.pin";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Unpin Message");
+      action: "message-row.unpin";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("Delete for Ever_yone");
+      action: "message-row.revoke-delete";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Delete for Me");
+      action: "message-row.delete";
+      hidden-when: "action-disabled";
+    }
+  }
+}
+
+PopoverMenu menu {
+  menu-model: model;
+  has-arrow: false;
+}

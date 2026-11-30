@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "inputs": [
+    {
+      "name": "gtk",
+      "version": "4.22.4",
+      "licence": "LGPL-2.1-or-later",
+      "bundle_corresponding_source": true,
+      "filename": "gtk-4.22.4.tar.xz",
+      "url": "https://download.gnome.org/sources/gtk/4.22/gtk-4.22.4.tar.xz",
+      "sha256": "51bd9f60c7d23a665a556c7364c21fb2e4e282566b3e7e092455e8f910330893",
+      "patches": [
+        "build-aux/gtk-reversed-list-4.22.patch",
+        "build-aux/gtk-gstsink-gl-context-leak-4.22.patch",
+        "build-aux/gtk-gstmediafile-play-last-ref-4.22.patch"
+      ]
+    },
+    {
+      "name": "tdlib",
+      "version": "1.8.71",
+      "commit": "f10611ee1f03f91ddae8185483a1ccfd3d664668",
+      "licence": "BSL-1.0",
+      "bundle_corresponding_source": true,
+      "bundle_filename": "tdlib-1.8.71.tar.xz",
+      "filename": "tdlib-1.8.71.tar.gz",
+      "url": "https://github.com/tdlib/td/archive/f10611ee1f03f91ddae8185483a1ccfd3d664668.tar.gz",
+      "sha256": "adf30aca2355566c37c2ce280440fd1fc46688345e54907a679449c117487ce0",
+      "patches": []
+    }
+  ]
+}

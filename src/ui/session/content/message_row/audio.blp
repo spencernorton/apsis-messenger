@@ -1,0 +1,131 @@
+using Gtk 4.0;
+
+template $PaplMessageAudio : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["document", "audio"]
+
+    prefix: Box {
+      orientation: vertical;
+      spacing: 6;
+      margin-top: 2;
+      margin-bottom: 2;
+
+      Box {
+        spacing: 10;
+
+        Button play_button {
+          valign: center;
+          width-request: 40;
+          height-request: 40;
+          tooltip-text: _("Play or pause");
+          styles ["circular", "audio-play-button"]
+
+          Stack play_stack {
+            StackPage {
+              name: "icon";
+              child: Image play_icon {
+                icon-name: "media-playback-start-symbolic";
+                pixel-size: 18;
+              };
+            }
+
+            StackPage {
+              name: "loading";
+              child: Spinner download_spinner {
+                spinning: false;
+                width-request: 18;
+                height-request: 18;
+              };
+            }
+          }
+        }
+
+        Box {
+          hexpand: true;
+          valign: center;
+          orientation: vertical;
+          spacing: 3;
+
+          Box {
+            spacing: 6;
+
+            Label title_label {
+              hexpand: true;
+              xalign: 0;
+              ellipsize: end;
+              max-width-chars: 28;
+              styles ["bold"]
+            }
+
+            Button transcribe_button {
+              valign: center;
+              label: "→A";
+              tooltip-text: _("Transcribe locally on GPU (Parakeet / Whisper — private)");
+              styles ["flat", "transcribe-pill-btn"]
+            }
+
+            Button open_video_button {
+              visible: false;
+              valign: center;
+              icon-name: "camera-video-symbolic";
+              tooltip-text: _("Watch video message");
+              styles ["flat", "circular"]
+            }
+          }
+
+          DrawingArea waveform_area {
+            visible: false;
+            hexpand: true;
+            content-width: 180;
+            content-height: 24;
+          }
+
+          Scale seek_scale {
+            hexpand: true;
+            draw-value: false;
+            adjustment: Adjustment {
+              lower: 0.0;
+              upper: 1.0;
+              value: 0.0;
+              step-increment: 0.02;
+              page-increment: 0.1;
+            };
+          }
+
+          Label time_label {
+            xalign: 0;
+            styles ["numeric", "dim-label", "caption"]
+          }
+        }
+      }
+
+      Revealer transcript_revealer {
+        transition-type: slide_down;
+        reveal-child: false;
+
+        child: Box {
+          spacing: 6;
+          styles ["audio-transcript-card"]
+
+          Label transcript_label {
+            hexpand: true;
+            xalign: 0;
+            wrap: true;
+            wrap-mode: word_char;
+            selectable: true;
+            styles ["small-body"]
+          }
+
+          Button copy_transcript_button {
+            valign: start;
+            icon-name: "edit-copy-symbolic";
+            tooltip-text: _("Copy Transcript");
+            styles ["flat", "circular"]
+          }
+        };
+      }
+    };
+  }
+}

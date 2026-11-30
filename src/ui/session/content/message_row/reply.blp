@@ -1,0 +1,48 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplMessageReply : Widget {
+  overflow: hidden;
+  layout-manager: BoxLayout {
+    spacing: 8;
+  };
+
+  Separator separator {
+    width-request: 3;
+  }
+
+  Image reply_thumb {
+    visible: false;
+    pixel-size: 32;
+    width-request: 32;
+    height-request: 32;
+    overflow: hidden;
+    valign: center;
+
+    styles ["reply-thumb"]
+  }
+
+  Box labels_box {
+    orientation: vertical;
+    valign: center;
+
+    Label sender_label {
+      ellipsize: end;
+      xalign: 0;
+      visible: false;
+
+      styles ["caption-heading"]
+    }
+
+    Label message_label {
+      ellipsize: end;
+      xalign: 0;
+      single-line-mode: true;
+
+      styles [
+          "message",
+          "small-body",
+      ]
+    }
+  }
+}

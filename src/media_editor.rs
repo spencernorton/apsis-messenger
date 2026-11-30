@@ -1,0 +1,241 @@
+use std::fs::OpenOptions;
+use std::io::BufWriter;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::io::Reader as ImageReader;
+
+static EDIT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CropRatio {
+    #[default]
+    Original,
+    Square1x1,
+    Wide16x9,
+    Classic4x3,
+    Portrait4x5,
+}
+
+impl CropRatio {
+    pub(crate) fn from_index(index: u32) -> Self {
+        match index {
+            1 => Self::Square1x1,
+            2 => Self::Wide16x9,
+            3 => Self::Classic4x3,
+            4 => Self::Portrait4x5,
+            _ => Self::Original,
+        }
+    }
+
+    pub(crate) fn ratio(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Original => None,
+            Self::Square1x1 => Some((1, 1)),
+            Self::Wide16x9 => Some((16, 9)),
+            Self::Classic4x3 => Some((4, 3)),
+            Self::Portrait4x5 => Some((4, 5)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PhotoEditSpec {
+    pub rotate_cw_90: u8,
+    pub flip_horizontal: bool,
+    pub flip_vertical: bool,
+    pub crop: CropRatio,
+    pub max_dimension: Option<u32>,
+    pub jpeg_quality: u8,
+}
+
+impl Default for PhotoEditSpec {
+    fn default() -> Self {
+        Self {
+            rotate_cw_90: 0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            crop: CropRatio::Original,
+            max_dimension: None,
+            jpeg_quality: 92,
+        }
+    }
+}
+
+impl PhotoEditSpec {
+    pub(crate) fn is_identity(&self) -> bool {
+        (self.rotate_cw_90 % 4) == 0
+            && !self.flip_horizontal
+            && !self.flip_vertical
+            && self.crop == CropRatio::Original
+            && self.max_dimension.is_none()
+    }
+
+    pub(crate) fn quality_preset(&mut self, index: u32) {
+        match index {
+            1 => {
+                self.max_dimension = Some(1920);
+                self.jpeg_quality = 90;
+            }
+            2 => {
+                self.max_dimension = Some(1280);
+                self.jpeg_quality = 82;
+            }
+            3 => {
+                self.max_dimension = Some(960);
+                self.jpeg_quality = 72;
+            }
+            _ => {
+                self.max_dimension = None;
+                self.jpeg_quality = 92;
+            }
+        }
+    }
+}
+
+fn next_edit_output_path() -> PathBuf {
+    let seq = EDIT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = crate::TEMP_DIR.get().cloned().unwrap_or_else(|| {
+        let dir = std::env::temp_dir().join(format!("apsis-messenger-edit-{}", std::process::id()));
+        let _ = crate::utils::ensure_private_dir(&dir);
+        dir
+    });
+    base.join(format!("edited_photo_{}_{}.jpg", std::process::id(), seq))
+}
+
+pub(crate) fn apply_photo_edits_to_temp(
+    input_path: &str,
+    spec: &PhotoEditSpec,
+) -> Result<(String, i32, i32), String> {
+    let reader = ImageReader::open(input_path)
+        .map_err(|e| format!("Could not open image: {e}"))?
+        .with_guessed_format()
+        .map_err(|e| format!("Could not detect image format: {e}"))?;
+    let mut img = reader
+        .decode()
+        .map_err(|e| format!("Could not decode image: {e}"))?;
+
+    match spec.rotate_cw_90 % 4 {
+        1 => img = img.rotate90(),
+        2 => img = img.rotate180(),
+        3 => img = img.rotate270(),
+        _ => {}
+    }
+
+    if spec.flip_horizontal {
+        img = img.fliph();
+    }
+    if spec.flip_vertical {
+        img = img.flipv();
+    }
+
+    if let Some((rw, rh)) = spec.crop.ratio() {
+        let w = img.width();
+        let h = img.height();
+        if w > 0 && h > 0 {
+            let (crop_w, crop_h) = if u64::from(w) * u64::from(rh) > u64::from(h) * u64::from(rw) {
+                let target_w = ((u64::from(h) * u64::from(rw)) / u64::from(rh)) as u32;
+                (target_w.max(1).min(w), h)
+            } else {
+                let target_h = ((u64::from(w) * u64::from(rh)) / u64::from(rw)) as u32;
+                (w, target_h.max(1).min(h))
+            };
+            let x = (w.saturating_sub(crop_w)) / 2;
+            let y = (h.saturating_sub(crop_h)) / 2;
+            img = img.crop_imm(x, y, crop_w, crop_h);
+        }
+    }
+
+    if let Some(max_dim) = spec.max_dimension {
+        let max_dim = max_dim.max(64);
+        if img.width() > max_dim || img.height() > max_dim {
+            img = img.resize(max_dim, max_dim, FilterType::Lanczos3);
+        }
+    }
+
+    let width = img.width() as i32;
+    let height = img.height() as i32;
+    let rgb = img.to_rgb8();
+    let out_path = next_edit_output_path();
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&out_path)
+        .map_err(|e| format!("Could not create edited image file: {e}"))?;
+    let mut writer = BufWriter::new(file);
+    let quality = spec.jpeg_quality.clamp(55, 100);
+    let mut encoder = JpegEncoder::new_with_quality(&mut writer, quality);
+    encoder
+        .encode_image(&rgb)
+        .map_err(|e| format!("Could not encode edited JPEG: {e}"))?;
+
+    Ok((out_path.to_string_lossy().into_owned(), width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+    use image::RgbImage;
+
+    fn make_test_png(w: u32, h: u32) -> PathBuf {
+        let mut img = RgbImage::new(w, h);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = Rgb([(x % 255) as u8, (y % 255) as u8, 128]);
+        }
+        let path = std::env::temp_dir().join(format!(
+            "messenger_editor_test_{}_{}x{}.png",
+            std::process::id(),
+            w,
+            h
+        ));
+        img.save(&path).expect("save test png");
+        path
+    }
+
+    #[test]
+    fn identity_check_tracks_modifications() {
+        let mut spec = PhotoEditSpec::default();
+        assert!(spec.is_identity());
+        spec.rotate_cw_90 = 4;
+        assert!(spec.is_identity());
+        spec.rotate_cw_90 = 1;
+        assert!(!spec.is_identity());
+        spec.rotate_cw_90 = 0;
+        spec.crop = CropRatio::Square1x1;
+        assert!(!spec.is_identity());
+    }
+
+    #[test]
+    fn rotate_crop_and_resize_dimensions_are_exact() {
+        let src = make_test_png(400, 200);
+        let src_str = src.to_string_lossy().to_string();
+
+        // 90 deg CW swaps 400x200 -> 200x400
+        let spec_rot = PhotoEditSpec {
+            rotate_cw_90: 1,
+            ..Default::default()
+        };
+        let (out1, w1, h1) = apply_photo_edits_to_temp(&src_str, &spec_rot).expect("rotate");
+        assert_eq!((w1, h1), (200, 400));
+        let _ = std::fs::remove_file(out1);
+
+        // 1:1 square crop + 120px max dim -> 120x120
+        let spec_sq = PhotoEditSpec {
+            crop: CropRatio::Square1x1,
+            max_dimension: Some(120),
+            jpeg_quality: 80,
+            ..Default::default()
+        };
+        let (out2, w2, h2) = apply_photo_edits_to_temp(&src_str, &spec_sq).expect("crop+resize");
+        assert_eq!((w2, h2), (120, 120));
+        let _ = std::fs::remove_file(out2);
+        let _ = std::fs::remove_file(src);
+    }
+}

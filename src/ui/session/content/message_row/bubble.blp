@@ -1,0 +1,106 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplMessageBubble {
+  Box box_ {
+    orientation: vertical;
+    spacing: 2;
+
+    Box sender_header_box {
+      orientation: horizontal;
+      spacing: 8;
+      visible: false;
+
+      Label sender_label {
+        styles ["caption-heading"]
+
+        hexpand: true;
+        ellipsize: end;
+        xalign: 0;
+      }
+
+      Label admin_title_label {
+        styles ["caption", "dim-label", "admin-title-badge"]
+
+        halign: end;
+        ellipsize: end;
+        max-width-chars: 24;
+        visible: false;
+      }
+    }
+
+    Label forwarded_label {
+      styles ["caption", "dim-label", "forwarded-header"]
+
+      ellipsize: end;
+      xalign: 0;
+      visible: false;
+    }
+
+    Adw.Bin message_reply_bin {}
+
+    Overlay prefix_overlay {
+      Adw.Bin prefix_bin {}
+
+      [overlay]
+      Box media_indicators_overlay {
+        orientation: horizontal;
+        halign: end;
+        valign: end;
+        can-target: false;
+        margin-end: 8;
+        margin-bottom: 8;
+        visible: false;
+        styles ["media-osd-indicators"]
+      }
+    }
+
+    Adw.Bin suffix_bin {
+      overflow: hidden;
+    }
+
+    $PaplMessageLabel message_label {
+      visible: false;
+    }
+
+    Adw.Bin link_preview_bin {
+      visible: false;
+      margin-top: 6;
+    }
+
+    Box indicators_footer {
+      orientation: horizontal;
+      halign: end;
+      margin-top: 2;
+      styles ["bubble-indicators-footer"]
+
+      $PaplMessageIndicators indicators {
+        halign: end;
+        valign: end;
+      }
+    }
+
+    FlowBox reactions_box {
+      visible: false;
+      halign: start;
+      selection-mode: none;
+      homogeneous: false;
+      max-children-per-line: 6;
+      min-children-per-line: 1;
+      column-spacing: 4;
+      row-spacing: 4;
+      margin-top: 4;
+
+      styles ["reaction-bar"]
+    }
+
+    Box inline_keyboard_box {
+      visible: false;
+      orientation: vertical;
+      spacing: 4;
+      margin-top: 6;
+
+      styles ["inline-keyboard-box"]
+    }
+  }
+}

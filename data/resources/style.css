@@ -1,0 +1,1980 @@
+.regular {
+  font-weight: normal;
+}
+
+.bold {
+  font-weight: bold;
+}
+
+.italic {
+  font-size: 0.8em;
+}
+
+.small-body {
+  font-size: 10pt;
+}
+
+/* NOTE: The default `accent` class produces
+ * a semi-transparent color with separators.
+ */
+.opaque-accent {
+  background: @accent_color;
+}
+
+chatfoldericon .unread-mask {
+  border-radius: 9999px;
+  background-color: @window_bg_color;
+  padding: 1px;
+}
+
+headerbar .two-line-window-title {
+  padding: 0 9px;
+  margin: -1px 0;
+}
+
+headerbar .unread-label {
+  border-radius: 9999px;
+  background-color: @dark_2;
+  color: @accent_fg_color;
+  padding: 0 4px;
+  font-size: x-small;
+  font-weight: bold;
+  font-feature-settings: "tnum";
+}
+
+chatfoldericon .unread-label {
+  border-radius: 9999px;
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  padding: 0 4px;
+  font-size: smaller;
+  font-weight: bold;
+  font-feature-settings: "tnum";
+}
+
+chatfolderbar .navigation-tabbar {
+  margin: -3px 5px;
+}
+
+chatfolderbar .navigation-tabbar row {
+  margin: 0 1px;
+  padding: 0;
+}
+
+chatfolderbar .navigation-tabbar row chatfolderrow {
+  padding: 6px;
+}
+
+.unread-count {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  border-radius: 9999px;
+  padding: 2px 6px;
+  font-size: small;
+  font-weight: bold;
+  font-feature-settings: "tnum";
+}
+
+.selected-avatar avatar {
+  border: 2px solid @accent_bg_color;
+}
+
+.blue-checkmark {
+  color: @light_1;
+  border-radius: 9999px;
+  border: solid @accent_bg_color 2px;
+  background-color: @accent_bg_color;
+}
+
+.online-indicator-mask {
+  border-radius: 9999px;
+  background-color: @window_bg_color;
+  padding: 7px;
+}
+
+.online-indicator-dot {
+  border-radius: 9999px;
+  background-color: @green_4;
+  padding: 5px;
+}
+
+chatlist row > widget {
+  padding: 6px 0;
+}
+
+chatlist row minithumbnail {
+  border-radius: 3px;
+}
+
+chatlist row .unread-mention-count {
+  color: @accent_fg_color;
+  background-color: @accent_bg_color;
+  font-size: smaller;
+  font-weight: bold;
+  min-width: 1.7em;
+  border-radius: 9999px;
+  padding: 2px 0px;
+}
+
+chatlist row .unread-count {
+  font-size: smaller;
+}
+
+chatlist row .unread-count-unmuted {
+  background-color: @accent_bg_color;
+}
+
+chatlist row .unread-count-muted {
+  background-color: @light_5;
+}
+
+sidebarsearch listview.results-list > row {
+  /* Keep in sync with button height */
+  min-height: 34px;
+}
+
+sidebarsearch listview.results-list > row > widget > sidebarsearchitemrow {
+  margin: 6px 0;
+}
+
+sidebarsearchitemrow {
+  border-spacing: 12px;
+}
+
+listview.chat-history {
+  background: transparent;
+  padding: 6px 14px;
+}
+
+listview.chat-history > row {
+  margin: 1px 2px;
+  border-radius: 9px;
+}
+
+/* Consecutive message cluster vertical rhythm */
+listview.chat-history > row .grouped-with-older {
+  margin-top: 0;
+}
+
+listview.chat-history > row > widget > *:not(.grouped-with-older) {
+  margin-top: 5px;
+}
+
+/* Values for the cairo renderer */
+.fallback {
+  background: @view_bg_color;
+}
+
+.fallback messagebubble:not(.outgoing) {
+  background: #f0f0f0;
+}
+
+.fallback .event-row {
+  background: transparent;
+  color: currentColor;
+}
+/* End of values for cairo renderer */
+
+button.scroll-to-bottom {
+  min-width: 42px;
+  min-height: 42px;
+  background-color: @headerbar_bg_color;
+  color: @window_fg_color;
+  border: 1px solid alpha(@window_fg_color, 0.16);
+  box-shadow: 0 3px 10px 0 alpha(black, 0.28);
+  margin: 0;
+}
+
+button.scroll-to-bottom:hover {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  border-color: @accent_bg_color;
+}
+
+messagebubble {
+  background: white;
+  border-radius: 16px;
+  box-shadow: 0 1px 2px alpha(black, 0.14);
+}
+
+messagebubble.outgoing {
+  background-color: #d6e9ff;
+}
+
+messagebubble:not(.outgoing):dir(ltr),
+messagebubble.outgoing:dir(rtl) {
+  margin-left: 7px;
+  margin-right: 38px;
+}
+
+messagebubble.outgoing:dir(ltr),
+messagebubble:not(.outgoing):dir(rtl) {
+  margin-left: 38px;
+  margin-right: 7px;
+}
+
+messagebubble.outgoing link,
+messagebubble.outgoing messagereply label.message {
+  color: @window_fg_color;
+}
+
+messagebubble messageindicators {
+  opacity: 0.7;
+}
+
+messagebubble > box {
+  padding: 9px 13px 8px;
+}
+
+/* === Chat bubble animations (v0.17.0: Snappy, Spring, Calm, Reactions & Jump Shimmer) === */
+@keyframes bubble-enter-snappy-out {
+  from {
+    opacity: 0;
+    transform: translate(8px, 12px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bubble-enter-snappy-in {
+  from {
+    opacity: 0;
+    transform: translate(-8px, 10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bubble-enter-spring-out {
+  0% {
+    opacity: 0;
+    transform: translate(12px, 20px) scale(0.86);
+  }
+  62% {
+    opacity: 1;
+    transform: translate(-1px, -2px) scale(1.028);
+  }
+  84% {
+    transform: translate(0px, 1px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bubble-enter-spring-in {
+  0% {
+    opacity: 0;
+    transform: translate(-12px, 16px) scale(0.88);
+  }
+  64% {
+    opacity: 1;
+    transform: translate(1px, -1px) scale(1.022);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes bubble-enter-calm {
+  from {
+    opacity: 0;
+    transform: translate(0px, 5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes react-pop-snappy {
+  from {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes react-pop-spring {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.16);
+  }
+  82% {
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes bubble-jump-shimmer {
+  0% {
+    box-shadow: 0 0 0 0 alpha(@accent_bg_color, 0);
+  }
+  25% {
+    box-shadow: 0 0 0 3px alpha(@accent_bg_color, 0.85);
+  }
+  65% {
+    box-shadow: 0 0 0 3px alpha(@accent_bg_color, 0.85);
+  }
+  100% {
+    box-shadow: 0 0 0 0 alpha(@accent_bg_color, 0);
+  }
+}
+
+messagebubble.anim-enter-snappy.outgoing,
+.anim-enter-snappy.outgoing {
+  animation: bubble-enter-snappy-out 195ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+
+messagebubble.anim-enter-snappy:not(.outgoing),
+.anim-enter-snappy:not(.outgoing) {
+  animation: bubble-enter-snappy-in 205ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+
+messagebubble.anim-enter-spring.outgoing,
+.anim-enter-spring.outgoing {
+  animation: bubble-enter-spring-out 310ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+messagebubble.anim-enter-spring:not(.outgoing),
+.anim-enter-spring:not(.outgoing) {
+  animation: bubble-enter-spring-in 300ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+messagebubble.anim-enter-calm,
+.anim-enter-calm {
+  animation: bubble-enter-calm 150ms ease-out forwards;
+}
+
+button.reaction-pill.anim-react-snappy {
+  animation: react-pop-snappy 160ms cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+}
+
+button.reaction-pill.anim-react-spring {
+  animation: react-pop-spring 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+button.reaction-pill.anim-react-calm {
+  animation: bubble-enter-calm 140ms ease-out forwards;
+}
+
+messagebubble.jump-highlight,
+.jump-highlight {
+  animation: bubble-jump-shimmer 950ms ease-in-out;
+}
+
+/* === Appearance Settings Live Preview & Theme Swatch Tiles === */
+.appearance-preview-card {
+  border-radius: 14px;
+  border: 1px solid alpha(@window_fg_color, 0.12);
+  padding: 10px 12px 12px;
+}
+
+.appearance-preview-header {
+  margin-bottom: 2px;
+}
+
+.appearance-preview-title {
+  font-size: 12px;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+button.appearance-preview-btn {
+  min-height: 26px;
+  padding: 2px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.appearance-preview-day {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 10px;
+  border-radius: 999px;
+  background-color: alpha(black, 0.30);
+  color: rgba(255, 255, 255, 0.88);
+  margin: 0 0 4px;
+}
+
+.appearance-preview-avatar {
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 999px;
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.appearance-preview-bubble {
+  padding: 7px 12px 7px;
+}
+
+.appearance-preview-sender {
+  font-size: 12px;
+  font-weight: 700;
+  color: @accent_color;
+  margin-bottom: 2px;
+}
+
+.appearance-preview-meta {
+  font-size: 10.5px;
+  opacity: 0.66;
+  font-feature-settings: "tnum";
+  margin-top: 2px;
+}
+
+.appearance-preview-reply {
+  padding: 4px 8px 4px 9px;
+  margin: 2px 0 5px;
+  border-radius: 7px;
+  border-left: 3px solid alpha(currentColor, 0.72);
+  background-color: alpha(currentColor, 0.14);
+}
+
+.appearance-preview-reply-name {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.appearance-preview-reply-body {
+  font-size: 12px;
+  opacity: 0.84;
+}
+
+.appearance-preview-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-feature-settings: "tnum";
+  background-color: alpha(@accent_bg_color, 0.28);
+  border: 1px solid alpha(@accent_bg_color, 0.65);
+}
+
+.bubble-theme-tile {
+  padding: 7px;
+  border-radius: 12px;
+  border: 2px solid transparent;
+  background-color: alpha(@window_fg_color, 0.05);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.bubble-theme-tile:hover {
+  background-color: alpha(@window_fg_color, 0.09);
+}
+
+.bubble-theme-tile.active {
+  border-color: @accent_bg_color;
+  background-color: alpha(@accent_bg_color, 0.12);
+}
+
+.bubble-theme-tile-canvas {
+  border-radius: 8px;
+  padding: 7px 7px;
+  min-height: 50px;
+}
+
+.bubble-theme-tile-bar {
+  min-height: 11px;
+  border-radius: 6px;
+}
+
+.bubble-theme-tile-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  margin-top: 5px;
+}
+
+.typography-specimen-card {
+  border-radius: 12px;
+  padding: 12px 14px;
+  border: 1px solid alpha(@window_fg_color, 0.10);
+  background-color: alpha(@window_fg_color, 0.05);
+}
+
+.typography-specimen-meta {
+  font-size: 11.5px;
+  opacity: 0.68;
+  margin-bottom: 6px;
+}
+
+messagebubble.location map {
+  border-radius: 14px;
+}
+
+messagebubble.location map,
+messagebubble.venue map {
+  margin: -6px -10px 4px -10px;
+}
+
+messagebubble.location.live-location map,
+messagebubble.venue map {
+  border-radius: 14px 14px 0 0;
+}
+
+messagebubble.location map .license,
+messagebubble.venue map .license {
+  border-radius: 9999px;
+  margin: 3px 6px 0 0;
+  padding: 1px 6px;
+}
+
+window.location map .license,
+window.venue map .license {
+  border-radius: 9999px;
+  margin: 0 6px 6px 0;
+  padding: 1px 6px;
+}
+
+messagebubble.location map .marker,
+window.location map .marker {
+  color: @red_3;
+}
+
+messagebubble.venue map iconmapmarker .icon {
+  border-radius: 9999px;
+  padding: 12px;
+  margin-top: 4px;
+  background-color: @light_2;
+  color: @dark_3;
+  -gtk-icon-size: 24px;
+}
+
+messagebubble.location map avatarmapmarker .hull,
+messagebubble.venue map iconmapmarker .hull,
+messagebubble.venue map .marker,
+window.venue map .marker,
+window.location map avatarmapmarker .hull {
+  color: @accent_bg_color;
+}
+
+messagebubble.outgoing.location circularprogressbar {
+  color: @accent_bg_color;
+}
+
+messagebubble.location .suffix,
+messagebubble.venue .suffix {
+  margin-top: 9px;
+}
+
+messagebubble.venue .suffix {
+  margin-bottom: 3px;
+}
+
+messagebubble.document {
+  min-width: 220px;
+}
+
+messagebubble.document .file {
+  margin: 3px 0;
+}
+
+messagebubble.document .sender {
+  margin-bottom: 3px;
+}
+
+messagebubble.document .file > overlay {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+messagebubble.document .file > overlay > statusindicator > image {
+  padding: 12px;
+}
+
+messagebubble.document .file > overlay > statusindicator {
+  color: @accent_color;
+  transition: opacity 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  border-radius: 9999px;
+}
+
+messagebubble.document.outgoing .file > overlay > statusindicator {
+  /* depends on bubble color */
+  color: #79c271;
+}
+
+statusindicator > loadingindicator {
+  margin: 2px;
+}
+
+messagebubble.document .file:hover > overlay > statusindicator {
+  opacity: 0.85;
+}
+
+messagebubble.document .file:active > overlay > statusindicator {
+  opacity: 0.7;
+}
+
+messagebubble.document .file.with-thumbnail > overlay > statusindicator {
+  background-color: alpha(black, 0.6);
+  color: white;
+}
+
+messagebubble.document .file.with-thumbnail > overlay {
+  min-width: 60px;
+  min-height: 60px;
+}
+
+messagebubble.document .file.with-thumbnail > overlay > picture {
+  border-radius: 6px;
+  opacity: 1;
+}
+
+messagebubble.media > box {
+  padding: 4px 4px 5px 4px;
+}
+
+messagebubble.media.media-frameless > box {
+  padding: 2px;
+}
+
+messagebubble.media mediapicture {
+  min-width: 120px;
+  min-height: 80px;
+  margin: 0;
+  border-radius: 13px;
+}
+
+messagebubble.media > box > box:not(.media-osd-indicators),
+messagebubble.media > box > label,
+messagebubble.media > box > messagelabel,
+messagebubble.media > box > flowbox,
+messagebubble.media > box > messagelabel {
+  padding-top: 4px;
+  padding-bottom: 2px;
+}
+
+messagebubble.media.with-sender > box > box:first-child,
+messagebubble.media.with-forwarded > box > label.forwarded-header {
+  padding-top: 4px;
+}
+
+messagebubble.media.with-sender mediapicture,
+messagebubble.media.with-forwarded mediapicture,
+messagebubble.media.with-reply mediapicture,
+messagebubble.location.with-sender map,
+messagebubble.location.with-reply map,
+messagebubble.venue.with-sender map,
+messagebubble.venue.with-reply map {
+  border-top-right-radius: 8px;
+  border-top-left-radius: 8px;
+  margin-top: 3px;
+}
+
+.media-osd-indicators {
+  background-color: rgba(10, 12, 16, 0.62);
+  color: #ffffff;
+  border-radius: 9999px;
+  padding: 2px 8px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+.media-osd-indicators messageindicators {
+  opacity: 1;
+  color: #ffffff;
+}
+
+messagebubble.document .file.with-thumbnail > overlay > picture {
+  border-radius: 6px;
+}
+
+messagebubble.document .file > overlay > picture {
+  transition: filter 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+messagebubble.document .file.with-thumbnail:hover > overlay > picture {
+  filter: brightness(1.04);
+}
+
+messagebubble.document .file.with-thumbnail:active > overlay > picture {
+  filter: brightness(1.08);
+}
+
+messagebubble.media.with-label mediapicture {
+  border-bottom-right-radius: 8px;
+  border-bottom-left-radius: 8px;
+  margin-bottom: 4px;
+}
+
+messageindicators image {
+  -gtk-icon-size: 14px;
+}
+
+messagesticker messageindicators,
+.osd-indicator {
+  background-color: alpha(black, 0.52);
+  color: white;
+  opacity: 1; /* Reset opacity from message bubble */
+  border-radius: 9999px;
+  padding: 2px 7px;
+}
+
+.bubble-indicators-footer {
+  padding-top: 1px;
+}
+
+.admin-title-badge {
+  font-size: 8.5pt;
+  font-weight: 600;
+  opacity: 0.72;
+  padding-left: 6px;
+}
+
+.topic-general-icon {
+  font-weight: 800;
+  font-size: 11pt;
+  opacity: 0.72;
+}
+
+.topic-unread-badge {
+  font-size: 8pt;
+  padding: 1px 5px;
+  min-height: 16px;
+}
+
+button.forum-topic-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+button.forum-topic-pill:checked {
+  background-color: alpha(@accent_bg_color, 0.22);
+  color: @accent_color;
+  font-weight: 600;
+}
+
+button.forum-topic-pill:focus-visible {
+  outline: 2px solid @accent_color;
+  outline-offset: -2px;
+}
+
+/* Forum topics as a side list: full-width rows beside the conversation */
+.forum-topics-panel.side button.forum-topic-pill {
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.forum-topics-panel.side button.forum-topic-pill:hover:not(:checked) {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+messageindicators,
+.osd-indicator {
+  font-size: 8pt;
+  font-feature-settings: "tnum";
+}
+
+messagebubble messagereply {
+  margin: 2px 0 6px;
+  padding: 4px 10px 5px 0;
+  border-radius: 7px;
+  background-color: alpha(currentColor, 0.14);
+}
+
+messagesticker messagereply {
+  background-color: alpha(currentColor, 0.14);
+  border-radius: 7px;
+  padding: 4px 10px 5px 0;
+}
+
+messagereply {
+  border-spacing: 8px;
+}
+
+messagereply separator {
+  min-width: 3px;
+  border-radius: 2px;
+  background-color: currentColor;
+}
+
+messagereply image.reply-thumb {
+  border-radius: 5px;
+}
+
+/* Keep reply preview body crisp instead of inheriting the sender accent color. */
+messagereply label.message {
+  color: @window_fg_color;
+  opacity: 0.86;
+}
+
+messagesticker {
+  border-spacing: 6px;
+}
+
+.event-row {
+  background-color: alpha(black, 0.2);
+  font-size: smaller;
+  font-weight: bold;
+  color: white;
+  border-radius: 9999px;
+  padding: 3px 6px;
+}
+
+.sender-text-red {
+  color: #c03d33;
+}
+
+.sender-text-orange {
+  color: #ce671b;
+}
+
+.sender-text-violet {
+  color: #8544d6;
+}
+
+.sender-text-green {
+  color: #4fad2d;
+}
+
+.sender-text-cyan {
+  color: #2996ad;
+}
+
+.sender-text-blue {
+  color: #168acd;
+}
+
+.sender-text-pink {
+  color: #cd4073;
+}
+
+/* Placeholder */
+.message-entry > overlay > label {
+  margin: 0 9px;
+}
+
+.message-entry > overlay > entry > image {
+  margin-bottom: 9px;
+}
+
+.message-entry > overlay > entry {
+  padding: 0 9px;
+  background-color: mix(@window_bg_color, @window_fg_color, 0.08);
+  box-shadow: inset 0 0 0 1px alpha(@window_fg_color, 0.09);
+}
+
+.message-entry > overlay > entry > scrolledwindow > scrollbar {
+  box-shadow: none;
+  background: none;
+}
+
+.message-entry > overlay > entry > scrolledwindow > scrollbar slider {
+  min-height: 0;
+}
+
+.message-entry > overlay > entry > scrolledwindow > textview {
+  background: none;
+  color: inherit;
+}
+
+.qr-code:disabled {
+  filter: opacity(0.5);
+}
+
+contactrow {
+  border-spacing: 9px;
+  margin: 6px 0;
+}
+
+window.chat-info .main-page {
+  margin: 12px;
+  border-spacing: 6px;
+}
+
+window.chat-info .main-page > avatar {
+  margin-bottom: 6px;
+}
+
+window.chat-info .main-page > list {
+  margin-top: 12px;
+}
+
+.small-pill {
+  border-radius: 18px;
+}
+
+splitbutton.small-pill:dir(ltr) > button,
+splitbutton.small-pill:dir(rtl) > menubutton > button {
+  border-top-left-radius: 18px;
+  border-bottom-left-radius: 18px;
+}
+
+splitbutton.small-pill:dir(rtl) > button,
+splitbutton.small-pill:dir(ltr) > menubutton > button {
+  border-top-right-radius: 18px;
+  border-bottom-right-radius: 18px;
+}
+
+messagebubble.audio {
+  min-width: 250px;
+}
+
+messagebubble.audio button.audio-play-button {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+messagebubble.audio scale {
+  padding: 2px 0;
+}
+
+messagebubble.audio scale trough {
+  min-height: 4px;
+}
+
+messagebubble.audio scale slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: -4px;
+}
+
+.video-play-badge {
+  background-color: alpha(black, 0.55);
+  color: white;
+  border-radius: 9999px;
+}
+
+window.media-viewer {
+  background-color: #0f1115;
+  color: #f3f4f6;
+}
+
+window.media-viewer headerbar {
+  background-color: #161920;
+  color: #f3f4f6;
+}
+
+.forwarded-header {
+  margin-bottom: 2px;
+}
+
+/* Reactions as in Telegram: a compact chip, the emoji at 20px (a custom
+   emoji as its animated sticker) and the count; your own in the accent. */
+.reaction-bar flowboxchild {
+  padding: 0;
+}
+
+@keyframes emoji-tap-bounce {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.22);
+  }
+  72% {
+    transform: scale(0.95);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.anim-emoji-tap {
+  animation: emoji-tap-bounce 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.emoji-cat-pill {
+  min-height: 26px;
+  min-width: 28px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+button.reaction-pill {
+  min-height: 28px;
+  min-width: 0;
+  padding: 0 10px 0 6px;
+  border-radius: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  background-color: alpha(currentColor, 0.10);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms ease;
+}
+
+button.reaction-pill .reaction-emoji {
+  font-size: 18px;
+}
+
+button.reaction-pill:hover {
+  background-color: alpha(currentColor, 0.16);
+  transform: scale(1.06);
+}
+
+button.reaction-pill.chosen {
+  background-color: alpha(@accent_bg_color, 0.30);
+  box-shadow: inset 0 0 0 1px @accent_bg_color;
+  color: @accent_color;
+}
+
+messagebubble.outgoing button.reaction-pill.chosen {
+  background-color: alpha(@accent_bg_color, 0.40);
+}
+
+/* One to three emoji and nothing else: large, without a bubble, the time on
+   a small dark badge (text.rs sets `emoji-only`). */
+messagebubble.emoji-only {
+  background: none;
+  box-shadow: none;
+  border: none;
+}
+
+messagebubble.emoji-only messageindicators {
+  background-color: alpha(black, 0.45);
+  color: white;
+  border-radius: 9px;
+  padding: 1px 7px;
+}
+
+/* Quick reactions on top of the message menu, as in Telegram Desktop:
+   32px cells, the hovered one scales to 1.24 over 200ms. A scaled cell
+   overhangs by 4px, which the menu's own 6px inner padding absorbs. */
+popover.menu box.reaction-strip {
+  padding: 4px 0;
+  margin-bottom: 2px;
+}
+
+popover.menu box.reaction-strip.opening {
+  animation: reaction-strip-in 150ms ease-out;
+}
+
+@keyframes reaction-strip-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+button.reaction-strip-cell {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 9999px;
+  font-size: 20px;
+  background: none;
+  box-shadow: none;
+  transition: transform 200ms ease-in-out;
+}
+
+button.reaction-strip-cell:hover {
+  transform: scale(1.24);
+}
+
+button.reaction-strip-cell:active {
+  transform: scale(1.12);
+}
+
+button.reaction-strip-cell.chosen {
+  background-color: alpha(@accent_bg_color, 0.24);
+}
+
+button.reaction-strip-cell:focus-visible {
+  outline: 2px solid @accent_color;
+  outline-offset: -2px;
+}
+
+/* One cell wide, so the grid of all reactions below lines up with the strip. */
+button.reaction-strip-more {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 9999px;
+}
+
+popover.menu box.reaction-strip flowboxchild {
+  padding: 0;
+}
+
+button.reaction-picker-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 2px;
+  border-radius: 9999px;
+  font-size: 15pt;
+}
+
+button.reaction-picker-btn.chosen {
+  background-color: alpha(@accent_bg_color, 0.24);
+}
+
+.pinned-banner {
+  padding: 4px 8px;
+  background-color: @headerbar_bg_color;
+  border-bottom: 1px solid @borders;
+}
+
+.pinned-banner-jump {
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.pinned-accent-bar {
+  min-width: 3px;
+  border-radius: 2px;
+  background-color: @accent_bg_color;
+}
+
+messagebubble.poll {
+  min-width: 260px;
+}
+
+button.poll-option-button {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background-color: alpha(currentColor, 0.06);
+}
+
+button.poll-option-button:hover {
+  background-color: alpha(currentColor, 0.12);
+}
+
+.poll-result-row progressbar trough {
+  min-height: 6px;
+  border-radius: 9999px;
+}
+
+.poll-result-row progressbar.poll-chosen progress {
+  background-color: @accent_bg_color;
+}
+
+.poll-result-row progressbar.poll-correct progress {
+  background-color: @success_color;
+}
+
+.poll-result-row progressbar.poll-wrong progress {
+  background-color: @error_color;
+}
+
+.poll-explanation {
+  padding-top: 4px;
+  border-top: 1px solid alpha(currentColor, 0.12);
+}
+
+
+/* === NorvitechOS Native UI & Material Contract (v0.2.0) === */
+
+/* Single-node window alpha (0.72) with unpainted pass-through containers */
+window.background.norvi-glass {
+  background-color: alpha(@window_bg_color, 0.72);
+}
+
+/* The same 0.72 unfocused too, as in Helios: unfocused, the chat list
+   clears instead, so the whole window turns to glass. */
+window.background.norvi-glass:backdrop {
+  background-color: alpha(@window_bg_color, 0.72);
+}
+
+window.background.norvi-glass > toastoverlay,
+window.background.norvi-glass navigation-split-view,
+window.background.norvi-glass toolbarview,
+window.background.norvi-glass headerbar {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+window.background.norvi-glass navigation-split-view > separator {
+  min-width: 1px;
+  background-color: rgba(0, 0, 0, 0.08);
+}
+
+/* === Glass chrome ===
+   The window carries the translucency alone. The chat list is ONE solid sidebar
+   run from the top of the window to the bottom while focused, and clears in
+   :backdrop, so an unfocused window is all glass. The chat side is glass from
+   the title to the bottom edge, with no title band and no composer band;
+   messages keep their solid bubbles and the message entry is an opaque card. A
+   forum's topic list is a second such column. The main split view carries
+   `main-split`, so the topics panel's own nested split view is styled on its
+   own. */
+window.background.norvi-glass navigation-split-view.main-split > .sidebar-pane {
+  background-color: @sidebar_bg_color;
+  box-shadow:
+    inset 0 1px 0 0 alpha(#ffffff, 0.10),
+    inset -1px 0 0 0 alpha(#ffffff, 0.07);
+}
+
+window.background.norvi-glass navigation-split-view.main-split > .sidebar-pane:backdrop {
+  background-color: transparent;
+}
+
+/* The list sits on the column: its own view fill would hide the :backdrop clear. */
+window.background.norvi-glass navigation-split-view.main-split > .sidebar-pane listview {
+  background-color: transparent;
+}
+
+window.background.norvi-glass navigation-split-view.main-split > .sidebar-pane listview > row:hover {
+  background-color: alpha(currentColor, 0.06);
+}
+
+window.background.norvi-glass navigation-split-view.main-split > .sidebar-pane listview > row:selected {
+  background-color: alpha(currentColor, 0.12);
+}
+
+/* A forum's topics at the side: the second navigation column, same rule. */
+window.background.norvi-glass .forum-topics-split > .sidebar-pane {
+  background-color: @secondary_sidebar_bg_color;
+  box-shadow:
+    inset 0 1px 0 0 alpha(#ffffff, 0.08),
+    inset -1px 0 0 0 alpha(#ffffff, 0.07);
+}
+
+window.background.norvi-glass .forum-topics-split > .sidebar-pane:backdrop {
+  background-color: transparent;
+}
+
+/* The chat side: glass top to bottom. */
+window.background.norvi-glass .norvi-opaque-canvas,
+window.background.norvi-glass .composer-bar-surface,
+window.background.norvi-glass .pinned-banner,
+window.background.norvi-glass .forum-topics-panel:not(.side),
+window.background.norvi-glass .selection-action-bar,
+window.background.norvi-glass searchbar > revealer > box {
+  background-color: transparent;
+}
+
+window.background.norvi-glass .composer-bar-surface {
+  border-top: none;
+}
+
+/* The message entry is a solid card on the glass. */
+window.background.norvi-glass .message-entry > overlay > entry {
+  background-color: mix(@window_bg_color, @window_fg_color, 0.07);
+  box-shadow: inset 0 0 0 1px alpha(@window_fg_color, 0.08);
+}
+
+/* A chat's own background takes over the window (`chat-art`, set by ChatArt in
+   chat_art.rs, with or without glass): Messenger draws it behind everything,
+   and FrostBin frosts the chat list, the topics column and the title bars with
+   a blurred copy, so all of them are transparent here. */
+window.chat-art navigation-split-view.main-split > .sidebar-pane,
+window.chat-art navigation-split-view.main-split > .sidebar-pane:backdrop,
+window.chat-art navigation-split-view.main-split > .sidebar-pane listview,
+window.chat-art .forum-topics-split > .sidebar-pane,
+window.chat-art .forum-topics-split > .sidebar-pane:backdrop,
+window.chat-art headerbar,
+window.chat-art .norvi-opaque-canvas,
+window.chat-art .composer-bar-surface,
+window.chat-art .pinned-banner,
+window.chat-art .forum-topics-panel:not(.side),
+window.chat-art .selection-action-bar,
+window.chat-art searchbar > revealer > box {
+  background-color: transparent;
+}
+
+window.chat-art navigation-split-view.main-split > .sidebar-pane,
+window.chat-art .forum-topics-split > .sidebar-pane {
+  box-shadow: inset -1px 0 0 0 alpha(#ffffff, 0.10);
+}
+
+window.chat-art .composer-bar-surface {
+  border-top: none;
+}
+
+/* Opaque reading & composer surfaces (never place sustained reading over raw blur) */
+.norvi-opaque-canvas {
+  background-color: @view_bg_color;
+}
+
+.composer-bar-surface {
+  background-color: transparent;
+  border-top: none;
+  border-radius: 0;
+  padding: 6px 10px;
+}
+
+/* Full-color emoji preservation in sidebar subtitles (#483) */
+.sidebar-subtitle-muted {
+  color: alpha(currentColor, 0.62);
+}
+
+/* Drag-and-drop active highlight */
+.drop-target-active {
+  outline: 2px dashed @accent_bg_color;
+  outline-offset: -4px;
+}
+
+/* Ghost privacy mode active button */
+button.ghost-mode-active {
+  background-color: alpha(@accent_bg_color, 0.20);
+  color: @accent_color;
+}
+
+/* Consecutive message grouping avatar spacer (#251) */
+.grouped-avatar-spacer {
+  min-width: 32px;
+}
+
+/* Menus & popovers (norvi-menu-material-v1 light adaptation) */
+popover.menu > contents {
+  border-radius: 20px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+
+popover.menu modelbutton {
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 14px;
+}
+
+popover.menu modelbutton:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+}
+
+popover.menu modelbutton:focus-visible {
+  outline: 2px solid @accent_color;
+}
+
+
+/* === v0.3.0 Parity and Local AI Superpowers === */
+
+.album-mosaic-grid {
+  border-radius: 11px;
+  margin-bottom: 2px;
+}
+
+.album-tile {
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.08);
+}
+
+.album-video-badge {
+  background-color: rgba(0, 0, 0, 0.68);
+  color: white;
+  border-radius: 9999px;
+  padding: 2px 7px;
+  font-size: 9pt;
+  font-weight: 600;
+}
+
+button.inline-kb-button {
+  background-color: alpha(@accent_bg_color, 0.14);
+  border: 1px solid alpha(@accent_bg_color, 0.24);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-weight: 600;
+  font-size: 10pt;
+}
+
+button.inline-kb-button:hover {
+  background-color: alpha(@accent_bg_color, 0.24);
+}
+
+button.transcribe-pill-btn {
+  min-height: 22px;
+  padding: 1px 7px;
+  border-radius: 7px;
+  font-size: 8.5pt;
+  font-weight: 700;
+  background-color: alpha(@accent_bg_color, 0.14);
+  color: @accent_color;
+}
+
+button.transcribe-pill-btn:hover {
+  background-color: alpha(@accent_bg_color, 0.26);
+}
+
+.audio-transcript-card {
+  background-color: alpha(currentColor, 0.06);
+  border-left: 2.5px solid @accent_bg_color;
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-top: 2px;
+}
+
+.voice-recording-bar {
+  padding: 6px 10px;
+}
+
+.recording-dot {
+  color: @error_color;
+  font-size: 13pt;
+}
+
+.forum-topics-panel:not(.side) {
+  background-color: @headerbar_bg_color;
+  border-bottom: 1px solid alpha(currentColor, 0.08);
+}
+
+.selection-action-bar {
+  padding: 6px 10px;
+  background-color: @headerbar_bg_color;
+  border-bottom: 1px solid alpha(@accent_bg_color, 0.30);
+}
+
+.call-banner {
+  padding: 8px 14px;
+  background-color: alpha(@accent_bg_color, 0.18);
+  border-bottom: 1px solid alpha(@accent_bg_color, 0.35);
+}
+
+.inline-bot-strip {
+  border-bottom: 1px solid alpha(currentColor, 0.08);
+  padding-top: 4px;
+}
+
+
+/* === v0.4.0 Complete Upstream Closure, Lock Shield, Stories & Sticker Contrast === */
+
+.norvi-lock-shield {
+  background-color: @view_bg_color;
+}
+
+.story-stage-surface {
+  background-color: #101218;
+  border-radius: 14px;
+  border: 1px solid alpha(currentColor, 0.12);
+}
+
+
+/* v0.5.0 parity & calls */
+.call-pip-frame {
+  border-radius: 12px;
+  border: 2px solid alpha(@window_fg_color, 0.25);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  background-color: #101218;
+}
+
+.call-emoji-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: alpha(@accent_bg_color, 0.16);
+  font-size: 1.05em;
+}
+
+.call-dock {
+  padding: 10px 16px;
+  border-radius: 999px;
+  background-color: alpha(@headerbar_bg_color, 0.92);
+  border: 1px solid alpha(@window_fg_color, 0.12);
+}
+
+.proxy-active-badge {
+  color: @accent_color;
+}
+
+.bot-webapp-pill {
+  padding: 4px 10px;
+  min-height: 28px;
+  font-weight: 600;
+}
+
+/* === v0.9.0 Libadwaita 1.9 Media Queries (migrated from style-dark.css & style-hc.css) === */
+
+@media (prefers-color-scheme: dark) {
+  #new-login-icon {
+    background-color: @dark_2;
+  }
+
+  button.scroll-to-bottom {
+    background-color: #242832;
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: 0 3px 12px 0 alpha(black, 0.55);
+  }
+
+  /* sticker / custom emoji must be repainted to text color in dark mode */
+  messagesticker.needs-repainting > box > widget > *,
+  messagelabel .needs-repainting > :not(label),
+  .forum-topics-panel .needs-repainting > * {
+    filter: invert(1);
+  }
+
+  messagebubble.outgoing.location circularprogressbar {
+    color: @accent_fg_color;
+  }
+
+  messagebubble.document.outgoing .file > overlay > statusindicator {
+    color: white;
+  }
+
+  .event-row {
+    background-color: alpha(#404040, 0.8);
+  }
+
+  .chat-list row .unread-count-muted {
+    background-color: @dark_2;
+  }
+
+  .sender-text-red {
+    color: #fb6169;
+  }
+
+  .sender-text-orange {
+    color: #faa357;
+  }
+
+  .sender-text-violet {
+    color: #b48bf2;
+  }
+
+  .sender-text-green {
+    color: #85de85;
+  }
+
+  .sender-text-cyan {
+    color: #62d4e3;
+  }
+
+  .sender-text-blue {
+    color: #65bdf3;
+  }
+
+  .sender-text-pink {
+    color: #ff5694;
+  }
+
+  /* Values for the cairo renderer */
+  .fallback messagebubble:not(.outgoing) {
+    background: #303030;
+  }
+
+  /* NorvitechOS Dark Surface, Split-Pane & Menu Material v1 */
+  window.background.norvi-glass navigation-split-view > separator {
+    background-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .forum-topics-panel.side button.forum-topic-pill:hover:not(:checked) {
+    background-color: rgba(255, 255, 255, 0.10);
+  }
+
+  .norvi-opaque-canvas {
+    background-color: #16181d;
+  }
+
+
+  messagebubble:not(.outgoing) {
+    background: #242730;
+  }
+
+  messagebubble.outgoing {
+    background-color: #244c99;
+  }
+
+  popover.menu > contents {
+    background-color: rgba(45, 45, 50, 0.68);
+    color: #ffffff;
+    border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  }
+
+  popover.menu modelbutton {
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 14px;
+  }
+
+  popover.menu modelbutton:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+  }
+
+  popover.menu modelbutton:disabled {
+    color: rgba(255, 255, 255, 0.40);
+  }
+
+  popover.menu modelbutton:focus-visible {
+    outline: 2px solid @accent_color;
+  }
+
+  .norvi-lock-shield {
+    background-color: #12141a;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .qr-code:disabled {
+    filter: opacity(0.4);
+  }
+
+  messagebubble {
+    box-shadow: inset 0 0 0 1px @borders;
+  }
+
+  messagesticker > box > messageindicators {
+    box-shadow: 0 0 0 1px @borders;
+  }
+
+  .event-row {
+    box-shadow: 0 0 0 1px @borders;
+  }
+
+  .scroll-to-bottom {
+    box-shadow: 0 0 0 1px @borders;
+  }
+}
+
+/* === v0.9.0 Secret Chat E2EE, Call Quality & Encrypted Proxy Chrome === */
+
+.secret-e2ee-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: alpha(@success_color, 0.16);
+  color: @success_color;
+  font-size: 0.85em;
+  font-weight: 700;
+}
+
+.secret-ttl-pill {
+  padding: 2px 8px;
+  min-height: 24px;
+  border-radius: 999px;
+  background-color: alpha(@warning_color, 0.16);
+  color: @warning_color;
+  font-size: 0.85em;
+  font-weight: 700;
+}
+
+.secret-state-banner {
+  padding: 10px 14px;
+  background-color: alpha(@success_color, 0.10);
+  border-bottom: 1px solid alpha(@success_color, 0.25);
+}
+
+.secret-closed-banner {
+  padding: 10px 14px;
+  background-color: alpha(@error_color, 0.12);
+  border-bottom: 1px solid alpha(@error_color, 0.28);
+}
+
+.message-ttl-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: alpha(@warning_color, 0.20);
+  color: @warning_color;
+  font-size: 0.78em;
+  font-weight: 700;
+}
+
+.call-quality-excellent {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: alpha(@success_color, 0.20);
+  color: @success_color;
+  font-weight: 700;
+}
+
+.call-quality-good {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: alpha(@accent_bg_color, 0.20);
+  color: @accent_color;
+  font-weight: 700;
+}
+
+.call-quality-fair {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: alpha(@warning_color, 0.20);
+  color: @warning_color;
+  font-weight: 700;
+}
+
+.call-quality-poor {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: alpha(@error_color, 0.22);
+  color: @error_color;
+  font-weight: 700;
+}
+
+.proxy-killswitch-active {
+  color: @error_color;
+  font-weight: 700;
+}
+
+/* Animated emoji click effect: bare, borderless popover that only carries the animation. */
+popover.emoji-effect,
+popover.emoji-effect > contents {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Privacy → Connection: the Add connection row reads as an action. */
+row.connection-add-row .title,
+row.connection-add-row image {
+  color: @accent_color;
+  font-weight: bold;
+}
+
+row.connection-tor-row progressbar trough,
+row.connection-tor-row progressbar progress {
+  min-height: 4px;
+}
+
+/* Keep subtitle ascenders inside the label's own damage bounds so in-place
+   updates on a real compositor do not leave 1px glyph tops behind. */
+row.connection-tor-row label.subtitle {
+  padding-top: 2px;
+  padding-bottom: 1px;
+}
+
+/* === v0.20.0 Option 1: Inline Expandable Thread Spine & Topics Context Menu === */
+
+.topic-context-menu {
+  min-width: 176px;
+}
+
+button.topic-context-item {
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-weight: 500;
+  min-height: 28px;
+}
+
+.inline-thread {
+  margin-top: 5px;
+}
+
+button.inline-thread-collapsed {
+  padding: 4px 10px 4px 8px;
+  min-height: 28px;
+  border-radius: 10px;
+  background-color: alpha(@window_fg_color, 0.045);
+  border: 1px solid alpha(@window_fg_color, 0.075);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.inline-thread-collapsed:hover {
+  background-color: alpha(@accent_bg_color, 0.14);
+  border-color: alpha(@accent_color, 0.34);
+}
+
+.inline-thread-mini-avatar.stacked {
+  margin-left: -5px;
+}
+
+.inline-thread-count {
+  font-size: 0.86em;
+  font-weight: 600;
+  color: @accent_color;
+}
+
+.inline-thread-preview {
+  font-size: 0.85em;
+  color: alpha(@window_fg_color, 0.65);
+}
+
+.inline-thread-chevron {
+  color: alpha(@window_fg_color, 0.52);
+}
+
+.inline-thread-spine {
+  margin-left: 10px;
+  margin-top: 2px;
+  margin-bottom: 4px;
+  padding-left: 14px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  border-left: 2px solid alpha(@accent_color, 0.46);
+}
+
+.inline-spine-header {
+  margin-bottom: 2px;
+}
+
+button.inline-spine-toggle {
+  padding: 2px 6px 2px 2px;
+  min-height: 24px;
+  border-radius: 7px;
+}
+
+button.inline-spine-toggle:hover {
+  background-color: alpha(@accent_bg_color, 0.12);
+}
+
+.inline-spine-last-time {
+  font-size: 0.8em;
+  color: alpha(@window_fg_color, 0.52);
+}
+
+.inline-sub-bubble {
+  padding: 7px 11px 6px 11px;
+  border-radius: 13px 13px 13px 4px;
+  background-color: alpha(@window_fg_color, 0.055);
+  border: 1px solid alpha(@window_fg_color, 0.075);
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+.inline-sub-bubble.clickable:hover {
+  background-color: alpha(@window_fg_color, 0.09);
+  border-color: alpha(@window_fg_color, 0.14);
+}
+
+.inline-sub-bubble.outgoing {
+  background-color: alpha(@accent_bg_color, 0.22);
+  border-color: alpha(@accent_color, 0.28);
+}
+
+.inline-sub-bubble.outgoing.clickable:hover {
+  background-color: alpha(@accent_bg_color, 0.30);
+  border-color: alpha(@accent_color, 0.40);
+}
+
+.inline-sub-sender {
+  font-size: 0.82em;
+  font-weight: 700;
+}
+
+.inline-sub-bubble.outgoing .inline-sub-sender {
+  color: @accent_color;
+}
+
+.inline-sub-time {
+  font-size: 0.74em;
+  color: alpha(@window_fg_color, 0.50);
+}
+
+.inline-sub-body {
+  font-size: 0.93em;
+  line-height: 1.4;
+}
+
+.inline-thread-empty {
+  font-size: 0.85em;
+  color: alpha(@window_fg_color, 0.55);
+  padding: 4px 2px;
+}
+
+.inline-quick-reply {
+  margin-top: 2px;
+  padding: 3px 4px 3px 12px;
+  border-radius: 18px;
+  background-color: alpha(@window_fg_color, 0.05);
+  border: 1px solid alpha(@accent_color, 0.30);
+  min-width: 280px;
+}
+
+.inline-quick-reply:focus-within {
+  border-color: alpha(@accent_color, 0.65);
+  background-color: alpha(@window_fg_color, 0.075);
+}
+
+entry.inline-quick-entry {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  min-height: 26px;
+  font-size: 0.89em;
+}
+
+button.inline-quick-send {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+button.inline-quick-send:hover {
+  filter: brightness(1.08);
+}
+
+/* Frameless direct-on-chat emoji/reaction effect layer */
+.emoji-effect-canvas {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+/* Rich hyperlink preview cards (article cover + site + title + description) */
+.link-preview-card {
+  border-radius: 10px;
+  background-color: alpha(currentColor, 0.065);
+  transition: background-color 120ms ease;
+}
+
+.link-preview-card:hover {
+  background-color: alpha(currentColor, 0.105);
+}
+
+messagebubble.outgoing .link-preview-card {
+  background-color: alpha(#ffffff, 0.14);
+}
+
+messagebubble.outgoing .link-preview-card:hover {
+  background-color: alpha(#ffffff, 0.20);
+}
+
+.link-preview-accent-bar {
+  background-color: @accent_color;
+}
+
+messagebubble.outgoing .link-preview-accent-bar {
+  background-color: alpha(#ffffff, 0.85);
+}
+
+.link-preview-site {
+  font-size: 0.80em;
+  font-weight: 700;
+  color: @accent_color;
+}
+
+messagebubble.outgoing .link-preview-site {
+  color: alpha(#ffffff, 0.92);
+}
+
+.link-preview-title {
+  font-size: 0.91em;
+  font-weight: 600;
+  line-height: 1.32;
+}
+
+.link-preview-desc {
+  font-size: 0.84em;
+  line-height: 1.36;
+  color: alpha(currentColor, 0.72);
+}
+
+picture.link-preview-cover-banner {
+  border-radius: 8px;
+  margin-top: 4px;
+}
+
+picture.link-preview-cover-thumb {
+  border-radius: 8px;
+}
+
+picture.composer-link-preview-thumb {
+  border-radius: 7px;
+}
+
+/* Keep the extended topics sidebar continuous behind the top & bottom bars
+   even outside norvi-glass mode. */
+.forum-topics-split > .sidebar-pane {
+  background-color: @secondary_sidebar_bg_color;
+}
+

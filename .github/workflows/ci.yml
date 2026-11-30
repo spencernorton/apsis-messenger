@@ -1,0 +1,76 @@
+# Check and build Apsis Messenger on Ubuntu 26.04 (resolute):
+# Rust unit tests, Meson desktop/schema validation, native .deb build bundling
+# patched GTK 4.22.4 + TDLib 1.8.71 from SHA-256-pinned tarballs, and Lintian.
+# No secrets, read-only token, GitHub-owned actions pinned by full commit.
+name: CI
+on:
+  workflow_call:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    container: ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Container prerequisites
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            blueprint-compiler build-essential ca-certificates cargo clang cmake \
+            curl debhelper desktop-file-utils dpkg-dev gettext git gperf lintian \
+            meson ninja-build patch pkg-config python3 rustc shellcheck \
+            libadwaita-1-dev libdrm-dev libgbm-dev libgio-2.0-dev-bin libgl-dev \
+            libgles-dev libgraphene-1.0-dev libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
+            libgstreamer-plugins-extra1.0-dev \
+            libgtk-4-dev libpango1.0-dev librlottie-dev libshumate-dev \
+            libsqlite3-dev libssl-dev libwayland-bin libwayland-dev \
+            libwebkitgtk-6.0-dev libx11-dev libxcursor-dev libxdamage-dev \
+            libxext-dev libxfixes-dev libxi-dev libxinerama-dev \
+            libxkbcommon-dev libxrandr-dev libxrender-dev \
+            wayland-protocols zlib1g-dev \
+            libegl-dev libepoxy-dev libfontconfig-dev libfribidi-dev \
+            libharfbuzz-dev libjpeg-dev libpng-dev libtiff-dev libvulkan-dev \
+            sassc
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Shell script checks
+        run: shellcheck scripts/*.sh
+      - name: Build upstream libraries, run unit tests, and build .deb
+        run: |
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          export WORK_DIR=/tmp/apsis-work
+          export SRC_CACHE=/tmp/apsis-src-cache
+          export TDLIB_JOBS=2
+          scripts/build-deb.sh "$GITHUB_WORKSPACE/dist"
+          PKG_CONFIG_PATH="$WORK_DIR/tdlib-prefix/lib/pkgconfig:$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu/pkgconfig" \
+          LD_LIBRARY_PATH="$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu:$WORK_DIR/tdlib-prefix/lib" \
+          cargo test --quiet
+      - name: Lintian
+        run: lintian --fail-on error,warning dist/deb/*.deb
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: apsis-messenger-debian-candidate
+          path: dist/deb/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: upstream-source
+          path: dist/upstream-source.tar.gz
+          if-no-files-found: error
+          retention-days: 14

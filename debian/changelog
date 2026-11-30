@@ -1,0 +1,10 @@
+apsis-messenger (0.22.0) resolute; urgency=medium
+
+  * First public beta release of Apsis Messenger for Ubuntu 26.04 LTS.
+  * Re-identified as com.norvitech.ApsisMessenger with automatic one-time
+    migration from legacy paper-plane / messenger profiles.
+  * Added guided first-run Telegram API credentials setup (zero bundled keys).
+  * Packaged private patched GTK 4.22.4 and TDLib 1.8.71 under FHS
+    /usr/lib/x86_64-linux-gnu/apsis-messenger with ELF RUNPATH.
+
+ -- NorviTech <apt@globalentry.systems>  Sun, 29 Nov 2026 12:00:00 -0700

@@ -1,0 +1,288 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplSendMediaWindow : Adw.Window {
+  default-width: 540;
+  default-height: 560;
+  modal: true;
+  title: _("Send Image");
+
+  EventControllerKey {
+    key-pressed => $on_key_pressed() swapped;
+  }
+
+  content: Adw.ToastOverlay toast_overlay {
+    Adw.ToolbarView {
+      [top]
+      HeaderBar {}
+
+      Stack preview_stack {
+        vexpand: true;
+        hexpand: true;
+
+        StackPage {
+          name: "photo";
+          child: Box {
+            orientation: vertical;
+            spacing: 6;
+
+            Picture picture {
+              vexpand: true;
+              hexpand: true;
+            }
+
+            Box photo_editor_bar {
+              orientation: horizontal;
+              spacing: 6;
+              halign: center;
+              margin-start: 10;
+              margin-end: 10;
+              margin-bottom: 4;
+
+              Button rotate_left_button {
+                icon-name: "object-rotate-left-symbolic";
+                tooltip-text: _("Rotate Left 90°");
+                styles ["flat"]
+              }
+
+              Button rotate_right_button {
+                icon-name: "object-rotate-right-symbolic";
+                tooltip-text: _("Rotate Right 90°");
+                styles ["flat"]
+              }
+
+              Button flip_h_button {
+                icon-name: "object-flip-horizontal-symbolic";
+                tooltip-text: _("Flip Horizontally");
+                styles ["flat"]
+              }
+
+              DropDown crop_combo {
+                tooltip-text: _("Crop Aspect Ratio");
+              }
+
+              DropDown quality_combo {
+                tooltip-text: _("Image Resolution & Quality");
+              }
+
+              Button reset_edits_button {
+                label: _("Reset");
+                tooltip-text: _("Reset Photo Edits");
+                sensitive: false;
+                styles ["flat"]
+              }
+            }
+          };
+        }
+
+        StackPage {
+          name: "video";
+          child: Box {
+            orientation: vertical;
+            spacing: 8;
+
+            Overlay {
+              vexpand: true;
+              hexpand: true;
+
+              child: Picture video_picture {};
+
+              [overlay]
+              Label video_badge_label {
+                halign: start;
+                valign: start;
+                margin-start: 12;
+                margin-top: 12;
+                styles ["caption-heading", "osd"]
+              }
+
+              [overlay]
+              Video video_preview {
+                visible: false;
+                autoplay: true;
+              }
+            }
+
+            ToggleButton preview_video_button {
+              label: _("Preview Video");
+              halign: center;
+            }
+
+            Box video_quality_box {
+              visible: false;
+              spacing: 8;
+              halign: center;
+              margin-bottom: 8;
+
+              DropDown video_quality_combo {
+                tooltip-text: _("Video Quality");
+              }
+
+              Label video_quality_status_label {
+                valign: center;
+                styles ["dim-label", "caption"]
+              }
+            }
+
+            Box video_progress_box {
+              visible: false;
+              spacing: 8;
+              margin-start: 12;
+              margin-end: 12;
+              margin-bottom: 8;
+
+              ProgressBar video_progress_bar {
+                hexpand: true;
+                valign: center;
+              }
+
+              Button video_cancel_button {
+                label: _("Cancel");
+                valign: center;
+                styles ["flat"]
+              }
+            }
+          };
+        }
+
+        StackPage {
+          name: "album";
+          child: Box {
+            orientation: vertical;
+            spacing: 8;
+            margin-start: 12;
+            margin-end: 12;
+            margin-top: 12;
+
+            Label album_count_label {
+              xalign: 0;
+              styles ["title-4"]
+            }
+
+            ScrolledWindow {
+              vexpand: true;
+              hscrollbar-policy: never;
+
+              child: FlowBox album_flow {
+                selection-mode: none;
+                max-children-per-line: 5;
+                min-children-per-line: 3;
+                column-spacing: 8;
+                row-spacing: 8;
+                valign: start;
+              };
+            }
+
+            Button add_more_button {
+              label: _("Add More…");
+              halign: start;
+              margin-bottom: 8;
+              styles ["flat"]
+            }
+          };
+        }
+
+        StackPage {
+          name: "file";
+          child: Adw.Clamp {
+            maximum-size: 380;
+            valign: center;
+            margin-start: 24;
+            margin-end: 24;
+            margin-top: 24;
+            margin-bottom: 24;
+
+            Box {
+              orientation: vertical;
+              spacing: 12;
+              margin-top: 28;
+              margin-bottom: 28;
+              margin-start: 24;
+              margin-end: 24;
+              styles ["card"]
+
+              Image {
+                icon-name: "text-x-generic-symbolic";
+                pixel-size: 48;
+                styles ["dim-label"]
+              }
+
+              Label file_name_label {
+                wrap: true;
+                wrap-mode: word_char;
+                justify: center;
+                max-width-chars: 36;
+                styles ["title-4"]
+              }
+
+              Label file_size_label {
+                justify: center;
+                styles ["dim-label", "numeric"]
+              }
+            }
+          };
+        }
+      }
+
+      [bottom]
+      Adw.Clamp {
+        Box {
+          orientation: vertical;
+          spacing: 6;
+          styles ["toolbar"]
+
+          Box {
+            spacing: 12;
+
+            CheckButton spoiler_check {
+              label: _("Hide with Spoiler");
+              valign: center;
+            }
+
+            Label {
+              label: _("Self-Destruct:");
+              valign: center;
+              styles ["dim-label"]
+            }
+
+            DropDown self_destruct_combo {
+              valign: center;
+            }
+          }
+
+          Box {
+            $PaplMessageEntry caption_entry {
+              hexpand: true;
+              placeholder-text: _("Caption");
+            }
+
+            Adw.SplitButton send_split_button {
+              styles ["small-pill", "suggested-action"]
+
+              action-name: "send-media-window.send-message";
+              label: _("Send");
+              menu-model: more_options_menu;
+              valign: end;
+            }
+
+            Button send_file_button {
+              visible: false;
+              styles ["pill", "suggested-action"]
+
+              action-name: "send-media-window.send-as-file";
+              label: _("Send");
+              valign: end;
+            }
+          }
+        }
+      }
+    }
+  };
+}
+
+menu more_options_menu {
+  item {
+    label: _("Send as _File (Uncompressed)");
+    action: "send-media-window.send-as-file";
+  }
+}

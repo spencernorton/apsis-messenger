@@ -1,0 +1,42 @@
+using Gtk 4.0;
+
+template $PaplMessageVideo : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["media"]
+
+    prefix: Overlay overlay {
+      $PaplMessageMediaPicture picture {}
+
+      [overlay]
+      Label indicator {
+        halign: start;
+        valign: start;
+        margin-top: 6;
+        margin-start: 6;
+
+        styles ["osd-indicator"]
+      }
+
+      [overlay]
+      Box play_badge {
+        visible: false;
+        halign: center;
+        valign: center;
+        width-request: 48;
+        height-request: 48;
+        styles ["video-play-badge"]
+
+        Image {
+          icon-name: "media-playback-start-symbolic";
+          pixel-size: 22;
+          halign: center;
+          valign: center;
+          hexpand: true;
+          vexpand: true;
+        }
+      }
+    };
+  }
+}

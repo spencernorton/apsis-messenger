@@ -1,0 +1,48 @@
+.TH APSIS-MESSENGER 1 "November 2026" "apsis-messenger 0.22.0" "User Commands"
+.SH NAME
+apsis-messenger \- native GTK4 Telegram client with secret chats, calls, topics, Mini Apps, and privacy routing
+.SH SYNOPSIS
+.B apsis-messenger
+[\fIOPTIONS\fR] [\fIURI\fR...]
+.SH DESCRIPTION
+.B Apsis Messenger
+is an unofficial native Telegram desktop client built in Rust with GTK4,
+Libadwaita, TDLib, and WebKitGTK 6 for Ubuntu 26.04 LTS.
+.PP
+On first launch, Apsis Messenger prompts you to enter your own personal
+Telegram \fIapi_id\fR and \fIapi_hash\fR (from \fBhttps://my.telegram.org/apps\fR)
+and stores them privately with mode \fB0600\fR in
+\fI~/.config/apsis-messenger/api.env\fR.
+.SH OPTIONS
+.TP
+.BR \-v ", " \-\-version
+Print the application version and exit.
+.TP
+.BR \-b ", " \-\-background
+Start hidden in the background so notifications keep arriving.
+.TP
+.BR \-q ", " \-\-quit
+Cleanly stop a running Apsis Messenger instance via session D-Bus without opening a window.
+.TP
+.B \-\-doctor
+Check patched GTK, GStreamer WebRTC plugins, hardware video decoding, audio/video devices, and API credentials.
+.TP
+.BR \-c ", " \-\-client-id=\fIID\fR
+Override the Telegram API ID for this session (must be paired with \fB\-\-client-secret\fR).
+.TP
+.BR \-s ", " \-\-client-secret=\fIHASH\fR
+Override the Telegram API hash for this session (must be paired with \fB\-\-client-id\fR).
+.TP
+.BR \-l ", " \-\-log-level=\fILEVEL\fR
+Set log verbosity (\fIerror\fR, \fIwarn\fR, \fIinfo\fR, \fIdebug\fR, \fItrace\fR).
+.SH FILES
+.TP
+.I ~/.config/apsis-messenger/api.env
+Personal Telegram API credentials (\fBTG_API_ID\fR and \fBTG_API_HASH\fR), mode 0600.
+.TP
+.I ~/.local/share/apsis-messenger/
+TDLib account databases, managed Tor data, and private 0600 Opus call recordings.
+.SH SEE ALSO
+.B https://norvitech.com/apsis-messenger/
+.SH LICENCE
+GPL-3.0-or-later.

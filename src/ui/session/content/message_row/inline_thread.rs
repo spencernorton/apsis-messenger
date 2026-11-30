@@ -1,0 +1,1195 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
+
+use adw::prelude::*;
+use gettextrs::gettext;
+use glib::clone;
+use gtk::gdk;
+use gtk::glib;
+use gtk::pango;
+use gtk::subclass::prelude::*;
+
+use crate::i18n::gettext_f;
+use crate::i18n::ngettext_f;
+use crate::model;
+use crate::strings;
+use crate::ui;
+use crate::utils;
+
+const MINI_AVATAR_SIZE: i32 = 20;
+const SENDER_COLOR_CLASSES: &[&str] = &[
+    "sender-text-red",
+    "sender-text-orange",
+    "sender-text-violet",
+    "sender-text-green",
+    "sender-text-cyan",
+    "sender-text-blue",
+    "sender-text-pink",
+];
+
+fn sender_color_class(key: u64) -> &'static str {
+    SENDER_COLOR_CLASSES[(key as usize) % SENDER_COLOR_CLASSES.len()]
+}
+
+fn hash_str(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// Formats the collapsed/header thread counter cleanly in sentence case.
+pub(crate) fn format_thread_count_label(count: u32, is_channel: bool) -> String {
+    if count == 0 {
+        return if is_channel {
+            gettext("Leave a comment")
+        } else {
+            gettext("Reply in thread")
+        };
+    }
+    if is_channel {
+        ngettext_f(
+            "{num} comment",
+            "{num} comments",
+            count,
+            &[("num", &count.to_string())],
+        )
+    } else {
+        ngettext_f(
+            "{num} reply",
+            "{num} replies",
+            count,
+            &[("num", &count.to_string())],
+        )
+    }
+}
+
+/// Single-line quoted snippet for the collapsed inline thread strip.
+pub(crate) fn format_reply_snippet(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return String::new();
+    }
+    format!("“{}”", utils::truncate_with_ellipsis(&collapsed, 72, "…"))
+}
+
+fn format_short_time(unix_secs: i32) -> String {
+    if unix_secs <= 0 {
+        return String::new();
+    }
+    glib::DateTime::from_unix_utc(i64::from(unix_secs))
+        .and_then(|t| t.to_local())
+        .and_then(|t| t.format("%H:%M"))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn format_sub_bubble_time(unix_secs: i32, is_outgoing: bool) -> String {
+    let base = format_short_time(unix_secs);
+    if is_outgoing {
+        if base.is_empty() {
+            "✓".to_string()
+        } else {
+            format!("{base} ✓")
+        }
+    } else {
+        base
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ThreadTarget {
+    has_server_thread: bool,
+    thread_chat_id: i64,
+    thread_id: i64,
+    root_message_id: i64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QaThreadReply {
+    pub(crate) sender_name: String,
+    pub(crate) body: String,
+    pub(crate) time_text: String,
+    pub(crate) is_outgoing: bool,
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Debug, Default)]
+    pub(crate) struct InlineThread {
+        pub(super) message: glib::WeakRef<model::Message>,
+        pub(super) interaction_handler:
+            RefCell<Option<(glib::WeakRef<model::MessageInteractionInfo>, glib::SignalHandlerId)>>,
+        pub(super) history_handler:
+            RefCell<Option<(glib::WeakRef<ui::ChatHistory>, glib::SignalHandlerId)>>,
+        pub(super) load_seq: Cell<u64>,
+        pub(super) expanded: Cell<bool>,
+        pub(super) is_channel: Cell<bool>,
+        pub(super) displayed_count: Cell<u32>,
+        pub(super) active_target: RefCell<Option<ThreadTarget>>,
+        pub(super) empty_placeholder: RefCell<Option<gtk::Label>>,
+
+        // Widgets (owned as children of `root_box`)
+        pub(super) root_box: RefCell<Option<gtk::Box>>,
+        pub(super) collapsed_btn: RefCell<Option<gtk::Button>>,
+        pub(super) collapsed_avatars: RefCell<Option<gtk::Box>>,
+        pub(super) collapsed_count: RefCell<Option<gtk::Label>>,
+        pub(super) collapsed_preview: RefCell<Option<gtk::Label>>,
+        pub(super) revealer: RefCell<Option<gtk::Revealer>>,
+        pub(super) spine_avatars: RefCell<Option<gtk::Box>>,
+        pub(super) spine_count: RefCell<Option<gtk::Label>>,
+        pub(super) spine_last_time: RefCell<Option<gtk::Label>>,
+        pub(super) replies_box: RefCell<Option<gtk::Box>>,
+        pub(super) reply_entry: RefCell<Option<gtk::Entry>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for InlineThread {
+        const NAME: &'static str = "PaplInlineThread";
+        type Type = super::InlineThread;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for InlineThread {
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.set_layout_manager(Some(gtk::BinLayout::new()));
+            obj.add_css_class("inline-thread");
+            obj.set_visible(false);
+            obj.build_ui();
+        }
+
+        fn dispose(&self) {
+            self.load_seq.set(self.load_seq.get().wrapping_add(1));
+            self.obj().disconnect_handlers();
+            utils::unparent_children(&*self.obj());
+        }
+    }
+
+    impl WidgetImpl for InlineThread {
+        fn root(&self) {
+            self.parent_root();
+            self.obj().connect_history_listener();
+            if self.message.upgrade().is_some() {
+                self.obj().sync_from_message();
+            }
+        }
+
+        fn unroot(&self) {
+            self.obj().disconnect_history_listener();
+            self.parent_unroot();
+        }
+    }
+}
+
+glib::wrapper! {
+    pub(crate) struct InlineThread(ObjectSubclass<imp::InlineThread>)
+        @extends gtk::Widget;
+}
+
+impl Default for InlineThread {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InlineThread {
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    /// Builds a self-contained QA preview widget (collapsed or expanded) without a live TDLib session.
+    pub(crate) fn new_qa_preview(
+        replier_initials: &[&str],
+        replies: &[QaThreadReply],
+        expanded: bool,
+    ) -> Self {
+        let obj = Self::new();
+        let imp = obj.imp();
+        let count = replies.len() as u32;
+        imp.displayed_count.set(count);
+        imp.expanded.set(expanded);
+
+        if let Some(box_) = imp.collapsed_avatars.borrow().as_ref() {
+            populate_qa_avatars(box_, replier_initials);
+        }
+        if let Some(box_) = imp.spine_avatars.borrow().as_ref() {
+            populate_qa_avatars(box_, replier_initials);
+        }
+
+        let count_text = format_thread_count_label(count, false);
+        if let Some(lbl) = imp.collapsed_count.borrow().as_ref() {
+            lbl.set_label(&count_text);
+        }
+        if let Some(lbl) = imp.spine_count.borrow().as_ref() {
+            lbl.set_label(&format!("{count_text} · {}", gettext("Hide thread")));
+        }
+        if let Some(last) = replies.last() {
+            if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
+                let snippet = format_reply_snippet(&last.body);
+                lbl.set_label(&snippet);
+                lbl.set_visible(!snippet.is_empty());
+            }
+            if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
+                if !last.time_text.is_empty() {
+                    lbl.set_label(&gettext_f(
+                        "Last reply {time}",
+                        &[("time", &last.time_text)],
+                    ));
+                    lbl.set_visible(true);
+                }
+            }
+        }
+        if let Some(replies_box) = imp.replies_box.borrow().as_ref() {
+            clear_box(replies_box);
+            for r in replies {
+                let bubble = build_sub_bubble_widget(
+                    &r.sender_name,
+                    hash_str(&r.sender_name),
+                    &r.body,
+                    &r.time_text,
+                    r.is_outgoing,
+                    None,
+                );
+                replies_box.append(&bubble);
+            }
+        }
+        if let Some(btn) = imp.collapsed_btn.borrow().as_ref() {
+            btn.set_visible(!expanded);
+        }
+        if let Some(rev) = imp.revealer.borrow().as_ref() {
+            rev.set_transition_duration(0);
+            rev.set_reveal_child(expanded);
+        }
+        obj.set_visible(true);
+        obj
+    }
+
+    fn build_ui(&self) {
+        let imp = self.imp();
+
+        let root_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        root_box.set_parent(self);
+
+        // --- Collapsed inline reply strip ---
+        let collapsed_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let collapsed_avatars = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        collapsed_avatars.add_css_class("inline-thread-avatars");
+        collapsed_inner.append(&collapsed_avatars);
+
+        let collapsed_count = gtk::Label::builder()
+            .xalign(0.0)
+            .single_line_mode(true)
+            .build();
+        collapsed_count.add_css_class("inline-thread-count");
+        collapsed_inner.append(&collapsed_count);
+
+        let collapsed_preview = gtk::Label::builder()
+            .xalign(0.0)
+            .single_line_mode(true)
+            .ellipsize(pango::EllipsizeMode::End)
+            .max_width_chars(38)
+            .visible(false)
+            .build();
+        collapsed_preview.add_css_class("inline-thread-preview");
+        collapsed_inner.append(&collapsed_preview);
+
+        let chevron_down = gtk::Image::from_icon_name("pan-down-symbolic");
+        chevron_down.set_pixel_size(12);
+        chevron_down.add_css_class("inline-thread-chevron");
+        collapsed_inner.append(&chevron_down);
+
+        let collapsed_btn = gtk::Button::builder()
+            .child(&collapsed_inner)
+            .halign(gtk::Align::Start)
+            .build();
+        collapsed_btn.add_css_class("flat");
+        collapsed_btn.add_css_class("inline-thread-collapsed");
+        collapsed_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+            obj.toggle_expanded(true);
+        }));
+        root_box.append(&collapsed_btn);
+
+        // --- Expanded inline thread spine (inside GtkRevealer) ---
+        let spine_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        spine_box.add_css_class("inline-thread-spine");
+
+        // Spine header bar
+        let header_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .build();
+        header_row.add_css_class("inline-spine-header");
+
+        let toggle_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
+        let spine_avatars = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        spine_avatars.add_css_class("inline-thread-avatars");
+        toggle_inner.append(&spine_avatars);
+
+        let spine_count = gtk::Label::builder()
+            .xalign(0.0)
+            .single_line_mode(true)
+            .build();
+        spine_count.add_css_class("inline-thread-count");
+        toggle_inner.append(&spine_count);
+
+        let chevron_up = gtk::Image::from_icon_name("pan-up-symbolic");
+        chevron_up.set_pixel_size(12);
+        chevron_up.add_css_class("inline-thread-chevron");
+        toggle_inner.append(&chevron_up);
+
+        let collapse_btn = gtk::Button::builder()
+            .child(&toggle_inner)
+            .halign(gtk::Align::Start)
+            .build();
+        collapse_btn.add_css_class("flat");
+        collapse_btn.add_css_class("inline-spine-toggle");
+        collapse_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+            obj.toggle_expanded(false);
+        }));
+        header_row.append(&collapse_btn);
+
+        let spine_last_time = gtk::Label::builder()
+            .xalign(1.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .visible(false)
+            .build();
+        spine_last_time.add_css_class("inline-spine-last-time");
+        header_row.append(&spine_last_time);
+        spine_box.append(&header_row);
+
+        // Replies container
+        let replies_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        replies_box.add_css_class("inline-replies-list");
+        spine_box.append(&replies_box);
+
+        // Slim inline quick-reply pill
+        let quick_reply_bar = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
+        quick_reply_bar.add_css_class("inline-quick-reply");
+
+        let reply_entry = gtk::Entry::builder()
+            .hexpand(true)
+            .placeholder_text(gettext("Reply in this thread…"))
+            .has_frame(false)
+            .build();
+        reply_entry.add_css_class("inline-quick-entry");
+
+        let esc_ctrl = gtk::EventControllerKey::new();
+        esc_ctrl.connect_key_pressed(clone!(
+            @weak self as obj => @default-return glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    obj.set_expanded_state(false, false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        reply_entry.add_controller(esc_ctrl);
+
+        let send_btn = gtk::Button::builder()
+            .icon_name("mail-send-symbolic")
+            .tooltip_text(gettext("Send Reply"))
+            .valign(gtk::Align::Center)
+            .build();
+        send_btn.add_css_class("inline-quick-send");
+        send_btn.add_css_class("circular");
+
+        reply_entry.connect_activate(clone!(@weak self as obj => move |_| {
+            obj.submit_inline_reply();
+        }));
+        send_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+            obj.submit_inline_reply();
+        }));
+
+        quick_reply_bar.append(&reply_entry);
+        quick_reply_bar.append(&send_btn);
+        spine_box.append(&quick_reply_bar);
+
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(false)
+            .child(&spine_box)
+            .build();
+        root_box.append(&revealer);
+
+        imp.root_box.replace(Some(root_box));
+        imp.collapsed_btn.replace(Some(collapsed_btn));
+        imp.collapsed_avatars.replace(Some(collapsed_avatars));
+        imp.collapsed_count.replace(Some(collapsed_count));
+        imp.collapsed_preview.replace(Some(collapsed_preview));
+        imp.revealer.replace(Some(revealer));
+        imp.spine_avatars.replace(Some(spine_avatars));
+        imp.spine_count.replace(Some(spine_count));
+        imp.spine_last_time.replace(Some(spine_last_time));
+        imp.replies_box.replace(Some(replies_box));
+        imp.reply_entry.replace(Some(reply_entry));
+    }
+
+    fn disconnect_handlers(&self) {
+        self.disconnect_interaction_handler();
+        self.disconnect_history_listener();
+    }
+
+    fn disconnect_interaction_handler(&self) {
+        if let Some((weak_info, handler_id)) = self.imp().interaction_handler.take() {
+            if let Some(info) = weak_info.upgrade() {
+                info.disconnect(handler_id);
+            }
+        }
+    }
+
+    fn disconnect_history_listener(&self) {
+        if let Some((weak_history, handler_id)) = self.imp().history_handler.take() {
+            if let Some(history) = weak_history.upgrade() {
+                history.disconnect(handler_id);
+            }
+        }
+    }
+
+    fn connect_history_listener(&self) {
+        self.disconnect_history_listener();
+        let Some(history) = self
+            .ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+        else {
+            return;
+        };
+        let handler_id = history.connect_notify_local(
+            Some("thread-state-rev"),
+            clone!(@weak self as obj => move |_, _| {
+                obj.sync_from_message();
+            }),
+        );
+        self.imp()
+            .history_handler
+            .replace(Some((history.downgrade(), handler_id)));
+    }
+
+    fn chat_history(&self) -> Option<ui::ChatHistory> {
+        self.ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+    }
+
+    pub(crate) fn set_message(&self, message: Option<&model::Message>, indent_start: i32, is_outgoing: bool) {
+        let imp = self.imp();
+        let same_msg = match (imp.message.upgrade(), message) {
+            (Some(a), Some(b)) => a.id() == b.id(),
+            (None, None) => true,
+            _ => false,
+        };
+
+        self.set_margin_start(if is_outgoing { 0 } else { indent_start });
+        self.set_halign(if is_outgoing {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        });
+
+        if !same_msg {
+            imp.load_seq.set(imp.load_seq.get().wrapping_add(1));
+            self.disconnect_interaction_handler();
+            imp.message.set(message);
+            imp.active_target.replace(None);
+            imp.empty_placeholder.replace(None);
+            imp.expanded.set(false);
+            if let Some(rev) = imp.revealer.borrow().as_ref() {
+                rev.set_reveal_child(false);
+            }
+            if let Some(replies_box) = imp.replies_box.borrow().as_ref() {
+                clear_box(replies_box);
+            }
+            if let Some(entry) = imp.reply_entry.borrow().as_ref() {
+                entry.set_text("");
+            }
+
+            if let Some(msg) = message {
+                let info = msg.interaction_info();
+                let handler_id = info.connect_notify_local(
+                    Some("reply-count"),
+                    clone!(@weak self as obj => move |_, _| {
+                        obj.sync_from_message();
+                    }),
+                );
+                imp.interaction_handler
+                    .replace(Some((info.downgrade(), handler_id)));
+            }
+        }
+
+        self.sync_from_message();
+    }
+
+    pub(crate) fn expand_and_focus(&self) {
+        self.set_expanded_state(true, true);
+    }
+
+    fn toggle_expanded(&self, focus_entry: bool) {
+        let next = !self.imp().expanded.get();
+        self.set_expanded_state(next, focus_entry);
+    }
+
+    fn set_expanded_state(&self, expanded: bool, focus_entry: bool) {
+        let imp = self.imp();
+        let Some(msg) = imp.message.upgrade() else {
+            return;
+        };
+        let msg_id = msg.id();
+        if let Some(history) = self.chat_history() {
+            history.set_thread_expanded(msg_id, expanded);
+        }
+        imp.expanded.set(expanded);
+        if let Some(btn) = imp.collapsed_btn.borrow().as_ref() {
+            btn.set_visible(!expanded);
+        }
+        if let Some(rev) = imp.revealer.borrow().as_ref() {
+            rev.set_reveal_child(expanded);
+        }
+        if expanded {
+            self.set_visible(true);
+            self.load_thread_replies(&msg);
+            if focus_entry {
+                if let Some(entry) = imp.reply_entry.borrow().clone() {
+                    glib::idle_add_local_once(move || {
+                        entry.grab_focus();
+                    });
+                }
+            }
+        } else {
+            self.sync_from_message();
+        }
+    }
+
+    fn sync_from_message(&self) {
+        let imp = self.imp();
+        let Some(msg) = imp.message.upgrade() else {
+            self.set_visible(false);
+            return;
+        };
+        if msg.sending_state().is_some() {
+            self.set_visible(false);
+            return;
+        }
+
+        let chat = msg.chat_();
+        let is_channel = matches!(
+            chat.chat_type(),
+            model::ChatType::Supergroup(ref sg) if sg.is_channel()
+        );
+        imp.is_channel.set(is_channel);
+
+        if let Some(entry) = imp.reply_entry.borrow().as_ref() {
+            entry.set_placeholder_text(Some(&if is_channel {
+                gettext("Leave a comment…")
+            } else {
+                gettext("Reply in this thread…")
+            }));
+        }
+
+        let info = msg.interaction_info();
+        let server_count = info.reply_count();
+        let history = self.chat_history();
+        let local_summary = history
+            .as_ref()
+            .and_then(|h| h.local_reply_summary_for(msg.id()));
+        let local_count = local_summary.as_ref().map_or(0, |s| s.count);
+        let count = server_count.max(local_count);
+
+        let should_be_expanded = history
+            .as_ref()
+            .is_some_and(|h| h.is_thread_expanded(msg.id()));
+
+        let show = should_be_expanded
+            || count > 0
+            || (is_channel && msg.can_get_message_thread());
+        self.set_visible(show);
+        if !show {
+            return;
+        }
+
+        imp.displayed_count.set(count);
+        let count_text = format_thread_count_label(count, is_channel);
+        if let Some(lbl) = imp.collapsed_count.borrow().as_ref() {
+            lbl.set_label(&count_text);
+        }
+        if let Some(lbl) = imp.spine_count.borrow().as_ref() {
+            lbl.set_label(&format!("{count_text} · {}", gettext("Hide thread")));
+        }
+
+        // Update replier mini-avatars (prefer TDLib recent_replier_ids, fall back to local chain)
+        let session = chat.session_();
+        let td_repliers = info.recent_replier_ids();
+        if !td_repliers.is_empty() {
+            let items: Vec<glib::Object> = td_repliers
+                .iter()
+                .take(3)
+                .map(|sender| match sender {
+                    tdlib::enums::MessageSender::User(u) => session.user(u.user_id).upcast(),
+                    tdlib::enums::MessageSender::Chat(c) => session.chat(c.chat_id).upcast(),
+                })
+                .collect();
+            if let Some(b) = imp.collapsed_avatars.borrow().as_ref() {
+                populate_model_avatars(b, &items);
+            }
+            if let Some(b) = imp.spine_avatars.borrow().as_ref() {
+                populate_model_avatars(b, &items);
+            }
+        } else if let Some(ref summary) = local_summary {
+            let items: Vec<glib::Object> = summary
+                .repliers
+                .iter()
+                .take(3)
+                .map(|sender| match sender {
+                    model::MessageSender::User(u) => u.clone().upcast(),
+                    model::MessageSender::Chat(c) => c.clone().upcast(),
+                })
+                .collect();
+            if let Some(b) = imp.collapsed_avatars.borrow().as_ref() {
+                populate_model_avatars(b, &items);
+            }
+            if let Some(b) = imp.spine_avatars.borrow().as_ref() {
+                populate_model_avatars(b, &items);
+            }
+        } else {
+            if let Some(b) = imp.collapsed_avatars.borrow().as_ref() {
+                clear_box(b);
+                b.set_visible(false);
+            }
+            if let Some(b) = imp.spine_avatars.borrow().as_ref() {
+                clear_box(b);
+                b.set_visible(false);
+            }
+        }
+
+        // Update latest snippet & timestamp
+        if let Some(ref summary) = local_summary {
+            let snippet = format_reply_snippet(&summary.latest_preview);
+            if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
+                lbl.set_label(&snippet);
+                lbl.set_visible(!snippet.is_empty());
+            }
+            let time_str = format_short_time(summary.latest_date);
+            if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
+                if !time_str.is_empty() {
+                    lbl.set_label(&gettext_f("Last reply {time}", &[("time", &time_str)]));
+                    lbl.set_visible(true);
+                } else {
+                    lbl.set_visible(false);
+                }
+            }
+        } else if let Some(cached_last) = chat.message(info.last_reply_message_id()) {
+            let snippet = format_reply_snippet(&strings::message_content(&cached_last));
+            if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
+                lbl.set_label(&snippet);
+                lbl.set_visible(!snippet.is_empty());
+            }
+            let time_str = format_short_time(cached_last.date());
+            if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
+                if !time_str.is_empty() {
+                    lbl.set_label(&gettext_f("Last reply {time}", &[("time", &time_str)]));
+                    lbl.set_visible(true);
+                } else {
+                    lbl.set_visible(false);
+                }
+            }
+        } else if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
+            lbl.set_visible(false);
+        }
+
+        let was_expanded = imp.expanded.replace(should_be_expanded);
+        if let Some(btn) = imp.collapsed_btn.borrow().as_ref() {
+            btn.set_visible(!should_be_expanded);
+        }
+        if let Some(rev) = imp.revealer.borrow().as_ref() {
+            rev.set_reveal_child(should_be_expanded);
+        }
+        if should_be_expanded && (!was_expanded || local_count > 0) {
+            self.load_thread_replies(&msg);
+        }
+    }
+
+    fn load_thread_replies(&self, root_msg: &model::Message) {
+        let imp = self.imp();
+        let seq = imp.load_seq.get().wrapping_add(1);
+        imp.load_seq.set(seq);
+
+        let chat = root_msg.chat_();
+        let chat_id = chat.id();
+        let root_message_id = root_msg.id();
+        let session = chat.session_();
+        let client_id = session.client_().id();
+        let is_channel = imp.is_channel.get();
+
+        // Show immediate local replies (or subtle loading cue for server threads)
+        let local_replies = self
+            .chat_history()
+            .map(|h| h.local_reply_chain_for(root_message_id))
+            .unwrap_or_default();
+
+        if !local_replies.is_empty() {
+            self.render_replies(&local_replies, chat_id, chat_id, root_message_id, is_channel);
+        } else if let Some(replies_box) = imp.replies_box.borrow().as_ref() {
+            if replies_box.first_child().is_none() {
+                let loading = gtk::Label::builder()
+                    .label(gettext("Loading replies…"))
+                    .xalign(0.0)
+                    .build();
+                loading.add_css_class("inline-thread-empty");
+                replies_box.append(&loading);
+            }
+        }
+
+        utils::spawn(clone!(@weak self as obj, @weak chat, @weak session => async move {
+            let (has_server_thread, thread_chat_id, thread_id) =
+                match tdlib::functions::get_message_thread(chat_id, root_message_id, client_id)
+                    .await
+                {
+                    Ok(tdlib::enums::MessageThreadInfo::MessageThreadInfo(info)) => {
+                        (true, info.chat_id, info.message_thread_id)
+                    }
+                    Err(_) => (false, chat_id, root_message_id),
+                };
+
+            if obj.imp().load_seq.get() != seq {
+                return;
+            }
+
+            obj.imp().active_target.replace(Some(ThreadTarget {
+                has_server_thread,
+                thread_chat_id,
+                thread_id,
+                root_message_id,
+            }));
+
+            let thread_chat = session.chat(thread_chat_id);
+            let fetched: Vec<model::Message> = if has_server_thread {
+                match tdlib::functions::get_message_thread_history(
+                    thread_chat_id,
+                    thread_id,
+                    0,
+                    0,
+                    30,
+                    client_id,
+                )
+                .await
+                {
+                    Ok(tdlib::enums::Messages::Messages(data)) => {
+                        let mut msgs: Vec<model::Message> = data
+                            .messages
+                            .into_iter()
+                            .flatten()
+                            .map(|m| thread_chat.upsert_td_message(m))
+                            .collect();
+                        msgs.reverse();
+                        msgs
+                    }
+                    Err(_) => obj
+                        .chat_history()
+                        .map(|h| h.local_reply_chain_for(root_message_id))
+                        .unwrap_or_default(),
+                }
+            } else {
+                obj.chat_history()
+                    .map(|h| h.local_reply_chain_for(root_message_id))
+                    .unwrap_or_default()
+            };
+
+            if obj.imp().load_seq.get() != seq {
+                return;
+            }
+
+            obj.render_replies(&fetched, chat_id, thread_chat_id, root_message_id, is_channel);
+        }));
+    }
+
+    fn render_replies(
+        &self,
+        messages: &[model::Message],
+        chat_id: i64,
+        thread_chat_id: i64,
+        root_message_id: i64,
+        is_channel: bool,
+    ) {
+        let imp = self.imp();
+        let Some(replies_box) = imp.replies_box.borrow().clone() else {
+            return;
+        };
+        clear_box(&replies_box);
+        imp.empty_placeholder.replace(None);
+
+        let thread_id = imp
+            .active_target
+            .borrow()
+            .as_ref()
+            .map_or(root_message_id, |t| t.thread_id);
+
+        let visible_replies: Vec<&model::Message> = messages
+            .iter()
+            .filter(|m| {
+                m.id() != root_message_id
+                    && !(m.id() == thread_id && thread_chat_id != chat_id)
+            })
+            .collect();
+
+        if visible_replies.is_empty() {
+            let empty = gtk::Label::builder()
+                .label(if is_channel {
+                    gettext("No comments yet — write the first one below")
+                } else {
+                    gettext("No replies yet — write one below")
+                })
+                .xalign(0.0)
+                .build();
+            empty.add_css_class("inline-thread-empty");
+            replies_box.append(&empty);
+            imp.empty_placeholder.replace(Some(empty));
+            return;
+        }
+
+        let count = (visible_replies.len() as u32).max(imp.displayed_count.get());
+        imp.displayed_count.set(count);
+        let count_text = format_thread_count_label(count, is_channel);
+        if let Some(lbl) = imp.collapsed_count.borrow().as_ref() {
+            lbl.set_label(&count_text);
+        }
+        if let Some(lbl) = imp.spine_count.borrow().as_ref() {
+            lbl.set_label(&format!("{count_text} · {}", gettext("Hide thread")));
+        }
+
+        if let Some(last) = visible_replies.last() {
+            let snippet = format_reply_snippet(&strings::message_content(last));
+            if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
+                lbl.set_label(&snippet);
+                lbl.set_visible(!snippet.is_empty());
+            }
+            let last_t = format_short_time(last.date());
+            if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
+                if !last_t.is_empty() {
+                    lbl.set_label(&gettext_f("Last reply {time}", &[("time", &last_t)]));
+                    lbl.set_visible(true);
+                }
+            }
+        }
+
+        for reply in visible_replies {
+            let sender = reply.sender();
+            let sender_name = if reply.is_outgoing() {
+                gettext("You")
+            } else {
+                strings::message_sender(&sender, true)
+            };
+            let color_key = match &sender {
+                model::MessageSender::User(u) => u.id() as u64,
+                model::MessageSender::Chat(c) => c.id() as u64,
+            };
+            let body = strings::message_content(reply);
+            let time_text = format_sub_bubble_time(reply.date(), reply.is_outgoing());
+            let jump_id = (thread_chat_id == chat_id).then_some(reply.id());
+            let sub = build_sub_bubble_widget(
+                &sender_name,
+                color_key,
+                &body,
+                &time_text,
+                reply.is_outgoing(),
+                jump_id.map(|id| {
+                    let weak_self = self.downgrade();
+                    Box::new(move || {
+                        if let Some(obj) = weak_self.upgrade() {
+                            if let Some(history) = obj.chat_history() {
+                                history.scroll_to_message(id);
+                            }
+                        }
+                    }) as Box<dyn Fn()>
+                }),
+            );
+            replies_box.append(&sub);
+        }
+    }
+
+    fn submit_inline_reply(&self) {
+        let imp = self.imp();
+        let Some(entry) = imp.reply_entry.borrow().clone() else {
+            return;
+        };
+        let text = entry.text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(root_msg) = imp.message.upgrade() else {
+            return;
+        };
+        let chat = root_msg.chat_();
+        let client_id = chat.session_().client_().id();
+        let target = imp.active_target.borrow().clone().unwrap_or(ThreadTarget {
+            has_server_thread: false,
+            thread_chat_id: chat.id(),
+            thread_id: root_msg.id(),
+            root_message_id: root_msg.id(),
+        });
+
+        entry.set_text("");
+
+        let content = tdlib::enums::InputMessageContent::InputMessageText(
+            tdlib::types::InputMessageText {
+                text: tdlib::types::FormattedText {
+                    text: text.clone(),
+                    entities: vec![],
+                },
+                link_preview_options: crate::secret_chat::link_preview_options(&chat),
+                clear_draft: false,
+            },
+        );
+        let (topic_id, reply_target_id) = if target.has_server_thread {
+            (
+                utils::message_thread(target.thread_id),
+                if target.thread_chat_id == chat.id() {
+                    target.root_message_id
+                } else {
+                    target.thread_id
+                },
+            )
+        } else {
+            (None, target.root_message_id)
+        };
+        let reply_to = utils::reply_to_message(reply_target_id);
+        let seq = imp.load_seq.get();
+
+        utils::spawn(clone!(@weak self as obj => async move {
+            match tdlib::functions::send_message(
+                target.thread_chat_id,
+                topic_id,
+                reply_to,
+                None,
+                content,
+                client_id,
+            )
+            .await
+            {
+                Ok(_) => {
+                    if obj.imp().load_seq.get() != seq {
+                        return;
+                    }
+                    let imp = obj.imp();
+                    if let Some(empty) = imp.empty_placeholder.take() {
+                        if let Some(box_) = imp.replies_box.borrow().as_ref() {
+                            box_.remove(&empty);
+                        }
+                    }
+                    if let Some(box_) = imp.replies_box.borrow().as_ref() {
+                        let sub = build_sub_bubble_widget(
+                            &gettext("You"),
+                            0,
+                            &text,
+                            &gettext("just now ✓"),
+                            true,
+                            None,
+                        );
+                        box_.append(&sub);
+                    }
+                    let next_count = imp.displayed_count.get() + 1;
+                    imp.displayed_count.set(next_count);
+                    let count_text =
+                        format_thread_count_label(next_count, imp.is_channel.get());
+                    if let Some(lbl) = imp.collapsed_count.borrow().as_ref() {
+                        lbl.set_label(&count_text);
+                    }
+                    if let Some(lbl) = imp.spine_count.borrow().as_ref() {
+                        lbl.set_label(&format!("{count_text} · {}", gettext("Hide thread")));
+                    }
+                    if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
+                        let snippet = format_reply_snippet(&text);
+                        lbl.set_label(&snippet);
+                        lbl.set_visible(!snippet.is_empty());
+                    }
+                }
+                Err(e) => {
+                    log::warn!("Inline thread reply failed: {e:?}");
+                    if let Some(entry) = obj.imp().reply_entry.borrow().as_ref() {
+                        if entry.text().is_empty() {
+                            entry.set_text(&text);
+                            entry.set_position(-1);
+                        }
+                    }
+                    utils::show_toast(
+                        &obj,
+                        gettext_f("Could not send reply: {error}", &[("error", &e.message)]),
+                    );
+                }
+            }
+        }));
+    }
+}
+
+fn clear_box(box_: &gtk::Box) {
+    while let Some(child) = box_.first_child() {
+        box_.remove(&child);
+    }
+}
+
+fn populate_model_avatars(box_: &gtk::Box, items: &[glib::Object]) {
+    clear_box(box_);
+    for (idx, item) in items.iter().take(3).enumerate() {
+        let av = ui::Avatar::new();
+        av.set_size(MINI_AVATAR_SIZE);
+        av.set_item(Some(item.clone()));
+        av.add_css_class("inline-thread-mini-avatar");
+        if idx > 0 {
+            av.add_css_class("stacked");
+        }
+        box_.append(&av);
+    }
+    box_.set_visible(!items.is_empty());
+}
+
+fn populate_qa_avatars(box_: &gtk::Box, names: &[&str]) {
+    clear_box(box_);
+    for (idx, name) in names.iter().take(3).enumerate() {
+        let av = ui::Avatar::new();
+        av.set_size(MINI_AVATAR_SIZE);
+        av.set_custom_text(Some(name));
+        av.add_css_class("inline-thread-mini-avatar");
+        if idx > 0 {
+            av.add_css_class("stacked");
+        }
+        box_.append(&av);
+    }
+    box_.set_visible(!names.is_empty());
+}
+
+fn build_sub_bubble_widget(
+    sender_name: &str,
+    color_key: u64,
+    body: &str,
+    time_text: &str,
+    is_outgoing: bool,
+    on_click: Option<Box<dyn Fn()>>,
+) -> gtk::Box {
+    let bubble = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .halign(gtk::Align::Start)
+        .build();
+    bubble.add_css_class("inline-sub-bubble");
+    if is_outgoing {
+        bubble.add_css_class("outgoing");
+    }
+
+    let head = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    let sender_lbl = gtk::Label::builder()
+        .label(sender_name)
+        .xalign(0.0)
+        .hexpand(true)
+        .single_line_mode(true)
+        .ellipsize(pango::EllipsizeMode::End)
+        .build();
+    sender_lbl.add_css_class("inline-sub-sender");
+    if !is_outgoing {
+        sender_lbl.add_css_class(sender_color_class(color_key));
+    }
+    head.append(&sender_lbl);
+
+    if !time_text.is_empty() {
+        let time_lbl = gtk::Label::builder()
+            .label(time_text)
+            .xalign(1.0)
+            .single_line_mode(true)
+            .build();
+        time_lbl.add_css_class("inline-sub-time");
+        time_lbl.add_css_class("numeric");
+        head.append(&time_lbl);
+    }
+    bubble.append(&head);
+
+    let body_lbl = gtk::Label::builder()
+        .label(body)
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .max_width_chars(52)
+        .build();
+    body_lbl.add_css_class("inline-sub-body");
+    bubble.append(&body_lbl);
+
+    if let Some(cb) = on_click {
+        bubble.add_css_class("clickable");
+        let click = gtk::GestureClick::builder().button(1).build();
+        click.connect_released(move |gesture, n_press, _, _| {
+            if n_press == 1 {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                cb();
+            }
+        });
+        bubble.add_controller(click);
+    }
+
+    bubble
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thread_count_labels_handle_singular_plural_and_empty() {
+        assert_eq!(format_thread_count_label(0, false), "Reply in thread");
+        assert_eq!(format_thread_count_label(0, true), "Leave a comment");
+        assert_eq!(format_thread_count_label(1, false), "1 reply");
+        assert_eq!(format_thread_count_label(3, false), "3 replies");
+        assert_eq!(format_thread_count_label(1, true), "1 comment");
+        assert_eq!(format_thread_count_label(5, true), "5 comments");
+    }
+
+    #[test]
+    fn reply_snippet_normalizes_whitespace_and_truncates() {
+        assert_eq!(format_reply_snippet("   \n\t "), "");
+        assert_eq!(
+            format_reply_snippet("Line 1\n  Line 2"),
+            "“Line 1 Line 2”"
+        );
+        let long = "a".repeat(120);
+        let formatted = format_reply_snippet(&long);
+        assert!(formatted.starts_with('“') && formatted.ends_with('”'));
+        assert!(formatted.chars().count() < 80);
+    }
+}

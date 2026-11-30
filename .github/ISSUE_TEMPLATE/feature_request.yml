@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a change to how Apsis Messenger works.
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that Apsis Messenger makes hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What should change, and what should it look like?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: ["Messaging & Media", "Topics & Threads", "Calls (WebRTC)", "Secret Chats", "Mini Apps", "Proxies & Tor", "Themes & UI", "Packaging / Install", "Other / not sure"]
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

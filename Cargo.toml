@@ -1,0 +1,46 @@
+[package]
+name = "apsis-messenger"
+version = "0.22.0"
+license = "GPL-3.0-or-later"
+authors = ["Spencer Norton", "Marco Melorio", "Marcus Behrendt"]
+edition = "2021"
+
+[dependencies]
+adw = { version = "0.6", package = "libadwaita", features = ["v1_5"] }
+aes = "0.8"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+ctr = "0.9"
+futures = { version = "0.3", default-features = false }
+gettext-rs = { version = "0.7", features = ["gettext-system"] }
+gstreamer = "0.22"
+gstreamer-app = "0.22"
+gstreamer-sdp = "0.22"
+gstreamer-video = "0.22"
+gstreamer-webrtc = "0.22"
+gtk = { version = "0.8", package = "gtk4", features = ["gnome_45", "blueprint"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+indexmap = "2"
+locale_config = "0.3"
+log = "0.4"
+ori = { git = "https://github.com/paper-plane-developers/origami.git", tag="v0.8.1", package = "origami" }
+pretty_env_logger = "0.5"
+qrcode-generator = { version = "4", default-features = false }
+rlt = { package = "gtk-rlottie", git = "https://github.com/paper-plane-developers/gtk-rlottie-rs.git", tag = "v0.8.1" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+serde_json = "1"
+shumate = { version = "0.5", package = "libshumate" }
+tdlib = { package = "tdlib-rs", path = "vendor/tdlib-rs", features = ["pkg-config"] }
+thiserror = "1"
+webkit6 = "0.3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

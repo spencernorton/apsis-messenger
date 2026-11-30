@@ -1,0 +1,109 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplMediaViewerWindow : Adw.Window {
+  default-width: 920;
+  default-height: 680;
+  title: _("Media Viewer");
+  styles ["media-viewer"]
+
+  EventControllerKey {
+    key-pressed => $on_key_pressed() swapped;
+  }
+
+  content: Adw.ToastOverlay toast_overlay {
+    Adw.ToolbarView {
+      [top]
+      Adw.HeaderBar {
+        title-widget: Adw.WindowTitle window_title {};
+
+        [end]
+        Button {
+          icon-name: "external-link-symbolic";
+          tooltip-text: _("Open Externally");
+          action-name: "media-viewer.open-external";
+        }
+
+        [end]
+        Button {
+          icon-name: "document-save-symbolic";
+          tooltip-text: _("Save As…");
+          action-name: "media-viewer.save-as";
+        }
+
+        [end]
+        Box zoom_box {
+          styles ["linked"]
+
+          Button {
+            icon-name: "zoom-out-symbolic";
+            tooltip-text: _("Zoom Out");
+            action-name: "media-viewer.zoom-out";
+          }
+
+          Button zoom_reset_button {
+            label: _("Fit");
+            tooltip-text: _("Reset Zoom");
+            action-name: "media-viewer.zoom-reset";
+            styles ["numeric"]
+          }
+
+          Button {
+            icon-name: "zoom-in-symbolic";
+            tooltip-text: _("Zoom In");
+            action-name: "media-viewer.zoom-in";
+          }
+        }
+      }
+
+      content: Stack content_stack {
+        vexpand: true;
+        hexpand: true;
+
+        StackPage {
+          name: "loading";
+          child: Box {
+            orientation: vertical;
+            spacing: 12;
+            halign: center;
+            valign: center;
+
+            Spinner loading_spinner {
+              spinning: false;
+              width-request: 32;
+              height-request: 32;
+            }
+
+            Label loading_label {
+              styles ["numeric", "dim-label"]
+            }
+          };
+        }
+
+        StackPage {
+          name: "photo";
+          child: ScrolledWindow photo_scroller {
+            vexpand: true;
+            hexpand: true;
+
+            Picture photo_picture {
+              can-shrink: true;
+              content-fit: contain;
+              halign: center;
+              valign: center;
+            }
+          };
+        }
+
+        StackPage {
+          name: "video";
+          child: Video video_player {
+            autoplay: true;
+            vexpand: true;
+            hexpand: true;
+          };
+        }
+      };
+    }
+  };
+}

@@ -1,0 +1,173 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplChatInfoWindow : Adw.Window {
+  styles ["chat-info"]
+
+  EventControllerKey {
+    key-pressed => $on_key_pressed() swapped;
+  }
+
+  default-width: 460;
+  default-height: 600;
+  modal: true;
+
+  content: Adw.ToastOverlay toast_overlay {
+    child: Adw.ToolbarView {
+      [top]
+      Adw.HeaderBar {
+        title-widget: Adw.ViewSwitcher {
+          stack: view_stack;
+          policy: wide;
+        };
+      }
+
+      content: Adw.ViewStack view_stack {
+        Adw.ViewStackPage {
+          name: "overview";
+          title: _("Info");
+          icon-name: "dialog-information-symbolic";
+
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+            vexpand: true;
+
+            child: Adw.Clamp {
+              maximum-size: 440;
+
+              child: Box {
+                styles ["main-page"]
+
+                orientation: vertical;
+                spacing: 8;
+
+                $PaplAvatar {
+                  size: 108;
+                  halign: center;
+                  item: bind template.chat;
+                }
+
+                Label name_label {
+                  styles ["title-2"]
+
+                  wrap: true;
+                  justify: center;
+                }
+
+                Inscription subtitle_label {
+                  text-overflow: ellipsize_middle;
+                  xalign: 0.5;
+                }
+
+                ListBox info_list {
+                  styles ["boxed-list"]
+
+                  selection-mode: none;
+                }
+
+                Adw.PreferencesGroup members_group {
+                  title: _("Members");
+                  visible: false;
+                  margin-top: 12;
+
+                  ListBox members_list {
+                    styles ["boxed-list"]
+
+                    selection-mode: none;
+                  }
+                }
+              };
+            };
+          };
+        }
+
+        Adw.ViewStackPage {
+          name: "media";
+          title: _("Media");
+          icon-name: "folder-pictures-symbolic";
+
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+            vexpand: true;
+
+            child: Adw.Clamp {
+              maximum-size: 440;
+
+              child: Box {
+                orientation: vertical;
+                margin-top: 12;
+                margin-bottom: 16;
+                margin-start: 12;
+                margin-end: 12;
+
+                ListBox shared_media_list {
+                  styles ["boxed-list"]
+
+                  selection-mode: none;
+                }
+              };
+            };
+          };
+        }
+
+        Adw.ViewStackPage {
+          name: "files";
+          title: _("Files");
+          icon-name: "folder-documents-symbolic";
+
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+            vexpand: true;
+
+            child: Adw.Clamp {
+              maximum-size: 440;
+
+              child: Box {
+                orientation: vertical;
+                margin-top: 12;
+                margin-bottom: 16;
+                margin-start: 12;
+                margin-end: 12;
+
+                ListBox shared_files_list {
+                  styles ["boxed-list"]
+
+                  selection-mode: none;
+                }
+              };
+            };
+          };
+        }
+
+        Adw.ViewStackPage {
+          name: "links";
+          title: _("Links");
+          icon-name: "insert-link-symbolic";
+
+          child: ScrolledWindow {
+            hscrollbar-policy: never;
+            vexpand: true;
+
+            child: Adw.Clamp {
+              maximum-size: 440;
+
+              child: Box {
+                orientation: vertical;
+                margin-top: 12;
+                margin-bottom: 16;
+                margin-start: 12;
+                margin-end: 12;
+
+                ListBox shared_links_list {
+                  styles ["boxed-list"]
+
+                  selection-mode: none;
+                }
+              };
+            };
+          };
+        }
+      };
+    };
+  };
+}

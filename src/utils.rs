@@ -1,0 +1,1844 @@
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::fs::OpenOptions;
+use std::future::Future;
+use std::io::Write;
+use std::ops::Deref;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+
+use gettextrs::gettext;
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gtk::gdk;
+use gtk::gio;
+use gtk::glib;
+use gtk::glib::translate::IntoGlib;
+use gtk::glib::translate::ToGlibPtrMut;
+use gtk::prelude::*;
+use image::io::Reader as ImageReader;
+use thiserror::Error;
+
+use crate::config;
+use crate::i18n::gettext_f;
+use crate::APPLICATION_OPTS;
+use crate::TEMP_DIR;
+
+static ATOMIC_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Headless Xvfb QA has no window manager so `gtk::Window::is_active()` stays false;
+/// only `qa_sandbox` enables this flag. In production it is always `false`.
+static QA_IGNORE_WINDOW_FOCUS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn qa_ignore_window_focus() -> bool {
+    QA_IGNORE_WINDOW_FOCUS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_qa_ignore_window_focus(ignore: bool) {
+    QA_IGNORE_WINDOW_FOCUS.store(ignore, Ordering::Relaxed);
+}
+
+/// RAII private temporary directory (`0o700`) removed deterministically on `Drop`.
+pub(crate) struct PrivateTempDir {
+    path: PathBuf,
+}
+
+impl PrivateTempDir {
+    pub(crate) fn with_prefix(prefix: &str) -> Result<Self, String> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        for attempt in 0u32..32 {
+            let suffix = crate::security::random_hex(8)
+                .unwrap_or_else(|_| format!("{pid}-{attempt}-{}", ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)));
+            let candidate = base.join(format!("{prefix}-{pid}-{suffix}"));
+            match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+                Ok(()) => {
+                    set_file_mode(&candidate, 0o700);
+                    return Ok(Self { path: candidate });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("Failed creating private temp directory: {e}")),
+            }
+        }
+        Err("Exhausted attempts creating private temp directory".to_string())
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(crate) fn set_file_mode(path: &Path, mode: u32) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(mode);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+pub(crate) fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("Failed creating private directory: {e}"))?;
+    set_file_mode(dir, 0o700);
+    Ok(())
+}
+
+/// Atomically writes `bytes` to `path` with `0o600` permissions (via `0o600` temp + fsync + rename).
+pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Invalid file path (missing parent directory)".to_string())?;
+    ensure_private_dir(parent)?;
+    let seq = ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed opening temp file: {e}"))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed writing temp file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed syncing temp file: {e}"))?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed renaming temp file: {err}"));
+    }
+    set_file_mode(path, 0o600);
+    Ok(())
+}
+
+/// Writes `bytes` directly to `path` with `0o600` permissions (suitable for user-chosen export destinations).
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("Failed opening file for writing: {e}"))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("Failed writing file: {e}"))?;
+    set_file_mode(path, 0o600);
+    Ok(())
+}
+
+pub(crate) fn curl_config_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Truncates `text` to at most `max_chars` Unicode scalar values, appending `suffix` if truncated.
+pub(crate) fn truncate_with_ellipsis(text: &str, max_chars: usize, suffix: &str) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let prefix: String = text.chars().take(max_chars).collect();
+    format!("{prefix}{suffix}")
+}
+
+/// Returns `true` when `text` begins with an ASCII scheme prefix (`[A-Za-z0-9_]+://`).
+pub(crate) fn has_uri_scheme(text: &str) -> bool {
+    let Some((scheme, _)) = text.split_once("://") else {
+        return false;
+    };
+    !scheme.is_empty()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Extracts `http://` and `https://` URLs from free-form text without regex overhead.
+pub(crate) fn extract_http_urls(text: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rem = &text[i..];
+        let matched = if rem.starts_with("https://") {
+            Some(8)
+        } else if rem.starts_with("http://") {
+            Some(7)
+        } else {
+            None
+        };
+        if let Some(prefix_len) = matched {
+            let mut end = i + prefix_len;
+            while end < bytes.len() {
+                let b = bytes[end];
+                if b.is_ascii_whitespace() || matches!(b, b'<' | b'>' | b')' | b']') {
+                    break;
+                }
+                end += 1;
+            }
+            if end > i + prefix_len {
+                let trimmed = text[i..end].trim_end_matches(|c: char| ",.;:".contains(c));
+                if trimmed.len() > prefix_len {
+                    urls.push(trimmed.to_string());
+                }
+            }
+            i = end;
+        } else {
+            // Advance by one UTF-8 character safely
+            if let Some(ch) = rem.chars().next() {
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+    urls
+}
+
+/// Parses a `lat, lon` (or `;` / `/` separated) decimal coordinate pair from pasted text or map URLs.
+pub(crate) fn parse_lat_lon_pair(raw: &str) -> Option<(f64, f64)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        let prev_is_num = idx > 0
+            && (bytes[idx - 1].is_ascii_digit() || bytes[idx - 1] == b'.' || bytes[idx - 1] == b'-');
+        if !prev_is_num && (bytes[idx] == b'-' || bytes[idx].is_ascii_digit()) {
+            if let Some((lat, after_lat)) = parse_decimal_number(s, idx, 2) {
+                let mut sep_idx = after_lat;
+                while sep_idx < bytes.len() && bytes[sep_idx].is_ascii_whitespace() {
+                    sep_idx += 1;
+                }
+                if sep_idx < bytes.len() && matches!(bytes[sep_idx], b',' | b';' | b'/') {
+                    sep_idx += 1;
+                    while sep_idx < bytes.len() && bytes[sep_idx].is_ascii_whitespace() {
+                        sep_idx += 1;
+                    }
+                    if let Some((lon, _)) = parse_decimal_number(s, sep_idx, 3) {
+                        if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                            return Some((lat, lon));
+                        }
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn parse_decimal_number(s: &str, start: usize, max_int_digits: usize) -> Option<(f64, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = start;
+    if i < bytes.len() && bytes[i] == b'-' {
+        i += 1;
+    }
+    let int_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let int_len = i - int_start;
+    if int_len == 0 || int_len > max_int_digits {
+        return None;
+    }
+    if i >= bytes.len() || bytes[i] != b'.' {
+        return None;
+    }
+    i += 1;
+    let frac_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == frac_start {
+        return None;
+    }
+    let val = s[start..i].parse::<f64>().ok()?;
+    Some((val, i))
+}
+
+#[derive(Debug)]
+pub(crate) struct PaperPlaneSettings(gio::Settings);
+
+impl Default for PaperPlaneSettings {
+    fn default() -> Self {
+        Self(gio::Settings::new(config::APP_ID))
+    }
+}
+
+impl Deref for PaperPlaneSettings {
+    type Target = gio::Settings;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// RFC 3986 percent-encoding for URI query/userinfo components (unreserved bytes pass through).
+pub(crate) fn percent_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub(crate) fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&apos;")
+        .replace('"', "&quot;")
+}
+
+/// Replace variables in the given string with the given dictionary.
+pub(crate) fn freplace(s: String, args: &[(&str, &str)]) -> String {
+    let mut s = s;
+    for (k, v) in args {
+        s = s.replace(&format!("{{{k}}}"), v);
+    }
+    s
+}
+
+const PRIVATE_GTK_LIB_DIRS: &[&str] = &[
+    "/usr/lib/x86_64-linux-gnu/apsis-messenger",
+    "/opt/messenger/lib/x86_64-linux-gnu",
+];
+
+pub(crate) fn linkify(text: &str) -> String {
+    let trimmed = text.trim();
+    if !has_uri_scheme(trimmed) {
+        format!("https://{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Removes Apsis Messenger's private GTK library prefixes from `LD_LIBRARY_PATH`
+/// so external desktop apps (browsers, mail/tel handlers) never inherit them.
+pub(crate) fn clean_external_ld_library_path(raw: &str) -> Option<String> {
+    let kept: Vec<&str> = raw
+        .split(':')
+        .filter(|entry| !entry.is_empty() && !PRIVATE_GTK_LIB_DIRS.contains(entry))
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
+/// Normalizes a clicked hyperlink before opening it internally or in the OS browser.
+/// Accepts `https://`, `http://`, `mailto:`, `tel:`, `tg://`, and bare domain names.
+pub(crate) fn normalize_external_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:")
+        || lower.starts_with("tg://")
+        || lower.starts_with("tg:")
+    {
+        return Some(trimmed.to_string());
+    }
+    if has_uri_scheme(trimmed) {
+        return None;
+    }
+    if trimmed.contains('.') {
+        return Some(format!("https://{trimmed}"));
+    }
+    None
+}
+
+/// Opens a hyperlink cleanly: routes Telegram URIs inside Messenger and opens
+/// external web/mail/tel links in the default desktop app without leaking
+/// Messenger's private `/opt/messenger` `LD_LIBRARY_PATH`.
+pub(crate) fn open_external_uri(widget: &impl IsA<gtk::Widget>, raw_uri: &str) {
+    let Some(uri) = normalize_external_url(raw_uri) else {
+        show_toast(widget, gettext("Unsupported or invalid link"));
+        return;
+    };
+    if is_telegram_uri(&uri) {
+        if let Some(session) = widget
+            .ancestor(crate::ui::Session::static_type())
+            .and_downcast::<crate::ui::Session>()
+        {
+            session.open_message_uri(&uri);
+            return;
+        }
+        if let Some(window) = widget
+            .root()
+            .and_downcast::<gtk::Window>()
+            .and_downcast::<crate::ui::Window>()
+        {
+            window.open_uri(&uri);
+            return;
+        }
+    }
+
+    let launch_ctx = gio::AppLaunchContext::new();
+    if let Ok(ld) = std::env::var("LD_LIBRARY_PATH") {
+        match clean_external_ld_library_path(&ld) {
+            Some(cleaned) => launch_ctx.setenv("LD_LIBRARY_PATH", &cleaned),
+            None => launch_ctx.unsetenv("LD_LIBRARY_PATH"),
+        }
+    }
+    let weak_widget = widget.as_ref().downgrade();
+    let uri_for_fallback = uri.clone();
+    gio::AppInfo::launch_default_for_uri_async(
+        &uri,
+        Some(&launch_ctx),
+        gio::Cancellable::NONE,
+        move |res| {
+            if let Err(err) = res {
+                log::warn!("AppInfo launch failed for {uri_for_fallback}: {err}; trying UriLauncher");
+                let Some(w) = weak_widget.upgrade() else {
+                    return;
+                };
+                let win = w.root().and_downcast::<gtk::Window>();
+                let w_err = w.downgrade();
+                gtk::UriLauncher::new(&uri_for_fallback).launch(
+                    win.as_ref(),
+                    gio::Cancellable::NONE,
+                    move |fallback_res| {
+                        if let Err(e2) = fallback_res {
+                            log::warn!("UriLauncher fallback failed: {e2}");
+                            if let Some(w) = w_err.upgrade() {
+                                show_toast(&w, gettext("Could not open link in default browser"));
+                            }
+                        }
+                    },
+                );
+            }
+        },
+    );
+}
+
+pub(crate) fn is_telegram_uri(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    lower.starts_with("tg://")
+        || lower.starts_with("tg:")
+        || lower.starts_with("https://t.me/")
+        || lower.starts_with("http://t.me/")
+        || lower.starts_with("https://telegram.me/")
+        || lower.starts_with("http://telegram.me/")
+        || lower.starts_with("https://telegram.dog/")
+        || lower.starts_with("http://telegram.dog/")
+}
+
+/// Present in the markup of every custom emoji span and nowhere else.
+pub(crate) const CUSTOM_EMOJI_MARKUP_HINT: &str = "strikethrough_color='#";
+const CUSTOM_EMOJI_MARK: u16 = 0xCE01;
+
+/// Span attributes that carry a custom emoji's id to `MessageLabel`: the underline colour
+/// holds bits 0..48, the strikethrough colour bits 48..64, `seq` and a marker. `seq` makes
+/// two equal neighbours differ, so their ranges are never merged into one.
+/// Colours because they cost nothing to lay out. A language tag per emoji made Pango
+/// build a font set for each new tag: 1.3 ms per emoji on the UI thread, measured.
+fn custom_emoji_attrs(seq: usize, id: i64) -> String {
+    let id = id as u64;
+    format!(
+        "underline_color='#{:012x}' strikethrough_color='#{:04x}{:04x}{:04x}'",
+        id & 0xFFFF_FFFF_FFFF,
+        id >> 48,
+        seq as u16,
+        CUSTOM_EMOJI_MARK
+    )
+}
+
+/// The id from the two colours of a custom emoji span, each as (red, green, blue).
+pub(crate) fn custom_emoji_id_from_colors(
+    underline: (u16, u16, u16),
+    strikethrough: (u16, u16, u16),
+) -> Option<i64> {
+    (strikethrough.2 == CUSTOM_EMOJI_MARK).then(|| {
+        let low = (u64::from(underline.0) << 32) | (u64::from(underline.1) << 16) | u64::from(underline.2);
+        ((u64::from(strikethrough.0) << 48) | low) as i64
+    })
+}
+
+/// `text` is the entity's content as markup (it may hold nested entities); `plain` is
+/// the same content as escaped plain text, which is what a link address is built from.
+pub(crate) fn convert_to_markup(
+    text: String,
+    plain: &str,
+    entity: &tdlib::enums::TextEntityType,
+    seq: usize,
+) -> String {
+    use tdlib::enums::TextEntityType::*;
+
+    match entity {
+        Url => format!("<a href='{}'>{}</a>", linkify(plain), text),
+        EmailAddress => format!("<a href='mailto:{plain}'>{text}</a>"),
+        PhoneNumber => format!("<a href='tel:{plain}'>{text}</a>"),
+        Mention => {
+            let username = plain.trim_start_matches('@');
+            format!("<a href='tg://resolve?domain={username}'>{text}</a>")
+        }
+        MentionName(data) => format!("<a href='tg://user?id={}'>{text}</a>", data.user_id),
+        Bold => format!("<b>{text}</b>"),
+        Italic => format!("<i>{text}</i>"),
+        Underline => format!("<u>{text}</u>"),
+        Strikethrough => format!("<s>{text}</s>"),
+        Code | Pre | PreCode(_) => format!("<tt>{text}</tt>"),
+        Spoiler => format!("<span background='#4a5060' foreground='#cfd6e6' alpha='85%'>▒▒ {text} ▒▒</span>"),
+        // The text stays the fallback emoji; MessageLabel finds the span by its colours.
+        CustomEmoji(data) => format!(
+            "<span rise='512' {}>{text}</span>",
+            custom_emoji_attrs(seq, data.custom_emoji_id)
+        ),
+        TextUrl(data) => format!("<a href='{}'>{}</a>", escape(&linkify(&data.url)), text),
+        _ => text,
+    }
+}
+
+/// Synthesizes `TextEntityType::Url` entities for plain `http://`/`https://` URLs
+/// that aren't already covered by an existing entity (such as in Secret Chats or
+/// optimistic local echoes before server entity parsing).
+fn augment_plain_url_entities(formatted_text: &mut tdlib::types::FormattedText) {
+    let text = &formatted_text.text;
+    if !text.contains("http://") && !text.contains("https://") {
+        return;
+    }
+    let existing: Vec<(i32, i32)> = formatted_text
+        .entities
+        .iter()
+        .map(|e| (e.offset, e.offset + e.length))
+        .collect();
+    let mut added = Vec::new();
+    let mut byte_cursor = 0usize;
+    let mut utf16_cursor = 0i32;
+
+    while byte_cursor < text.len() {
+        let rest = &text[byte_cursor..];
+        let next_pos = match (rest.find("https://"), rest.find("http://")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(rel) = next_pos else {
+            break;
+        };
+        let start_byte = byte_cursor + rel;
+        utf16_cursor += text[byte_cursor..start_byte]
+            .chars()
+            .map(|c| c.len_utf16() as i32)
+            .sum::<i32>();
+
+        let token = rest[rel..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
+            .next()
+            .unwrap_or("");
+        let clean = token.trim_end_matches(|c: char| {
+            matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+        });
+        let end_byte = start_byte + clean.len();
+        let len_utf16: i32 = clean.chars().map(|c| c.len_utf16() as i32).sum();
+        let overlaps = existing
+            .iter()
+            .any(|&(s, e)| utf16_cursor < e && (utf16_cursor + len_utf16) > s);
+        if len_utf16 > 8 && !overlaps {
+            added.push(tdlib::types::TextEntity {
+                offset: utf16_cursor,
+                length: len_utf16,
+                r#type: tdlib::enums::TextEntityType::Url,
+            });
+        }
+        let advance_end = end_byte.max(start_byte + 1);
+        utf16_cursor += text[start_byte..advance_end]
+            .chars()
+            .map(|c| c.len_utf16() as i32)
+            .sum::<i32>();
+        byte_cursor = advance_end;
+    }
+
+    if !added.is_empty() {
+        formatted_text.entities.extend(added);
+        formatted_text.entities.sort_by_key(|e| (e.offset, -e.length));
+    }
+}
+
+pub(crate) fn parse_formatted_text(mut formatted_text: tdlib::types::FormattedText) -> String {
+    augment_plain_url_entities(&mut formatted_text);
+    let chars: Vec<char> = formatted_text.text.chars().collect();
+    let entities: Vec<_> = formatted_text.entities.iter().collect();
+    render_entities(&chars, 0, &entities, &mut 0, true)
+}
+
+/// Renders `chars` (starting at UTF-16 offset `base`) with `entities` (sorted by offset)
+/// nested properly: an entity wraps every later entity that starts inside it, and is
+/// clipped to its parent. Malformed (empty or out of range) entities are skipped.
+/// When `scale_emoji` is true, standard color emoji clusters outside code/custom-emoji
+/// entities are wrapped in `<span size='125%'>...</span>` to match inline custom emoji.
+fn render_entities(
+    chars: &[char],
+    base: usize,
+    entities: &[&tdlib::types::TextEntity],
+    seq: &mut usize,
+    scale_emoji: bool,
+) -> String {
+    use tdlib::enums::TextEntityType::*;
+    // offsets[k] is the UTF-16 offset of chars[k]; offsets[len] is the end.
+    let mut offsets = Vec::with_capacity(chars.len() + 1);
+    let mut at = base;
+    for c in chars {
+        offsets.push(at);
+        at += c.len_utf16();
+    }
+    offsets.push(at);
+
+    let emit_plain = |slice: &[char], out: &mut String| {
+        if scale_emoji {
+            out.push_str(&escape_with_inline_emoji(slice));
+        } else {
+            out.push_str(&escape(&slice.iter().collect::<String>()));
+        }
+    };
+
+    let (mut output, mut pos, mut i) = (String::new(), 0, 0);
+    while i < entities.len() {
+        let entity = entities[i];
+        let end_offset = (entity.offset + entity.length) as usize;
+        let start = (pos..chars.len()).find(|&k| offsets[k] >= entity.offset as usize);
+        let end = start
+            .and_then(|s| (s + 1..=chars.len()).find(|&k| offsets[k] >= end_offset))
+            .unwrap_or(chars.len());
+        i += 1;
+        let Some(start) = start.filter(|&s| s < end) else {
+            continue;
+        };
+
+        let children_start = i;
+        while i < entities.len() && (entities[i].offset as usize) < end_offset {
+            i += 1;
+        }
+        emit_plain(&chars[pos..start], &mut output);
+        let child_scale = scale_emoji
+            && !matches!(
+                entity.r#type,
+                Code | Pre | PreCode(_) | CustomEmoji(_)
+            );
+        let inner = render_entities(
+            &chars[start..end],
+            offsets[start],
+            &entities[children_start..i],
+            seq,
+            child_scale,
+        );
+        let plain = escape(&chars[start..end].iter().collect::<String>());
+        output.push_str(&convert_to_markup(inner, &plain, &entity.r#type, *seq));
+        *seq += 1;
+        pos = end;
+    }
+    emit_plain(&chars[pos..], &mut output);
+    output
+}
+
+pub(crate) fn human_friendly_duration(mut seconds: i32) -> String {
+    let hours = seconds / (60 * 60);
+    if hours > 0 {
+        seconds %= 60 * 60;
+        let minutes = seconds / 60;
+        if minutes > 0 {
+            seconds %= 60;
+            gettext_f(
+                "{hours} h {minutes} min {seconds} s",
+                &[
+                    ("hours", &hours.to_string()),
+                    ("minutes", &minutes.to_string()),
+                    ("seconds", &seconds.to_string()),
+                ],
+            )
+        } else {
+            gettext_f(
+                "{hours} h {seconds} s",
+                &[("hours", &hours.to_string()), ("seconds", &seconds.to_string())],
+            )
+        }
+    } else {
+        let minutes = seconds / 60;
+        if minutes > 0 {
+            seconds %= 60;
+            if seconds > 0 {
+                gettext_f(
+                    "{minutes} min {seconds} s",
+                    &[
+                        ("minutes", &minutes.to_string()),
+                        ("seconds", &seconds.to_string()),
+                    ],
+                )
+            } else {
+                gettext_f("{minutes} min", &[("minutes", &minutes.to_string())])
+            }
+        } else {
+            gettext_f("{seconds} s", &[("seconds", &seconds.to_string())])
+        }
+    }
+}
+
+/// Returns the Apsis Messenger data directory (e.g. /home/bob/.local/share/apsis-messenger).
+pub(crate) fn data_dir() -> &'static PathBuf {
+    &APPLICATION_OPTS.get().expect("APPLICATION_OPTS not initialized").data_dir
+}
+
+/// Returns the Paper Plane private temp directory (`0o700`).
+pub(crate) fn temp_dir() -> Option<&'static PathBuf> {
+    TEMP_DIR.get()
+}
+
+/// Spawn a future on the default `MainContext`
+pub(crate) fn spawn<F: Future<Output = ()> + 'static>(fut: F) {
+    let ctx = glib::MainContext::default();
+    ctx.spawn_local(fut);
+}
+
+/// Run a future on the default `MainContext` and block until finished
+pub(crate) fn block_on<F: Future>(fut: F) -> F::Output {
+    let ctx = glib::MainContext::default();
+    ctx.block_on(fut)
+}
+
+/// The forum topic a message is sent to; `0` means the chat itself.
+pub(crate) fn forum_topic(forum_topic_id: i64) -> Option<tdlib::enums::MessageTopic> {
+    (forum_topic_id != 0).then(|| {
+        tdlib::enums::MessageTopic::Forum(tdlib::types::MessageTopicForum {
+            forum_topic_id: forum_topic_id as i32,
+        })
+    })
+}
+
+/// The topic a message is sent to: none for a reply, which TDLib then sends to the replied
+/// message's topic (given a topic, it drops a reply to a message of another topic).
+pub(crate) fn send_topic(
+    forum_topic_id: i64,
+    reply_to: &Option<tdlib::enums::InputMessageReplyTo>,
+) -> Option<tdlib::enums::MessageTopic> {
+    if reply_to.is_some() {
+        None
+    } else {
+        forum_topic(forum_topic_id)
+    }
+}
+
+/// The message thread (comments or replies of a non-forum chat) a message is sent to; `0` = none.
+pub(crate) fn message_thread(message_thread_id: i64) -> Option<tdlib::enums::MessageTopic> {
+    (message_thread_id != 0).then(|| {
+        tdlib::enums::MessageTopic::Thread(tdlib::types::MessageTopicThread { message_thread_id })
+    })
+}
+
+/// The forum topic id of a message's topic, `0` when it is in no forum topic.
+pub(crate) fn forum_topic_id(topic: &Option<tdlib::enums::MessageTopic>) -> i64 {
+    match topic {
+        Some(tdlib::enums::MessageTopic::Forum(topic)) => topic.forum_topic_id as i64,
+        _ => 0,
+    }
+}
+
+/// A reply to a message of the same chat; `0` means no reply.
+pub(crate) fn reply_to_message(message_id: i64) -> Option<tdlib::enums::InputMessageReplyTo> {
+    (message_id != 0).then(|| {
+        tdlib::enums::InputMessageReplyTo::Message(tdlib::types::InputMessageReplyToMessage {
+            message_id,
+            ..Default::default()
+        })
+    })
+}
+
+#[derive(Error, Debug)]
+pub(crate) enum DecodeError {
+    #[error("I/O error: {0:?}")]
+    IoError(std::io::Error),
+    #[error("Image decoding error: {0:?}")]
+    ImageError(image::error::ImageError),
+    #[error("Decoding for this image format is not currently implemented")]
+    Unimplemented,
+}
+
+pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, DecodeError> {
+    use image::DynamicImage::*;
+
+    let dynamic_image = ImageReader::open(path)
+        .map_err(DecodeError::IoError)?
+        .decode()
+        .map_err(DecodeError::ImageError)?;
+    let (memory_format, layout, data) = match dynamic_image {
+        ImageLuma8(_) => {
+            let buffer = dynamic_image.to_rgb8();
+            (
+                gdk::MemoryFormat::R8g8b8,
+                buffer.sample_layout(),
+                buffer.into_raw(),
+            )
+        }
+        ImageLumaA8(_) => {
+            let buffer = dynamic_image.to_rgba8();
+            (
+                gdk::MemoryFormat::R8g8b8a8,
+                buffer.sample_layout(),
+                buffer.into_raw(),
+            )
+        }
+        ImageRgb8(buffer) => (
+            gdk::MemoryFormat::R8g8b8,
+            buffer.sample_layout(),
+            buffer.into_raw(),
+        ),
+        ImageRgba8(buffer) => (
+            gdk::MemoryFormat::R8g8b8a8,
+            buffer.sample_layout(),
+            buffer.into_raw(),
+        ),
+        _ => return Err(DecodeError::Unimplemented),
+    };
+
+    let bytes = glib::Bytes::from_owned(data);
+    let texture = gdk::MemoryTexture::new(
+        layout.width as i32,
+        layout.height as i32,
+        memory_format,
+        &bytes,
+        layout.height_stride,
+    );
+
+    Ok(texture)
+}
+
+pub(crate) fn show_toast<W: IsA<gtk::Widget>>(widget: &W, title: impl Into<glib::GString>) {
+    if let Some(overlay) = widget
+        .ancestor(adw::ToastOverlay::static_type())
+        .and_downcast::<adw::ToastOverlay>()
+    {
+        overlay.add_toast(
+            adw::Toast::builder()
+                .title(title)
+                .timeout(3)
+                .priority(adw::ToastPriority::High)
+                .build(),
+        );
+    }
+}
+
+pub(crate) fn ancestor<W: IsA<gtk::Widget>, T: IsA<gtk::Widget>>(widget: &W) -> T {
+    widget
+        .ancestor(T::static_type())
+        .and_downcast::<T>()
+        .expect("Expected ancestor widget in hierarchy")
+}
+
+pub(crate) fn unparent_children<W: IsA<gtk::Widget>>(widget: &W) {
+    let mut child = widget.first_child();
+    while let Some(child_) = child {
+        child = child_.next_sibling();
+        child_.unparent();
+    }
+}
+
+pub(crate) struct ChildIter(Option<gtk::Widget>);
+impl From<&gtk::Widget> for ChildIter {
+    fn from(widget: &gtk::Widget) -> Self {
+        Self(widget.first_child())
+    }
+}
+impl Iterator for ChildIter {
+    type Item = gtk::Widget;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let r = self.0.take();
+        self.0 = r.as_ref().and_then(|widget| widget.next_sibling());
+        r
+    }
+}
+
+/// GstPlayFlags bit 1 (`GST_PLAY_FLAG_AUDIO`): decode and route audio streams.
+const GST_PLAY_FLAG_AUDIO: u32 = 1 << 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MediaCreateMode {
+    #[default]
+    None,
+    Silent,
+    Audible,
+}
+
+#[derive(Default)]
+struct MediaCreateState {
+    stack: Vec<(MediaCreateMode, Option<glib::WeakRef<gst::Element>>)>,
+    last_captured: Option<glib::WeakRef<gst::Element>>,
+}
+
+static MEDIA_CREATE_STATE: Mutex<MediaCreateState> = Mutex::new(MediaCreateState {
+    stack: Vec::new(),
+    last_captured: None,
+});
+
+fn clear_audio_flag(flags: u32) -> u32 {
+    flags & !GST_PLAY_FLAG_AUDIO
+}
+
+fn strip_playbin_audio_flag(bin: &gst::Element) {
+    let flags_val = bin.property_value("flags");
+    let flags_type = flags_val.type_();
+    if flags_type.is_a(glib::Type::FLAGS) {
+        // SAFETY: `flags_val` and `updated` are valid GValues of GFlags type `flags_type`.
+        let old_flags = unsafe { glib::gobject_ffi::g_value_get_flags(flags_val.as_ptr()) };
+        let new_flags = clear_audio_flag(old_flags);
+        if new_flags != old_flags {
+            let mut updated = glib::Value::from_type(flags_type);
+            unsafe {
+                glib::gobject_ffi::g_value_set_flags(updated.to_glib_none_mut().0, new_flags);
+            }
+            bin.set_property_from_value("flags", &updated);
+        }
+    }
+}
+
+/// Nesting-safe RAII scope for `media_playbin_element_added_hook`.
+///
+/// Must be process-wide (not thread-local): `gtk_gst_media_file_open` calls `gst_play_new`,
+/// which constructs `playbin3` and adds `playsink` synchronously on GstPlay's dedicated
+/// `gst_play_main` thread before `gst_play_new` returns to the GTK main thread.
+struct MediaCreateGuard;
+
+impl MediaCreateGuard {
+    fn enter(mode: MediaCreateMode) -> Self {
+        if let Ok(mut state) = MEDIA_CREATE_STATE.lock() {
+            state.stack.push((mode, None));
+        }
+        Self
+    }
+
+    fn take_captured(&self) -> Option<glib::WeakRef<gst::Element>> {
+        MEDIA_CREATE_STATE
+            .lock()
+            .ok()
+            .and_then(|mut state| state.stack.last_mut().and_then(|frame| frame.1.take()))
+    }
+}
+
+impl Drop for MediaCreateGuard {
+    fn drop(&mut self) {
+        if let Ok(mut state) = MEDIA_CREATE_STATE.lock() {
+            state.stack.pop();
+        }
+    }
+}
+
+/// Emission hook on `GstBin::element-added`. Active only while a `MediaCreateGuard`
+/// frame is on `MEDIA_CREATE_STATE` (while `gtk::MediaFile::for_filename` runs).
+///
+/// Matches `bin` = `playbin`/`playbin3` and `child` = `playsink` (waiting until `playsink`
+/// is added avoids reading `playbin3`'s `flags` before `playsink` exists; WebRTC call
+/// pipelines do not use `playbin`/`playbin3`).
+unsafe extern "C" fn media_playbin_element_added_hook(
+    _hint: *mut glib::gobject_ffi::GSignalInvocationHint,
+    n_values: u32,
+    values: *const glib::gobject_ffi::GValue,
+    _data: glib::ffi::gpointer,
+) -> glib::ffi::gboolean {
+    let mode = MEDIA_CREATE_STATE
+        .lock()
+        .ok()
+        .and_then(|s| s.stack.last().map(|(m, _)| *m))
+        .unwrap_or(MediaCreateMode::None);
+    if mode == MediaCreateMode::None || n_values < 2 {
+        return glib::ffi::GTRUE;
+    }
+    let bin_val = &*(values as *const glib::Value);
+    let child_val = &*(values.add(1) as *const glib::Value);
+    let (Ok(bin), Ok(child)) = (
+        bin_val.get::<gst::Element>(),
+        child_val.get::<gst::Element>(),
+    ) else {
+        return glib::ffi::GTRUE;
+    };
+    let bin_kind = bin.factory().map(|f| f.name());
+    let child_kind = child.factory().map(|f| f.name());
+    let is_playbin = matches!(bin_kind.as_deref(), Some("playbin" | "playbin3"));
+    if !is_playbin || child_kind.as_deref() != Some("playsink") {
+        return glib::ffi::GTRUE;
+    }
+
+    if mode == MediaCreateMode::Silent {
+        strip_playbin_audio_flag(&bin);
+        if let Ok(fakesink) = gst::ElementFactory::make("fakesink").build() {
+            bin.set_property("audio-sink", &fakesink);
+        }
+    }
+    let weak = bin.downgrade();
+    if let Ok(mut state) = MEDIA_CREATE_STATE.lock() {
+        if let Some(frame) = state.stack.last_mut() {
+            frame.1 = Some(weak.clone());
+        }
+        state.last_captured = Some(weak);
+    }
+    glib::ffi::GTRUE
+}
+
+fn ensure_media_playbin_hook() -> bool {
+    static INSTALLED: OnceLock<bool> = OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        if let Err(err) = gst::init() {
+            log::warn!("GStreamer init failed before media hook: {err}");
+            return false;
+        }
+        // Ensure GstBin's class and signals are registered before lookup.
+        drop(gst::Bin::new());
+        let Some(signal) =
+            glib::subclass::SignalId::lookup("element-added", gst::Bin::static_type())
+        else {
+            log::warn!("GstBin::element-added signal not found; media audio isolation inactive");
+            return false;
+        };
+        // SAFETY: `media_playbin_element_added_hook` only inspects valid GValues on the
+        // calling thread and lives for the process lifetime.
+        let hook_id = unsafe {
+            glib::gobject_ffi::g_signal_add_emission_hook(
+                signal.into_glib(),
+                0,
+                Some(media_playbin_element_added_hook),
+                std::ptr::null_mut(),
+                None,
+            )
+        };
+        if hook_id == 0 {
+            log::warn!("Failed to install GstBin::element-added emission hook");
+            return false;
+        }
+        true
+    })
+}
+
+fn sync_audible_playbin(media: &gtk::MediaFile, playbin: &glib::WeakRef<gst::Element>) {
+    if media.is_muted() {
+        return;
+    }
+    if let Some(pb) = playbin.upgrade() {
+        let vol = media.volume().clamp(0.0, 1.0);
+        // Match GTK's cubic volume curve (`gtk_gst_media_file_update_audio`).
+        pb.set_property("mute", false);
+        pb.set_property("volume", vol * vol * vol);
+    }
+}
+
+/// Creates a video-only [`gtk::MediaFile`] for muted inline autoplay videos, GIFs, WebM
+/// stickers, and probes. Disables `GST_PLAY_FLAG_AUDIO` and routes `audio-sink` to
+/// `fakesink` so `playbin3` never opens a PipeWire/PulseAudio sink-input (which would
+/// persist `mute=true` in WirePlumber for the entire Messenger application).
+pub(crate) fn new_silent_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
+    ensure_media_playbin_hook();
+    let (media, playbin) = {
+        let guard = MediaCreateGuard::enter(MediaCreateMode::Silent);
+        let media = gtk::MediaFile::for_filename(path);
+        let pb = guard.take_captured();
+        (media, pb)
+    };
+    // GstPlay writes its default playbin3 flags after `playsink` is added, so strip
+    // `GST_PLAY_FLAG_AUDIO` again once `for_filename` finishes constructing GstPlay.
+    if let Some(pb) = playbin.and_then(|w| w.upgrade()) {
+        strip_playbin_audio_flag(&pb);
+    }
+    media.set_muted(true);
+    media
+}
+
+/// Creates an audible [`gtk::MediaFile`] for full-screen videos, audio/voice notes,
+/// stories, and send-media video previews. Explicitly re-asserts unmuted audio and volume
+/// on the underlying `playbin` once prepared and on initial play so any stale WirePlumber
+/// app-level mute rule (`mute: true`) is cleared instead of silencing playback.
+pub(crate) fn new_audible_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
+    ensure_media_playbin_hook();
+    let (media, playbin) = {
+        let guard = MediaCreateGuard::enter(MediaCreateMode::Audible);
+        let media = gtk::MediaFile::for_filename(path);
+        let pb = guard.take_captured();
+        (media, pb)
+    };
+    media.set_muted(false);
+    if let Some(playbin) = playbin {
+        let synced_prepared = Cell::new(false);
+        let pb_prepared = playbin.clone();
+        media.connect_prepared_notify(move |media| {
+            if media.is_prepared() && !synced_prepared.replace(true) {
+                sync_audible_playbin(media, &pb_prepared);
+            }
+        });
+        let synced_playing = Cell::new(false);
+        let pb_playing = playbin.clone();
+        media.connect_playing_notify(move |media| {
+            if media.is_playing() && !synced_playing.replace(true) {
+                sync_audible_playbin(media, &pb_playing);
+                // Re-assert once after stream setup settles in case PipeWire/WirePlumber
+                // applied a persisted stream-restore mute asynchronously; still respects
+                // any explicit user mute via `media.is_muted()`.
+                let weak_media = media.downgrade();
+                let pb_late = pb_playing.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                    if let Some(m) = weak_media.upgrade() {
+                        if m.is_playing() && !m.is_muted() {
+                            sync_audible_playbin(&m, &pb_late);
+                        }
+                    }
+                });
+            }
+        });
+        if media.is_prepared() {
+            sync_audible_playbin(&media, &playbin);
+        }
+    }
+    media
+}
+
+/// QA seam: returns the `playbin` captured by the most recent `new_silent_media_file`
+/// or `new_audible_media_file` call.
+pub(crate) fn qa_last_media_playbin() -> Option<gst::Element> {
+    MEDIA_CREATE_STATE
+        .lock()
+        .ok()
+        .and_then(|state| state.last_captured.as_ref().and_then(glib::WeakRef::upgrade))
+}
+
+/// Makes `media` start over when it ends. Not `set_loop`: GTK 4.22.4 with GStreamer 1.28.2
+/// seeks back at the end and never plays again, so the video would stop on its last frame.
+pub(crate) fn loop_media(media: &gtk::MediaFile) {
+    media.connect_ended_notify(|media| {
+        // A file of one frame would restart without pause and keep a core busy.
+        if media.is_ended() && media.duration().max(media.timestamp()) >= 100_000 {
+            media.seek(0);
+            media.play();
+        }
+    });
+}
+
+/// Hands `media` to `free` once its pipeline has settled (prepared or failed), at once or
+/// later from the main loop: GStreamer 1.28's GstPlay can crash in a streaming thread when it
+/// is freed while the pipeline still negotiates. Until then the player is kept and played.
+pub(crate) fn release_player(media: gtk::MediaFile, free: impl FnOnce(gtk::MediaFile) + 'static) {
+    if media.is_prepared() || media.error().is_some() {
+        free(media);
+        return;
+    }
+    let held = RefCell::new(Some((media.clone(), free)));
+    let handler = Rc::new(Cell::new(None));
+    let id = media.connect_notify_local(None, {
+        let handler = handler.clone();
+        move |media, _| {
+            if media.is_prepared() || media.error().is_some() {
+                if let Some((media, free)) = held.take() {
+                    let handler = handler.take();
+                    // Not inside this notify: GTK goes on using the file in the callback that
+                    // sent it (`gtk_media_stream_update` after a position tick), and this may be
+                    // its last ref.
+                    glib::idle_add_local_once(move || {
+                        // A player that others still show lives on, without this handler.
+                        if let Some(id) = handler {
+                            media.disconnect(id);
+                        }
+                        release_player(media, free);
+                    });
+                }
+            }
+        }
+    });
+    handler.set(Some(id));
+    // Played until then: a file with no duration by preroll, such as an MP4 whose movie header
+    // says 0, is prepared only by its first position tick.
+    media.play();
+}
+
+pub(crate) fn has_setting_key(settings: &gio::Settings, key: &str) -> bool {
+    settings
+        .settings_schema()
+        .is_some_and(|schema| schema.has_key(key))
+}
+
+pub(crate) fn setting_bool(key: &str, default: bool) -> bool {
+    let settings = PaperPlaneSettings::default();
+    if has_setting_key(&settings, key) {
+        settings.boolean(key)
+    } else {
+        default
+    }
+}
+
+pub(crate) fn setting_string(key: &str, default: &str) -> String {
+    let settings = PaperPlaneSettings::default();
+    if has_setting_key(&settings, key) {
+        settings.string(key).to_string()
+    } else {
+        default.to_string()
+    }
+}
+
+pub(crate) fn setting_int(key: &str, default: i32) -> i32 {
+    let settings = PaperPlaneSettings::default();
+    if has_setting_key(&settings, key) {
+        settings.int(key)
+    } else {
+        default
+    }
+}
+
+pub(crate) fn should_auto_download_photo(size_bytes: i64) -> bool {
+    if !setting_bool("auto-download-enabled", true) {
+        return false;
+    }
+    let limit_mb = i64::from(setting_int("auto-download-max-photo-mb", 10).max(1));
+    size_bytes <= 0 || size_bytes <= limit_mb * 1024 * 1024
+}
+
+pub(crate) fn should_auto_download_video_or_gif(size_bytes: i64) -> bool {
+    if !setting_bool("auto-download-enabled", true) {
+        return false;
+    }
+    let limit_mb = i64::from(setting_int("auto-download-max-video-mb", 50).max(1));
+    size_bytes <= 0 || size_bytes <= limit_mb * 1024 * 1024
+}
+
+/// Sorted inclusive ranges with the Unicode property Emoji=Yes, generated from
+/// emoji-data.txt (Emoji 16.0, 2024-05-01) of UTS #51.
+#[rustfmt::skip]
+const EMOJI_RANGES: &[(u32, u32)] = &[
+    (0x23, 0x23), (0x2A, 0x2A), (0x30, 0x39), (0xA9, 0xA9),
+    (0xAE, 0xAE), (0x203C, 0x203C), (0x2049, 0x2049), (0x2122, 0x2122),
+    (0x2139, 0x2139), (0x2194, 0x2199), (0x21A9, 0x21AA), (0x231A, 0x231B),
+    (0x2328, 0x2328), (0x23CF, 0x23CF), (0x23E9, 0x23F3), (0x23F8, 0x23FA),
+    (0x24C2, 0x24C2), (0x25AA, 0x25AB), (0x25B6, 0x25B6), (0x25C0, 0x25C0),
+    (0x25FB, 0x25FE), (0x2600, 0x2604), (0x260E, 0x260E), (0x2611, 0x2611),
+    (0x2614, 0x2615), (0x2618, 0x2618), (0x261D, 0x261D), (0x2620, 0x2620),
+    (0x2622, 0x2623), (0x2626, 0x2626), (0x262A, 0x262A), (0x262E, 0x262F),
+    (0x2638, 0x263A), (0x2640, 0x2640), (0x2642, 0x2642), (0x2648, 0x2653),
+    (0x265F, 0x2660), (0x2663, 0x2663), (0x2665, 0x2666), (0x2668, 0x2668),
+    (0x267B, 0x267B), (0x267E, 0x267F), (0x2692, 0x2697), (0x2699, 0x2699),
+    (0x269B, 0x269C), (0x26A0, 0x26A1), (0x26A7, 0x26A7), (0x26AA, 0x26AB),
+    (0x26B0, 0x26B1), (0x26BD, 0x26BE), (0x26C4, 0x26C5), (0x26C8, 0x26C8),
+    (0x26CE, 0x26CF), (0x26D1, 0x26D1), (0x26D3, 0x26D4), (0x26E9, 0x26EA),
+    (0x26F0, 0x26F5), (0x26F7, 0x26FA), (0x26FD, 0x26FD), (0x2702, 0x2702),
+    (0x2705, 0x2705), (0x2708, 0x270D), (0x270F, 0x270F), (0x2712, 0x2712),
+    (0x2714, 0x2714), (0x2716, 0x2716), (0x271D, 0x271D), (0x2721, 0x2721),
+    (0x2728, 0x2728), (0x2733, 0x2734), (0x2744, 0x2744), (0x2747, 0x2747),
+    (0x274C, 0x274C), (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757),
+    (0x2763, 0x2764), (0x2795, 0x2797), (0x27A1, 0x27A1), (0x27B0, 0x27B0),
+    (0x27BF, 0x27BF), (0x2934, 0x2935), (0x2B05, 0x2B07), (0x2B1B, 0x2B1C),
+    (0x2B50, 0x2B50), (0x2B55, 0x2B55), (0x3030, 0x3030), (0x303D, 0x303D),
+    (0x3297, 0x3297), (0x3299, 0x3299), (0x1F004, 0x1F004), (0x1F0CF, 0x1F0CF),
+    (0x1F170, 0x1F171), (0x1F17E, 0x1F17F), (0x1F18E, 0x1F18E), (0x1F191, 0x1F19A),
+    (0x1F1E6, 0x1F1FF), (0x1F201, 0x1F202), (0x1F21A, 0x1F21A), (0x1F22F, 0x1F22F),
+    (0x1F232, 0x1F23A), (0x1F250, 0x1F251), (0x1F300, 0x1F321), (0x1F324, 0x1F393),
+    (0x1F396, 0x1F397), (0x1F399, 0x1F39B), (0x1F39E, 0x1F3F0), (0x1F3F3, 0x1F3F5),
+    (0x1F3F7, 0x1F4FD), (0x1F4FF, 0x1F53D), (0x1F549, 0x1F54E), (0x1F550, 0x1F567),
+    (0x1F56F, 0x1F570), (0x1F573, 0x1F57A), (0x1F587, 0x1F587), (0x1F58A, 0x1F58D),
+    (0x1F590, 0x1F590), (0x1F595, 0x1F596), (0x1F5A4, 0x1F5A5), (0x1F5A8, 0x1F5A8),
+    (0x1F5B1, 0x1F5B2), (0x1F5BC, 0x1F5BC), (0x1F5C2, 0x1F5C4), (0x1F5D1, 0x1F5D3),
+    (0x1F5DC, 0x1F5DE), (0x1F5E1, 0x1F5E1), (0x1F5E3, 0x1F5E3), (0x1F5E8, 0x1F5E8),
+    (0x1F5EF, 0x1F5EF), (0x1F5F3, 0x1F5F3), (0x1F5FA, 0x1F64F), (0x1F680, 0x1F6C5),
+    (0x1F6CB, 0x1F6D2), (0x1F6D5, 0x1F6D7), (0x1F6DC, 0x1F6E5), (0x1F6E9, 0x1F6E9),
+    (0x1F6EB, 0x1F6EC), (0x1F6F0, 0x1F6F0), (0x1F6F3, 0x1F6FC), (0x1F7E0, 0x1F7EB),
+    (0x1F7F0, 0x1F7F0), (0x1F90C, 0x1F93A), (0x1F93C, 0x1F945), (0x1F947, 0x1F9FF),
+    (0x1FA70, 0x1FA7C), (0x1FA80, 0x1FA89), (0x1FA8F, 0x1FAC6), (0x1FACE, 0x1FADC),
+    (0x1FADF, 0x1FAE9), (0x1FAF0, 0x1FAF8),
+];
+
+/// Code points the same data keeps free for future emoji (Extended_Pictographic and
+/// unassigned in 16.0) in the blocks new emoji are added to. Without them an emoji
+/// newer than the table, Emoji 17.0's U+1FAEA for one, would stop being shown large.
+#[rustfmt::skip]
+const EMOJI_RESERVED_RANGES: &[(u32, u32)] = &[
+    (0x1F6D8, 0x1F6DB), (0x1F6ED, 0x1F6EF), (0x1F6FD, 0x1F6FF), (0x1F7EC, 0x1F7EF),
+    (0x1F7F1, 0x1F7FF), (0x1FA7D, 0x1FA7F), (0x1FA8A, 0x1FA8E), (0x1FAC7, 0x1FACD),
+    (0x1FADD, 0x1FADE), (0x1FAEA, 0x1FAEF), (0x1FAF9, 0x1FAFF),
+];
+
+fn has_emoji_property(c: char) -> bool {
+    in_ranges(EMOJI_RANGES, c) || in_ranges(EMOJI_RESERVED_RANGES, c)
+}
+
+fn in_ranges(ranges: &[(u32, u32)], c: char) -> bool {
+    let c = c as u32;
+    ranges
+        .binary_search_by(|&(lo, hi)| {
+            if hi < c {
+                std::cmp::Ordering::Less
+            } else if lo > c {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+/// Sorted inclusive ranges in the BMP (< U+1F000) that default to emoji presentation
+/// (`Emoji_Presentation=Yes` in UTS #51 Emoji 16.0). Symbols like `©`, `®`, `™`, `ℹ`, `↔`
+/// default to text presentation and are only scaled in prose when followed by VS16.
+#[rustfmt::skip]
+const BMP_EMOJI_PRESENTATION_RANGES: &[(u32, u32)] = &[
+    (0x231A, 0x231B), (0x23E9, 0x23EC), (0x23F0, 0x23F0), (0x23F3, 0x23F3),
+    (0x25FD, 0x25FE), (0x2614, 0x2615), (0x2648, 0x2653), (0x267F, 0x267F),
+    (0x2693, 0x2693), (0x26A1, 0x26A1), (0x26AA, 0x26AB), (0x26BD, 0x26BE),
+    (0x26C4, 0x26C5), (0x26CE, 0x26CE), (0x26D4, 0x26D4), (0x26EA, 0x26EA),
+    (0x26F2, 0x26F3), (0x26F5, 0x26F5), (0x26FA, 0x26FA), (0x26FD, 0x26FD),
+    (0x2705, 0x2705), (0x270A, 0x270B), (0x2728, 0x2728), (0x274C, 0x274C),
+    (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797),
+    (0x27B0, 0x27B0), (0x27BF, 0x27BF), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50),
+    (0x2B55, 0x2B55),
+];
+
+/// Length in chars of the emoji cluster at the start of `c`, or 0 if there is none.
+fn emoji_cluster_len(c: &[char]) -> usize {
+    // Digits, '#' and '*' are Emoji=Yes but only count as keycaps (handled below);
+    // skin tone modifiers only count after a base; regional indicators only in pairs.
+    fn is_base(ch: char) -> bool {
+        has_emoji_property(ch) && !ch.is_ascii() && !matches!(ch, '\u{1F3FB}'..='\u{1F3FF}')
+    }
+    fn is_ri(ch: char) -> bool {
+        matches!(ch, '\u{1F1E6}'..='\u{1F1FF}')
+    }
+    if c.len() >= 2 && is_ri(c[0]) && is_ri(c[1]) {
+        return 2;
+    }
+    if matches!(c.first(), Some('0'..='9' | '#' | '*')) {
+        let n = if c.get(1) == Some(&'\u{FE0F}') { 2 } else { 1 };
+        return if c.get(n) == Some(&'\u{20E3}') { n + 1 } else { 0 };
+    }
+    let mut n = 0;
+    loop {
+        if !c.get(n).is_some_and(|&ch| is_base(ch) && !is_ri(ch)) {
+            return 0;
+        }
+        n += 1;
+        // VS15/VS16, skin tone modifiers and tag characters (subdivision flags).
+        while c.get(n).is_some_and(|ch| {
+            matches!(
+                ch,
+                '\u{FE0E}' | '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}'
+            )
+        }) {
+            n += 1;
+        }
+        if c.get(n) == Some(&'\u{200D}') {
+            n += 1;
+        } else {
+            return n;
+        }
+    }
+}
+
+/// Whether a matched emoji cluster has color-emoji presentation (UTS #51).
+/// Explicit text presentation (U+FE0E) always wins and stays at prose size.
+fn should_scale_inline_emoji(cluster: &[char]) -> bool {
+    let Some(&first) = cluster.first() else {
+        return false;
+    };
+    if cluster.contains(&'\u{FE0E}') {
+        return false;
+    }
+    (first as u32) >= 0x1F000
+        || cluster.contains(&'\u{FE0F}')
+        || cluster.contains(&'\u{20E3}')
+        || in_ranges(BMP_EMOJI_PRESENTATION_RANGES, first)
+}
+
+/// Escapes `chars` for Pango markup, wrapping runs of color-emoji clusters in
+/// `<span size='125%'>...</span>` so inline standard emoji match inline custom emoji.
+fn escape_with_inline_emoji(chars: &[char]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    let mut plain_start = 0;
+    while i < chars.len() {
+        let len = emoji_cluster_len(&chars[i..]);
+        if len > 0 && should_scale_inline_emoji(&chars[i..i + len]) {
+            if plain_start < i {
+                out.push_str(&escape(&chars[plain_start..i].iter().collect::<String>()));
+            }
+            let emoji_start = i;
+            i += len;
+            // Coalesce immediately adjacent scaled emoji clusters into one span.
+            while i < chars.len() {
+                let next_len = emoji_cluster_len(&chars[i..]);
+                if next_len > 0 && should_scale_inline_emoji(&chars[i..i + next_len]) {
+                    i += next_len;
+                } else {
+                    break;
+                }
+            }
+            out.push_str("<span size='125%'>");
+            out.push_str(&escape(&chars[emoji_start..i].iter().collect::<String>()));
+            out.push_str("</span>");
+            plain_start = i;
+        } else {
+            // Keep unscaled clusters (e.g. U+231A + U+FE0E) intact without splitting.
+            i += len.max(1);
+        }
+    }
+    if plain_start < chars.len() {
+        out.push_str(&escape(&chars[plain_start..].iter().collect::<String>()));
+    }
+    out
+}
+
+/// Number of emoji if `text` consists only of emoji (ZWJ sequences, skin tones,
+/// flags and keycaps count as one each), otherwise 0.
+pub(crate) fn emoji_only_count(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut i, mut count) = (0, 0);
+    while i < chars.len() {
+        match emoji_cluster_len(&chars[i..]) {
+            0 => return 0,
+            n => {
+                if !should_scale_inline_emoji(&chars[i..i + n]) {
+                    return 0;
+                }
+                i += n;
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// Telegram Desktop "large emoji": Pango markup for 1-3 emoji and nothing else.
+/// Markup for a message of one to three emoji and nothing else, drawn large
+/// and without a bubble (the bubble gets `emoji-only`): the fewer emoji, the
+/// larger, as in Telegram.
+pub(crate) fn jumbo_emoji_markup(text: &str) -> Option<String> {
+    let size = match emoji_only_count(text) {
+        1 => "450%",
+        2 => "400%",
+        3 => "350%",
+        _ => return None,
+    };
+    Some(format!("<span size=\"{size}\">{}</span>", escape(text)))
+}
+
+/// Whether a message's content is drawn as jumbo emoji (see
+/// [`jumbo_emoji_markup`]): plain text of one to three emoji, or an animated
+/// emoji whose sticker TDLib did not send.
+pub(crate) fn is_emoji_only_content(content: &tdlib::enums::MessageContent) -> bool {
+    match content {
+        tdlib::enums::MessageContent::MessageText(text) => {
+            is_emoji_only_text(&text.text.text, !text.text.entities.is_empty())
+        }
+        tdlib::enums::MessageContent::MessageAnimatedEmoji(animated) => {
+            is_emoji_only_text(&animated.emoji, false)
+        }
+        _ => false,
+    }
+}
+
+/// One to three emoji and nothing else, with no formatting or custom emoji.
+pub(crate) fn is_emoji_only_text(text: &str, has_entities: bool) -> bool {
+    !has_entities && (1..=3).contains(&emoji_only_count(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_is_sent_without_a_topic() {
+        assert_eq!(send_topic(5, &reply_to_message(7)), None);
+        assert_eq!(send_topic(5, &None), forum_topic(5));
+        assert_eq!(send_topic(0, &None), None);
+    }
+
+    #[test]
+    fn custom_emoji_markup_carries_id() {
+        // The colours of a span, as MessageLabel reads them back from Pango.
+        fn colors(markup: &str, key: &str) -> (u16, u16, u16) {
+            let at = markup.find(key).unwrap() + key.len();
+            let part = |i: usize| u16::from_str_radix(&markup[at + i..at + i + 4], 16).unwrap();
+            (part(0), part(4), part(8))
+        }
+        for id in [-5368324170671202286, 42, 0, -1, i64::MAX, i64::MIN] {
+            let markup = convert_to_markup("😀".into(), "😀", &emoji(id), 3);
+            assert!(markup.contains(CUSTOM_EMOJI_MARKUP_HINT));
+            let underline = colors(&markup, "underline_color='#");
+            let strikethrough = colors(&markup, "strikethrough_color='#");
+            assert_eq!(custom_emoji_id_from_colors(underline, strikethrough), Some(id));
+            assert_eq!(strikethrough.1, 3);
+        }
+        assert_eq!(custom_emoji_id_from_colors((0, 0, 7), (0, 0, 0)), None);
+    }
+
+    fn entity(offset: i32, length: i32, r#type: tdlib::enums::TextEntityType) -> tdlib::types::TextEntity {
+        tdlib::types::TextEntity { offset, length, r#type }
+    }
+
+    fn emoji(id: i64) -> tdlib::enums::TextEntityType {
+        tdlib::enums::TextEntityType::CustomEmoji(tdlib::types::TextEntityTypeCustomEmoji {
+            custom_emoji_id: id,
+        })
+    }
+
+    fn format(text: &str, entities: Vec<tdlib::types::TextEntity>) -> String {
+        parse_formatted_text(tdlib::types::FormattedText { text: text.into(), entities })
+    }
+
+    #[test]
+    fn same_offset_inner_entity_stays_inside_its_own_range() {
+        use tdlib::enums::TextEntityType::Bold;
+        let markup = format("🔥 Breaking news today", vec![entity(0, 16, Bold), entity(0, 2, emoji(7))]);
+        assert_eq!(markup, "<b><span rise='512' underline_color='#000000000007' strikethrough_color='#00000000ce01'>🔥</span> Breaking news</b> today");
+    }
+
+    #[test]
+    fn inner_entity_is_applied_inside_the_outer_one() {
+        use tdlib::enums::TextEntityType::Bold;
+        let markup = format("Hello 😀 brave!", vec![entity(0, 14, Bold), entity(6, 2, emoji(7))]);
+        assert_eq!(markup, "<b>Hello <span rise='512' underline_color='#000000000007' strikethrough_color='#00000000ce01'>😀</span> brave</b>!");
+    }
+
+    #[test]
+    fn link_address_ignores_formatting_inside_the_link() {
+        use tdlib::enums::TextEntityType::{Bold, Mention, Url};
+        let markup = format("example.com/a&b", vec![entity(0, 15, Url), entity(0, 7, Bold)]);
+        assert_eq!(markup, "<a href='https://example.com/a&amp;b'><b>example</b>.com/a&amp;b</a>");
+        let markup = format("@norvi", vec![entity(0, 6, Mention), entity(1, 2, Bold)]);
+        assert_eq!(markup, "<a href='tg://resolve?domain=norvi'>@<b>no</b>rvi</a>");
+    }
+
+    #[test]
+    fn adjacent_same_id_emoji_stay_distinct() {
+        use tdlib::enums::TextEntityType::Url;
+        let markup = format("a.b 🔥🔥", vec![entity(0, 3, Url), entity(4, 2, emoji(7)), entity(6, 2, emoji(7))]);
+        // Same id, different sequence number.
+        assert!(markup.contains("strikethrough_color='#00000001ce01'>🔥</span><span rise='512' underline_color='#000000000007' strikethrough_color='#00000002ce01'>🔥"));
+    }
+
+    #[test]
+    fn jumbo_emoji_is_larger_the_fewer_there_are() {
+        assert_eq!(
+            jumbo_emoji_markup("😀").as_deref(),
+            Some("<span size=\"450%\">😀</span>")
+        );
+        assert_eq!(
+            jumbo_emoji_markup("😀😀").as_deref(),
+            Some("<span size=\"400%\">😀😀</span>")
+        );
+        assert_eq!(jumbo_emoji_markup("🤣 🫡"), None); // a space is not emoji-only
+        assert_eq!(jumbo_emoji_markup("😀😀😀😀"), None);
+        assert_eq!(jumbo_emoji_markup("hi 😀"), None);
+    }
+
+    #[test]
+    fn inline_emoji_scaled_to_125_percent_outside_code_and_custom_emoji() {
+        use tdlib::enums::TextEntityType::{Bold, Code, Italic, Pre, PreCode, Spoiler, TextUrl};
+        assert_eq!(format("hi 😀!", vec![]), "hi <span size='125%'>😀</span>!");
+        assert_eq!(
+            format("ok 👍🏽🇺🇸 ✨ ❤️ 1️⃣", vec![]),
+            "ok <span size='125%'>👍🏽🇺🇸</span> <span size='125%'>✨</span> <span size='125%'>❤️</span> <span size='125%'>1️⃣</span>"
+        );
+        // Text-presentation symbols without VS16 stay normal prose size; VS16 scales them.
+        assert_eq!(format("© 2026 ® ™ ↔", vec![]), "© 2026 ® ™ ↔");
+        assert_eq!(
+            format("©️ ®️ ™️ ↔️", vec![]),
+            "<span size='125%'>©️</span> <span size='125%'>®️</span> <span size='125%'>™️</span> <span size='125%'>↔️</span>"
+        );
+        // Explicit FE0E text presentation stays unscaled and is NOT separated from its base.
+        assert_eq!(format("\u{231A}\u{FE0E} \u{1F600}\u{FE0E}", vec![]), "\u{231A}\u{FE0E} \u{1F600}\u{FE0E}");
+        assert_eq!(emoji_only_count("\u{231A}\u{FE0E}"), 0);
+        assert_eq!(emoji_only_count("\u{1F600}\u{FE0E}"), 0);
+        // Code / Pre / PreCode blocks never scale emoji.
+        assert_eq!(format("😀", vec![entity(0, 2, Code)]), "<tt>😀</tt>");
+        assert_eq!(format("a 😀 b", vec![entity(0, 6, Pre)]), "<tt>a 😀 b</tt>");
+        assert_eq!(
+            format("a 😀 b", vec![entity(0, 6, PreCode(tdlib::types::TextEntityTypePreCode { language: "rust".into() }))]),
+            "<tt>a 😀 b</tt>"
+        );
+        // Bold text still scales standard emoji inside it.
+        assert_eq!(
+            format("Go 🚀!", vec![entity(0, 5, Bold)]),
+            "<b>Go <span size='125%'>🚀</span></b>!"
+        );
+        // Real Pango parser must accept complex escaped markup with nested entities,
+        // spoilers, PreCode, custom emoji, and an entity boundary splitting 👍 from 🏽.
+        // UTF-16 indices in "A < B > & 😀👍🏽 code 🔥 secret":
+        //  0..10: "A < B > & " (10)
+        // 10..12: "😀" (2)
+        // 12..14: "👍" (2), 14..16: "🏽" (2)
+        // 16..21: " code" -> 17..21 is "code"
+        // 21..22: " ", 22..24: "🔥" (2), 24..25: " ", 25..31: "secret" (6)
+        let complex = "A < B > & 😀👍🏽 code 🔥 secret";
+        let entities = vec![
+            entity(0, 16, Bold),
+            entity(12, 2, Italic), // splits base 👍 (12..14) from skin-tone modifier 🏽 (14..16)
+            entity(
+                17,
+                4,
+                PreCode(tdlib::types::TextEntityTypePreCode { language: "rust".into() }),
+            ),
+            entity(22, 2, emoji(99)),
+            entity(25, 6, Spoiler),
+        ];
+        let parsed = format(complex, entities);
+        let (_, plain, _) = gtk::pango::parse_markup(&parsed, '\0')
+            .unwrap_or_else(|e| panic!("Pango rejected generated markup ({e}): {parsed}"));
+        assert_eq!(plain, "A < B > & 😀👍🏽 code 🔥 ▒▒ secret ▒▒");
+
+        // GtkLabel hyperlink extension (<a>) also properly escapes href and scales emoji inside.
+        let linked = format(
+            "Visit 🚀 now",
+            vec![entity(
+                0,
+                12,
+                TextUrl(tdlib::types::TextEntityTypeTextUrl {
+                    url: "https://example.com/?a=1&b=2".into(),
+                }),
+            )],
+        );
+        assert_eq!(
+            linked,
+            "<a href='https://example.com/?a=1&amp;b=2'>Visit <span size='125%'>🚀</span> now</a>"
+        );
+    }
+
+    #[test]
+    fn emoji_only_text_needs_one_to_three_emoji_and_no_entities() {
+        assert!(is_emoji_only_text("🔥🔥", false));
+        assert!(!is_emoji_only_text("🔥🔥", true)); // bold, a link or a custom emoji
+        assert!(!is_emoji_only_text("🔥 fire", false));
+        assert!(!is_emoji_only_text("🔥🔥🔥🔥", false));
+    }
+
+    #[test]
+    fn clear_audio_flag_only_strips_audio_bit() {
+        assert_eq!(clear_audio_flag(0x0000_0017), 0x0000_0015);
+        assert_eq!(clear_audio_flag(GST_PLAY_FLAG_AUDIO), 0);
+        assert_eq!(clear_audio_flag(0x0000_0001), 0x0000_0001);
+    }
+
+    #[test]
+    fn emoji_only_count_cases() {
+        assert_eq!(emoji_only_count("😀"), 1);
+        assert_eq!(emoji_only_count("😀😀😀"), 3);
+        assert_eq!(emoji_only_count("😀😀😀😀"), 4);
+        assert_eq!(emoji_only_count("👨‍👩‍👧‍👦"), 1); // family ZWJ
+        assert_eq!(emoji_only_count("👩‍⚕️👨‍🚀"), 2); // professions
+        assert_eq!(emoji_only_count("👍🏽"), 1); // skin tone
+        assert_eq!(emoji_only_count("🇺🇸🇯🇵"), 2); // flags
+        assert_eq!(emoji_only_count("1️⃣"), 1); // keycap with VS16
+        assert_eq!(emoji_only_count("#\u{20E3}"), 1); // keycap without VS16
+        assert_eq!(emoji_only_count("❤️"), 1); // VS16
+        assert_eq!(emoji_only_count("❤"), 0); // bare U+2764 defaults to text presentation (UTS #51)
+        assert_eq!(emoji_only_count("❤\u{FE0E}"), 0); // explicit text presentation
+        assert_eq!(emoji_only_count("hi 😀"), 0);
+        assert_eq!(emoji_only_count("😀 "), 0);
+        assert_eq!(emoji_only_count("1"), 0);
+        assert_eq!(emoji_only_count("a"), 0);
+        assert_eq!(emoji_only_count("🇺"), 0); // lone regional indicator
+        assert_eq!(emoji_only_count(""), 0);
+        assert_eq!(emoji_only_count("\u{2605}"), 0); // star, not Emoji=Yes
+        assert_eq!(emoji_only_count("\u{2713}"), 0); // check mark
+        assert_eq!(emoji_only_count("\u{2190}"), 0); // arrow
+        assert_eq!(emoji_only_count("\u{1F3FD}"), 0); // lone skin tone
+        assert_eq!(emoji_only_count("\u{2B50}"), 1);
+        assert_eq!(emoji_only_count("\u{2714}\u{FE0F}"), 1);
+        assert_eq!(emoji_only_count("\u{A9}"), 0); // copyright defaults to text presentation
+        assert_eq!(emoji_only_count("\u{A9}\u{FE0F}"), 1); // explicit emoji presentation
+        assert_eq!(emoji_only_count("\u{AE}"), 0);
+        assert_eq!(emoji_only_count("\u{2122}"), 0);
+        assert_eq!(emoji_only_count("\u{1F000}"), 0); // mahjong, not Emoji=Yes
+        assert_eq!(emoji_only_count("\u{1F004}"), 1);
+        assert_eq!(emoji_only_count("\u{1F0C0}"), 0); // unassigned
+        assert_eq!(emoji_only_count("\u{1FAEA}"), 1); // Emoji 17.0, newer than the table
+    }
+
+    #[test]
+    fn emoji_table_spot_check() {
+        // Looked up in emoji-data.txt (Emoji 16.0).
+        for c in [0xA9, 0x263A, 0x2714, 0x2764, 0x2B50, 0x3030, 0x1F004, 0x1F600, 0x1F680, 0x1FAE8] {
+            assert!(in_ranges(EMOJI_RANGES, char::from_u32(c).unwrap()), "{c:X}");
+        }
+        for c in [0x41, 0xA8, 0x2605, 0x2713, 0x2190, 0x1F000, 0x1F0A0, 0x1F100, 0x1F7DF, 0x1FAFF] {
+            assert!(!in_ranges(EMOJI_RANGES, char::from_u32(c).unwrap()), "{c:X}");
+        }
+    }
+
+    #[test]
+    fn uri_scheme_and_linkify() {
+        assert!(has_uri_scheme("https://example.com"));
+        assert!(has_uri_scheme("tg://resolve?domain=bot"));
+        assert!(!has_uri_scheme("example.com/path"));
+        assert!(!has_uri_scheme("://broken"));
+        assert_eq!(linkify("example.com"), "https://example.com");
+        assert_eq!(linkify("https://example.com"), "https://example.com");
+        assert_eq!(
+            normalize_external_url("  github.com/rust-lang  ").as_deref(),
+            Some("https://github.com/rust-lang")
+        );
+        assert_eq!(
+            normalize_external_url("https://example.com/a?b=1&c=2").as_deref(),
+            Some("https://example.com/a?b=1&c=2")
+        );
+        assert_eq!(normalize_external_url("file:///etc/passwd"), None);
+        assert_eq!(normalize_external_url("javascript:alert(1)"), None);
+        assert_eq!(
+            clean_external_ld_library_path("/opt/messenger/lib/x86_64-linux-gnu"),
+            None
+        );
+        assert_eq!(
+            clean_external_ld_library_path("/opt/messenger/lib/x86_64-linux-gnu:/usr/local/lib"),
+            Some("/usr/local/lib".to_string())
+        );
+        // Plain URLs without TDLib entities (e.g. Secret Chats / optimistic sends) still linkify.
+        let markup = parse_formatted_text(tdlib::types::FormattedText {
+            text: "Read https://example.com/docs now.".into(),
+            entities: vec![],
+        });
+        assert!(markup.contains("<a href='https://example.com/docs'>https://example.com/docs</a>"));
+    }
+
+    #[test]
+    fn truncate_with_ellipsis_handles_utf8() {
+        assert_eq!(truncate_with_ellipsis("hello", 10, "…"), "hello");
+        assert_eq!(truncate_with_ellipsis("hello world", 5, "…"), "hello…");
+        assert_eq!(truncate_with_ellipsis("🔒SecretChat", 7, "…"), "🔒Secret…");
+    }
+
+    #[test]
+    fn extract_http_urls_parses_cleanly() {
+        let urls = extract_http_urls("Check https://example.com/docs, and http://localhost:8080/a).");
+        assert_eq!(
+            urls,
+            vec!["https://example.com/docs", "http://localhost:8080/a"]
+        );
+    }
+
+    #[test]
+    fn parse_lat_lon_pair_handles_maps_and_plain() {
+        assert_eq!(parse_lat_lon_pair("21.3069, -157.8583"), Some((21.3069, -157.8583)));
+        assert_eq!(
+            parse_lat_lon_pair("https://maps.google.com/?q=37.7749,-122.4194"),
+            Some((37.7749, -122.4194))
+        );
+        assert_eq!(parse_lat_lon_pair("95.0, 10.0"), None);
+        assert_eq!(parse_lat_lon_pair("no coords here"), None);
+    }
+
+    #[test]
+    fn private_temp_dir_enforces_0700_and_cleans_up() {
+        let path;
+        {
+            let tmp = PrivateTempDir::with_prefix("pp-test").expect("create temp");
+            path = tmp.path().to_path_buf();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+            let f = path.join("secret.dat");
+            write_private_file_atomic(&f, b"hello").expect("write atomic");
+            let fmode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(fmode, 0o600);
+        }
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn percent_encode_preserves_unreserved_and_encodes_reserved() {
+        assert_eq!(percent_encode("abc-123_456.789~"), "abc-123_456.789~");
+        assert_eq!(percent_encode("a b/c?d&e=f@g:h"), "a%20b%2Fc%3Fd%26e%3Df%40g%3Ah");
+        assert_eq!(percent_encode(""), "");
+    }
+
+    #[test]
+    fn curl_config_escape_strips_control_and_escapes_quotes() {
+        assert_eq!(curl_config_escape("simple"), "simple");
+        assert_eq!(curl_config_escape("a\"b\\c\nd\re"), "a\\\"b\\\\cde");
+    }
+
+    #[test]
+    fn is_telegram_uri_matches_all_official_hosts() {
+        assert!(is_telegram_uri("tg://resolve?domain=norvi"));
+        assert!(is_telegram_uri("https://t.me/norvi"));
+        assert!(is_telegram_uri("HTTP://TELEGRAM.ME/norvi"));
+        assert!(is_telegram_uri("https://telegram.dog/addstickers/pack"));
+        assert!(!is_telegram_uri("https://evil.example.com/t.me/norvi"));
+    }
+
+    #[test]
+    fn escape_and_freplace_work_safely() {
+        assert_eq!(escape("<a&b\"c'd>"), "&lt;a&amp;b&quot;c&apos;d&gt;");
+        assert_eq!(
+            freplace("Hi {user}, {count} msgs".to_string(), &[("user", "Spencer"), ("count", "3")]),
+            "Hi Spencer, 3 msgs"
+        );
+    }
+
+    #[test]
+    fn human_friendly_duration_formats_seconds_minutes_hours() {
+        assert_eq!(human_friendly_duration(0), "0 s");
+        assert_eq!(human_friendly_duration(65), "1 min 5 s");
+        assert_eq!(human_friendly_duration(3661), "1 h 1 min 1 s");
+    }
+
+    #[test]
+    fn parse_lat_lon_pair_rejects_out_of_range_and_accepts_negatives() {
+        assert_eq!(parse_lat_lon_pair("-33.8688, 151.2093"), Some((-33.8688, 151.2093)));
+        assert_eq!(parse_lat_lon_pair("geo:48.8566;2.3522"), Some((48.8566, 2.3522)));
+        assert_eq!(parse_lat_lon_pair("91.0001, 0.0"), None);
+        assert_eq!(parse_lat_lon_pair("10.0, 181.5"), None);
+        assert_eq!(parse_lat_lon_pair("-90.0001, -10.0"), None);
+    }
+
+    #[test]
+    fn extract_http_urls_ignores_non_http_and_strips_trailing_punct() {
+        let urls = extract_http_urls("ftp://ignore.me https://a.test/x?q=1; and https://b.test/y]");
+        assert_eq!(urls, vec!["https://a.test/x?q=1", "https://b.test/y"]);
+    }
+
+    #[test]
+    fn truncate_with_ellipsis_handles_empty_and_zero_limit() {
+        assert_eq!(truncate_with_ellipsis("", 5, "..."), "");
+        assert_eq!(truncate_with_ellipsis("abcdef", 0, "..."), "...");
+        assert_eq!(truncate_with_ellipsis("abcdef", 6, "..."), "abcdef");
+    }
+}

@@ -1,0 +1,53 @@
+GtkGstMediaFile: let GstPlay's last reference go on the thread that owns it.
+
+Downstream patch for GTK 4.22.4 with GStreamer 1.28.2. Not upstream.
+
+gtk_gst_media_file_destroy_play() unrefs the GstPlaySignalAdapter first, which
+sets GstPlay's message bus flushing, then calls gst_play_stop() and unrefs the
+GstPlay. Every message GstPlay posts holds a reference to the GstPlay, and a
+message posted to a flushing bus is dropped where it is posted, on GstPlay's
+own thread. When the unref here lands between such a message's reference and
+its drop, the last reference goes on GstPlay's thread: gst_play_dispose() does
+not join its own thread, the object is freed, and the thread goes on using it
+(segfault in g_type_check_instance_is_fundamentally_a under
+gst_play_stop_internal, "free(): invalid pointer", or g_mutex_clear() on a
+locked mutex). Measured under load, with and without the leak patch:
+5 crashes in about 22,600 closed playing media files.
+
+With the adapter kept until GstPlay is disposed, the bus stays open, messages
+are consumed by the adapter's watch on the thread that made the media file, and
+GstPlay is disposed there, where dispose stops and joins GstPlay's thread first.
+The adapter's handlers are disconnected above, so it calls nothing meanwhile.
+This narrows the crash; it does not close it. GstPlay's thread also takes a
+short reference to itself in its own getters (g_object_get in
+gst_play_get_position and gst_play_get_duration, called from on_seek_done, the
+duration-changed and preroll paths and the volume and mute notifications,
+gstplay.c:1409, 1421, 2507, 2541, 2551). An unref here that lands inside one of
+those still lets the last reference go on GstPlay's thread.
+
+The cost: when a message is queued at that moment, GstPlay, its thread and its
+stopped pipeline live until the main context of that thread runs again, where
+before they were gone when this function returned. When the main context never
+runs again (a media file closed after the last turn of the main loop), those
+are not freed; the media file itself always is. A complete fix belongs in
+GstPlay (dispose on its own thread).
+
+diff --git a/gtk/media/gtkgstmediafile.c b/gtk/media/gtkgstmediafile.c
+--- a/gtk/media/gtkgstmediafile.c
++++ b/gtk/media/gtkgstmediafile.c
+@@ -271,8 +271,14 @@ gtk_gst_media_file_destroy_play (GtkGstMediaFile *self)
+ #if GST_CHECK_VERSION (1,27, 90)
+   g_signal_handlers_disconnect_by_func (self, gtk_gst_media_file_update_loop, NULL);
+ #endif
+-  g_object_unref (self->play_adapter);
+   gst_play_stop (self->play);
++  /* Every message on GstPlay's bus holds a reference to the GstPlay. The adapter
++   * flushes that bus when it goes, and a message posted to a flushed bus is dropped
++   * on GstPlay's own thread. If that drops the last reference, GstPlay disposes
++   * itself on its own thread without stopping it and goes on using freed memory.
++   * Keep the adapter until GstPlay is gone, so that messages are consumed, and the
++   * last reference is dropped, on this thread. */
++  g_object_weak_ref (G_OBJECT (self->play), (GWeakNotify) g_object_unref, self->play_adapter);
+   g_object_unref (self->play);
+   g_object_unref (self->playbin);
+   g_object_unref (self->src);

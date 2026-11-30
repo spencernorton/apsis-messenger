@@ -1,0 +1,26 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplMessageSticker : $PaplMessageBase {
+  layout-manager: BoxLayout {};
+
+  Box content_box {
+    orientation: vertical;
+    spacing: 2;
+
+    GestureClick click {
+      button: 1;
+
+      released => $on_pressed() swapped;
+    }
+
+    Overlay sticker_overlay {
+      $PaplSticker sticker {}
+    }
+
+    $PaplMessageIndicators indicators {
+      halign: end;
+      valign: end;
+    }
+  }
+}

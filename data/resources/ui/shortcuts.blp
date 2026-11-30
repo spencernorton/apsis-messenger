@@ -1,0 +1,117 @@
+using Gtk 4.0;
+
+ShortcutsWindow help_overlay {
+  modal: true;
+
+  ShortcutsSection {
+    section-name: "shortcuts";
+    max-height: 12;
+
+    ShortcutsGroup {
+      title: C_("shortcut window", "General");
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Show Shortcuts");
+        accelerator: "<ctrl>question";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Preferences");
+        accelerator: "<ctrl>comma";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Toggle Ghost Privacy Mode");
+        accelerator: "<ctrl><shift>g";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Lock Messenger");
+        accelerator: "<ctrl>l";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Close Window");
+        accelerator: "<ctrl>w";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Quit");
+        accelerator: "<ctrl>q";
+      }
+    }
+
+    ShortcutsGroup {
+      title: C_("shortcut window", "Navigation and Search");
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Quick Jump to Chat");
+        accelerator: "<ctrl>p";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Search Chats");
+        accelerator: "<ctrl><shift>f";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Open Saved Messages");
+        accelerator: "<ctrl>0";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Search in Current Chat");
+        accelerator: "<ctrl>f";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Jump to Date in Chat");
+        accelerator: "<ctrl>g";
+      }
+    }
+
+    ShortcutsGroup {
+      title: C_("shortcut window", "Composer and Formatting");
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Send Message");
+        accelerator: "Return";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Send Silently (Without Sound)");
+        accelerator: "<ctrl><shift>Return";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Edit Last Message");
+        accelerator: "Up";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Cancel Reply or Edit");
+        accelerator: "Escape";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Bold / Italic / Monospace");
+        accelerator: "<ctrl>b";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Insert Markdown Link");
+        accelerator: "<ctrl>k";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Strikethrough");
+        accelerator: "<ctrl><shift>x";
+      }
+
+      ShortcutsShortcut {
+        title: C_("shortcut window", "Paste Image from Clipboard");
+        accelerator: "<ctrl>v";
+      }
+    }
+  }
+}

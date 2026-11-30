@@ -1,0 +1,72 @@
+Source: apsis-messenger
+Section: net
+Priority: optional
+Maintainer: NorviTech <apt@globalentry.systems>
+Build-Depends:
+ debhelper-compat (= 13),
+ blueprint-compiler,
+ build-essential,
+ cargo,
+ clang,
+ cmake,
+ desktop-file-utils,
+ gettext,
+ gperf,
+ libadwaita-1-dev (>= 1.5),
+ libgstreamer-plugins-bad1.0-dev,
+ libgstreamer-plugins-base1.0-dev,
+ libgstreamer1.0-dev,
+ libgtk-4-dev (>= 4.12),
+ librlottie-dev,
+ libshumate-dev,
+ libsqlite3-dev,
+ libssl-dev,
+ libwebkitgtk-6.0-dev,
+ meson (>= 0.59),
+ ninja-build,
+ patch,
+ pkg-config,
+ python3,
+ rustc (>= 1.85),
+ zlib1g-dev
+Standards-Version: 4.7.2
+Homepage: https://norvitech.com/apsis-messenger/
+Rules-Requires-Root: no
+
+Package: apsis-messenger
+Architecture: amd64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ curl,
+ ffmpeg,
+ gstreamer1.0-libav,
+ gstreamer1.0-nice,
+ gstreamer1.0-plugins-bad,
+ gstreamer1.0-plugins-base,
+ gstreamer1.0-plugins-good,
+ gstreamer1.0-tools,
+ libadwaita-1-0 (>= 1.5),
+ librlottie0-1,
+ libshumate-1.0-1,
+ libwebkitgtk-6.0-4,
+ pulseaudio-utils
+Recommends:
+ norvi-archive-keyring
+Suggests:
+ obfs4proxy,
+ snowflake-client,
+ tor
+Description: Native GTK4 Telegram client with secret chats, calls, and privacy routing
+ Apsis Messenger is an unofficial native Telegram desktop client built in Rust
+ with GTK4, Libadwaita, TDLib 1.8.71, and WebKitGTK 6.
+ .
+ Features include end-to-end encrypted Secret Chats, WebRTC voice and video
+ calls, forum topics and inline expandable reply threads, in-app Telegram Mini
+ Apps, frameless emoji and reaction animations, rich hyperlink preview cards,
+ smooth scrolling, muted video autoplay, customisable themes, and a built-in
+ privacy routing engine supporting Tor (obfs4/snowflake), VLESS, Shadowsocks,
+ SSH tunnels, and native Telegram proxies.
+ .
+ Requires your own free personal Telegram api_id and api_hash (guided on first
+ launch); no shared credentials are bundled.

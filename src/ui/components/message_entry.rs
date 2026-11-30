@@ -1,0 +1,467 @@
+use std::cell::RefCell;
+use std::sync::OnceLock;
+
+use glib::clone;
+use glib::subclass::Signal;
+use gtk::gdk;
+use gtk::glib;
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::CompositeTemplate;
+
+use crate::model;
+use crate::utils;
+
+mod imp {
+    use super::*;
+
+    #[derive(Debug, Default, CompositeTemplate)]
+    #[template(resource = "/com/norvitech/apsis-messenger/ui/components/message_entry.ui")]
+    pub(crate) struct MessageEntry {
+        pub(super) chat: glib::WeakRef<model::Chat>,
+        pub(super) formatted_text: RefCell<Option<model::BoxedFormattedText>>,
+        #[template_child]
+        pub(super) overlay: TemplateChild<gtk::Overlay>,
+        #[template_child]
+        pub(super) placeholder: TemplateChild<gtk::Inscription>,
+        #[template_child]
+        pub(super) emoji_button: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub(super) text_view: TemplateChild<gtk::TextView>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for MessageEntry {
+        const NAME: &'static str = "PaplMessageEntry";
+        type Type = super::MessageEntry;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+            klass.bind_template_callbacks();
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for MessageEntry {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![
+                    Signal::builder("activate").build(),
+                    Signal::builder("activate-silent").build(),
+                    Signal::builder("cancel").build(),
+                    Signal::builder("edit-last-message").build(),
+                    Signal::builder("paste-clipboard").build(),
+                    Signal::builder("emoji-button-press")
+                        .param_types([gtk::Image::static_type()])
+                        .build(),
+                ]
+            })
+        }
+
+        fn properties() -> &'static [glib::ParamSpec] {
+            static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
+            PROPERTIES.get_or_init(|| {
+                vec![
+                    glib::ParamSpecBoxed::builder::<model::BoxedFormattedText>("formatted-text")
+                        .explicit_notify()
+                        .build(),
+                    glib::ParamSpecString::builder("placeholder-text")
+                        .explicit_notify()
+                        .build(),
+                    glib::ParamSpecObject::builder::<model::Chat>("chat")
+                        .explicit_notify()
+                        .build(),
+                ]
+            })
+        }
+
+        fn set_property(&self, _id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+            let obj = self.obj();
+
+            match pspec.name() {
+                "formatted-text" => obj.set_formatted_text(value.get().unwrap()),
+                "placeholder-text" => obj.set_placeholder_text(value.get().unwrap()),
+                "chat" => obj.set_chat(value.get().unwrap()),
+                _ => unimplemented!(),
+            }
+        }
+
+        fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
+            let obj = self.obj();
+
+            match pspec.name() {
+                "formatted-text" => obj.formatted_text().to_value(),
+                "placeholder-text" => obj.placeholder_text().to_value(),
+                "chat" => obj.chat().to_value(),
+                _ => unimplemented!(),
+            }
+        }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+
+            let obj = self.obj();
+
+            self.placeholder
+                .connect_text_notify(clone!(@weak obj => move |_| obj.notify("placeholder-text")));
+
+            // Handle Enter, Escape, Up-arrow edit, and Markdown formatting shortcuts.
+            let key_events = gtk::EventControllerKey::new();
+            key_events.connect_key_pressed(
+                clone!(@weak obj => @default-return glib::Propagation::Proceed, move |_, key, _, modifier| {
+                    let mods = modifier & gtk::accelerator_get_default_mod_mask();
+
+                    let ctrl_enter_send = utils::setting_bool("send-with-ctrl-enter", false);
+                    let is_enter = key == gdk::Key::Return || key == gdk::Key::KP_Enter;
+                    if is_enter {
+                        let ctrl_shift =
+                            gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+                        if ctrl_enter_send {
+                            // Ctrl+Enter sends, Ctrl+Shift+Enter sends silently,
+                            // plain Enter / Shift+Enter insert a newline.
+                            if mods == ctrl_shift {
+                                obj.emit_by_name::<()>("activate-silent", &[]);
+                                return glib::Propagation::Stop;
+                            }
+                            if mods == gdk::ModifierType::CONTROL_MASK {
+                                obj.emit_by_name::<()>("activate", &[]);
+                                return glib::Propagation::Stop;
+                            }
+                            // Fall through: default TextView inserts the newline.
+                        } else {
+                            // Enter sends, Shift+Enter inserts a newline,
+                            // Ctrl+Enter / Ctrl+Shift+Enter send silently.
+                            if mods == ctrl_shift
+                                || mods == gdk::ModifierType::CONTROL_MASK
+                            {
+                                obj.emit_by_name::<()>("activate-silent", &[]);
+                                return glib::Propagation::Stop;
+                            }
+                            if !mods.intersects(ctrl_shift) {
+                                obj.emit_by_name::<()>("activate", &[]);
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                    }
+
+                    if mods.is_empty() && key == gdk::Key::Escape {
+                        obj.emit_by_name::<()>("cancel", &[]);
+                        return glib::Propagation::Stop;
+                    }
+
+                    if mods.is_empty() && key == gdk::Key::Up {
+                        if obj.imp().text_view.buffer().char_count() == 0 {
+                            obj.emit_by_name::<()>("edit-last-message", &[]);
+                            return glib::Propagation::Stop;
+                        }
+                    }
+
+                    if mods == gdk::ModifierType::CONTROL_MASK {
+                        match key {
+                            gdk::Key::b | gdk::Key::B => {
+                                obj.wrap_selection("**");
+                                return glib::Propagation::Stop;
+                            }
+                            gdk::Key::i | gdk::Key::I => {
+                                obj.wrap_selection("__");
+                                return glib::Propagation::Stop;
+                            }
+                            gdk::Key::m | gdk::Key::M => {
+                                obj.wrap_selection("`");
+                                return glib::Propagation::Stop;
+                            }
+                            gdk::Key::k | gdk::Key::K => {
+                                obj.insert_markdown_link();
+                                return glib::Propagation::Stop;
+                            }
+                            _ => {}
+                        }
+                    } else if mods == (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+                        && (key == gdk::Key::x || key == gdk::Key::X)
+                    {
+                        obj.wrap_selection("~~");
+                        return glib::Propagation::Stop;
+                    }
+
+                    glib::Propagation::Proceed
+                }),
+            );
+            self.text_view.add_controller(key_events);
+
+            let press = gtk::GestureClick::new();
+            press.connect_pressed(clone!(@weak obj => move |_, _, _, _| {
+                obj.emit_by_name::<()>("emoji-button-press", &[&*obj.imp().emoji_button]);
+            }));
+            self.emoji_button.add_controller(press);
+
+            self.text_view
+                .buffer()
+                .connect_changed(clone!(@weak obj => move |_| {
+                    obj.text_buffer_changed();
+                }));
+
+            self.text_view
+                .connect_paste_clipboard(clone!(@weak obj => move |_| {
+                    obj.emit_by_name::<()>("paste-clipboard", &[]);
+                }));
+        }
+
+        fn dispose(&self) {
+            self.overlay.unparent();
+        }
+    }
+
+    impl WidgetImpl for MessageEntry {
+        fn grab_focus(&self) -> bool {
+            self.text_view.grab_focus()
+        }
+    }
+
+    #[gtk::template_callbacks]
+    impl MessageEntry {
+        #[template_callback]
+        fn on_gesture_click_pressed(gesture_click: &gtk::GestureClick) {
+            gesture_click.set_state(gtk::EventSequenceState::Claimed);
+        }
+    }
+}
+
+glib::wrapper! {
+    pub(crate) struct MessageEntry(ObjectSubclass<imp::MessageEntry>)
+        @extends gtk::Widget;
+}
+
+impl MessageEntry {
+    pub(crate) fn new() -> Self {
+        glib::Object::new()
+    }
+
+    fn text_buffer_changed(&self) {
+        let imp = self.imp();
+        let buffer = imp.text_view.buffer();
+        let text: String = buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+            .into();
+
+        if text.is_empty() {
+            imp.formatted_text.replace(None);
+            imp.placeholder.set_visible(true);
+        } else {
+            let formatted_text = tdlib::types::FormattedText {
+                text,
+                entities: vec![],
+            };
+            imp.formatted_text
+                .replace(Some(model::BoxedFormattedText(formatted_text)));
+
+            imp.placeholder.set_visible(false);
+        }
+
+        self.notify("formatted-text");
+    }
+
+    /// Insert text inside the message entry at the cursor position,
+    /// deleting eventual selected text
+    pub(crate) fn insert_at_cursor(&self, text: &str) {
+        let buffer = self.imp().text_view.buffer();
+        buffer.begin_user_action();
+        buffer.delete_selection(true, true);
+        buffer.insert_at_cursor(text);
+        buffer.end_user_action();
+    }
+
+    pub(crate) fn wrap_selection(&self, marker: &str) {
+        let buffer = self.imp().text_view.buffer();
+        let marker_len = marker.chars().count() as i32;
+
+        buffer.begin_user_action();
+        if let Some((mut start, mut end)) = buffer.selection_bounds() {
+            if start != end {
+                let selected = buffer.text(&start, &end, true);
+                let selected_len = selected.chars().count() as i32;
+                let start_offset = start.offset();
+                buffer.delete(&mut start, &mut end);
+                let replacement = format!("{marker}{selected}{marker}");
+                buffer.insert(&mut start, &replacement);
+                let sel_start = buffer.iter_at_offset(start_offset + marker_len);
+                let sel_end = buffer.iter_at_offset(start_offset + marker_len + selected_len);
+                buffer.select_range(&sel_start, &sel_end);
+                buffer.end_user_action();
+                return;
+            }
+        }
+
+        let pair = format!("{marker}{marker}");
+        buffer.insert_at_cursor(&pair);
+        let insert_mark = buffer.get_insert();
+        let mut iter = buffer.iter_at_mark(&insert_mark);
+        iter.backward_chars(marker_len);
+        buffer.place_cursor(&iter);
+        buffer.end_user_action();
+    }
+
+    pub(crate) fn insert_markdown_link(&self) {
+        let buffer = self.imp().text_view.buffer();
+        buffer.begin_user_action();
+        if let Some((mut start, mut end)) = buffer.selection_bounds() {
+            if start != end {
+                let selected = buffer.text(&start, &end, true);
+                let selected_chars = selected.chars().count() as i32;
+                let start_offset = start.offset();
+                buffer.delete(&mut start, &mut end);
+                let replacement = format!("[{selected}](https://)");
+                buffer.insert(&mut start, &replacement);
+                let url_start = buffer.iter_at_offset(start_offset + 1 + selected_chars + 2);
+                let url_end = buffer.iter_at_offset(start_offset + 1 + selected_chars + 10);
+                buffer.select_range(&url_start, &url_end);
+                buffer.end_user_action();
+                return;
+            }
+        }
+        let template = "[link](https://)";
+        let cursor_offset = buffer.iter_at_mark(&buffer.get_insert()).offset();
+        buffer.insert_at_cursor(template);
+        let url_start = buffer.iter_at_offset(cursor_offset + 7);
+        let url_end = buffer.iter_at_offset(cursor_offset + 15);
+        buffer.select_range(&url_start, &url_end);
+        buffer.end_user_action();
+    }
+
+    pub(crate) fn connect_activate_silent<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("activate-silent", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+            None
+        })
+    }
+
+    pub(crate) fn move_cursor_to_end(&self) {
+        let buffer = self.imp().text_view.buffer();
+        let end = buffer.end_iter();
+        buffer.place_cursor(&end);
+    }
+
+    pub(crate) fn formatted_text(&self) -> Option<model::BoxedFormattedText> {
+        self.imp().formatted_text.borrow().clone()
+    }
+
+    pub(crate) fn set_formatted_text(&self, formatted_text: Option<model::BoxedFormattedText>) {
+        if self.formatted_text() == formatted_text {
+            return;
+        }
+
+        let text = formatted_text.map(|f| f.0.text).unwrap_or_default();
+        self.imp().text_view.buffer().set_text(&text);
+    }
+
+    pub(crate) async fn as_markdown(&self) -> Option<tdlib::types::FormattedText> {
+        let text = self.imp().formatted_text.borrow().clone().map(|f| f.0)?;
+        let Some(chat) = self.chat() else {
+            return Some(text);
+        };
+        let client_id = chat.session_().client_().id();
+
+        tdlib::functions::parse_markdown(text.clone(), client_id)
+            .await
+            .map(|text| {
+                let tdlib::enums::FormattedText::FormattedText(text) = text;
+                text
+            })
+            .ok()
+            .or(Some(text))
+    }
+
+    pub(crate) fn chat(&self) -> Option<model::Chat> {
+        self.imp().chat.upgrade()
+    }
+
+    pub(crate) fn set_chat(&self, chat: Option<model::Chat>) {
+        if self.chat() == chat {
+            return;
+        }
+
+        self.imp().chat.set(chat.as_ref());
+        self.notify("chat");
+    }
+
+    pub(crate) fn connect_formatted_text_notify<F: Fn(&Self, &glib::ParamSpec) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_notify_local(Some("formatted-text"), f)
+    }
+
+    pub(crate) fn placeholder_text(&self) -> Option<glib::GString> {
+        self.imp().placeholder.text()
+    }
+
+    pub(crate) fn set_placeholder_text(&self, placeholder_text: Option<&str>) {
+        self.imp().placeholder.set_text(placeholder_text);
+    }
+
+    pub(crate) fn connect_activate<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("activate", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+
+            None
+        })
+    }
+
+    pub(crate) fn connect_cancel<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("cancel", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+
+            None
+        })
+    }
+
+    pub(crate) fn connect_edit_last_message<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("edit-last-message", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+
+            None
+        })
+    }
+
+    pub(crate) fn connect_paste_clipboard<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("paste-clipboard", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            f(&obj);
+
+            None
+        })
+    }
+
+    pub(crate) fn connect_emoji_button_press<F: Fn(&Self, gtk::Image) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("emoji-button-press", true, move |values| {
+            let obj = values[0].get::<Self>().unwrap();
+            let button = values[1].get::<gtk::Image>().unwrap();
+            f(&obj, button);
+
+            None
+        })
+    }
+}
+
+impl Default for MessageEntry {
+    fn default() -> Self {
+        Self::new()
+    }
+}

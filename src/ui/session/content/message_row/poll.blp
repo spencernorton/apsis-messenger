@@ -1,0 +1,69 @@
+using Gtk 4.0;
+
+template $PaplMessagePoll : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["poll"]
+
+    prefix: Box {
+      orientation: vertical;
+      spacing: 8;
+      margin-top: 2;
+      margin-bottom: 4;
+
+      Label question_label {
+        wrap: true;
+        wrap-mode: word_char;
+        xalign: 0;
+        styles ["heading"]
+      }
+
+      Label subtitle_label {
+        xalign: 0;
+        styles ["caption", "dim-label"]
+      }
+
+      Box options_box {
+        orientation: vertical;
+        spacing: 6;
+      }
+
+      Button vote_button {
+        visible: false;
+        label: _("_Vote");
+        use-underline: true;
+        halign: start;
+        styles ["suggested-action"]
+      }
+
+      Label explanation_label {
+        visible: false;
+        wrap: true;
+        wrap-mode: word_char;
+        xalign: 0;
+        use-markup: true;
+        styles ["caption", "dim-label", "poll-explanation"]
+      }
+
+      Box {
+        orientation: horizontal;
+        spacing: 8;
+
+        Label total_votes_label {
+          hexpand: true;
+          xalign: 0;
+          valign: center;
+          styles ["caption", "dim-label", "numeric"]
+        }
+
+        Button retract_button {
+          visible: false;
+          label: _("Retract Vote");
+          valign: center;
+          styles ["flat", "caption"]
+        }
+      }
+    };
+  }
+}

@@ -1,0 +1,18 @@
+using Gtk 4.0;
+
+template $PaplMessageAlbum : $PaplMessageBase {
+  layout-manager: BinLayout {};
+
+  $PaplMessageBubble message_bubble {
+    styles ["media", "album"]
+
+    prefix: Grid mosaic_grid {
+      row-spacing: 3;
+      column-spacing: 3;
+      row-homogeneous: true;
+      column-homogeneous: true;
+      overflow: hidden;
+      styles ["album-mosaic-grid"]
+    };
+  }
+}

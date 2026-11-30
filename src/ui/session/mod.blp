@@ -1,0 +1,82 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $Session : Adw.Bin {
+  child: Box {
+    orientation: vertical;
+
+    Revealer call_banner_revealer {
+      transition-type: slide_down;
+      reveal-child: false;
+
+      child: Box {
+        orientation: horizontal;
+        spacing: 10;
+        styles ["call-banner"]
+
+        Image {
+          icon-name: "call-start-symbolic";
+        }
+
+        Label call_banner_label {
+          hexpand: true;
+          xalign: 0;
+          ellipsize: end;
+          styles ["bold"]
+        }
+
+        Button call_handoff_button {
+          label: _("Open Call Window");
+          styles ["flat"]
+        }
+
+        Button call_decline_button {
+          label: _("End / Decline");
+          styles ["destructive-action"]
+        }
+      };
+    }
+
+    $PaplChatArt chat_art {
+      vexpand: true;
+
+      child: Adw.BreakpointBin {
+        vexpand: true;
+        width-request: 360;
+        height-request: 200;
+
+        child: Adw.NavigationSplitView split_view {
+          styles ["main-split"]
+          min-sidebar-width: 260;
+          max-sidebar-width: 340;
+          sidebar-width-fraction: 0.4;
+
+          sidebar: Adw.NavigationPage {
+            title: _("Chats");
+
+            child: $PaplFrostBin {
+              child: $PaplSidebar sidebar {
+                compact: bind split_view.collapsed;
+                selected-chat: bind-property content.chat bidirectional;
+                session: bind template.model;
+              };
+            };
+          };
+
+          content: Adw.NavigationPage {
+            tag: "content";
+            title: _("Content");
+            child: $Content content {};
+          };
+        };
+
+        Adw.Breakpoint {
+          condition ("max-width: 560sp")
+          setters {
+            split_view.collapsed: true;
+          }
+        }
+      };
+    }
+  };
+}

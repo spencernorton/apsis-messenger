@@ -1,0 +1,337 @@
+<?xml version="1.0" encoding="utf-8"?>
+<schemalist>
+  <schema path="/com/norvitech/apsis-messenger/" id="@app-id@" gettext-domain="@gettext-package@">
+    <key name="window-width" type="i">
+      <default>900</default>
+      <summary>Default window width</summary>
+      <description>Default window width</description>
+    </key>
+    <key name="window-height" type="i">
+      <default>600</default>
+      <summary>Default window height</summary>
+      <description>Default window height</description>
+    </key>
+    <key name="is-maximized" type="b">
+      <default>false</default>
+      <summary>Default window maximized behaviour</summary>
+      <description>Default window maximized behaviour</description>
+    </key>
+    <key name="last-used-session" type="s">
+      <default>''</default>
+      <summary>Last used session</summary>
+      <description>The directory name of the last used session</description>
+    </key>
+    <key name="color-scheme" type="s">
+      <choices>
+        <choice value="default"/>
+        <choice value="light"/>
+        <choice value="dark"/>
+      </choices>
+      <default>'default'</default>
+      <summary>Color Scheme</summary>
+      <description>The color scheme to be used in the app</description>
+    </key>
+    <key name="run-in-background" type="b">
+      <default>true</default>
+      <summary>Keep running in background</summary>
+      <description>Hide the window instead of quitting when closed so notifications keep arriving</description>
+    </key>
+    <key name="norvi-glass" type="b">
+      <default>true</default>
+      <summary>NorviOS window glass chrome</summary>
+      <description>Apply single-node 0.72 window translucency on chrome while keeping message reading and composer surfaces opaque</description>
+    </key>
+    <key name="chat-background-mode" type="s">
+      <choices>
+        <choice value="norvi-opaque"/>
+        <choice value="telegram-gradient"/>
+        <choice value="custom-image"/>
+        <choice value="custom-gradient"/>
+        <choice value="solid-color"/>
+      </choices>
+      <default>'norvi-opaque'</default>
+      <summary>Chat reading background surface</summary>
+      <description>Opaque Norvi reading surface or Telegram animated gradient shader</description>
+    </key>
+    <key name="wide-chat-layout" type="b">
+      <default>true</default>
+      <summary>Wide desktop chat layout</summary>
+      <description>Use full chat pane width with responsive message bubble expansion for desktop monitors</description>
+    </key>
+    <key name="hw-video-decode" type="b">
+      <default>true</default>
+      <summary>Hardware-accelerated video decoding</summary>
+      <description>Decode video on the GPU that renders the app (NVDEC on NVIDIA, VA-API on Intel/AMD), with software decoding as the fallback</description>
+    </key>
+    <key name="autoplay-videos" type="b">
+      <default>true</default>
+      <summary>Autoplay videos in chats</summary>
+      <description>Play videos muted and looped in place of their thumbnail while they are on screen, within the GIF and video auto-download limit</description>
+    </key>
+    <key name="sidebar-width" type="i">
+      <default>320</default>
+      <summary>Preferred sidebar width</summary>
+      <description>Maximum sidebar width in pixels when split view is expanded</description>
+    </key>
+    <key name="block-sponsored-messages" type="b">
+      <default>true</default>
+      <summary>Block channel sponsored messages</summary>
+      <description>Suppress Telegram sponsored advertisements in channels</description>
+    </key>
+    <key name="ghost-mode" type="b">
+      <default>false</default>
+      <summary>Ghost privacy mode</summary>
+      <description>Suppress automatic read receipts and outgoing typing indicators until explicitly marked read</description>
+    </key>
+    <key name="translate-language" type="s">
+      <default>'en'</default>
+      <summary>Target translation language</summary>
+      <description>ISO 639-1 language code used for inline message translation</description>
+    </key>
+    <key name="local-asr-url" type="s">
+      <default>'http://127.0.0.1:9000/v1/audio/transcriptions'</default>
+      <summary>Local GPU speech-to-text endpoint URL</summary>
+      <description>OpenAI-compatible /v1/audio/transcriptions URL on localhost or a private LAN speech-to-text router</description>
+    </key>
+    <key name="local-asr-language" type="s">
+      <default>''</default>
+      <summary>Preferred speech-to-text language</summary>
+      <description>Optional ISO 639-1 language code (e.g. en for Parakeet, or empty for multilingual Whisper auto-detect)</description>
+    </key>
+    <key name="app-lock-hash" type="s">
+      <default>''</default>
+      <summary>Salted PBKDF2-HMAC-SHA256 passcode verifier</summary>
+      <description>Salted PBKDF2-HMAC-SHA256 record for locking Apsis Messenger UI without storing plaintext passcodes</description>
+    </key>
+    <key name="auto-lock-minutes" type="i">
+      <default>0</default>
+      <summary>Idle minutes before automatic lock</summary>
+      <description>Minutes of pointer and keyboard inactivity before locking Apsis Messenger (0 disables auto-lock)</description>
+    </key>
+    <key name="auto-offline-idle" type="b">
+      <default>true</default>
+      <summary>Set status offline when inactive</summary>
+      <description>Transition Telegram online presence to offline after 30 seconds of desktop inactivity</description>
+    </key>
+    <key name="auto-download-enabled" type="b">
+      <default>true</default>
+      <summary>Enable automatic media downloads</summary>
+      <description>Automatically download inline photos, GIFs, and small media within configured size limits</description>
+    </key>
+    <key name="auto-download-max-photo-mb" type="i">
+      <default>10</default>
+      <summary>Maximum auto-downloaded photo size in MB</summary>
+      <description>Maximum photo size in megabytes downloaded automatically in chat history</description>
+    </key>
+    <key name="auto-download-max-video-mb" type="i">
+      <default>50</default>
+      <summary>Maximum auto-downloaded GIF/video size in MB</summary>
+      <description>Maximum animation or video size in megabytes downloaded automatically</description>
+    </key>
+    <key name="auto-download-max-file-mb" type="i">
+      <default>5</default>
+      <summary>Maximum auto-downloaded document/voice size in MB</summary>
+      <description>Maximum file or audio size in megabytes synced to TDLib auto-download presets</description>
+    </key>
+    <key name="accent-preset" type="s">
+      <choices>
+        <choice value="default"/>
+        <choice value="sky"/>
+        <choice value="cobalt"/>
+        <choice value="norvi"/>
+        <choice value="emerald"/>
+        <choice value="violet"/>
+        <choice value="rose"/>
+        <choice value="amber"/>
+        <choice value="monochrome"/>
+        <choice value="custom"/>
+      </choices>
+      <default>'default'</default>
+      <summary>Accent color preset</summary>
+      <description>Color accent applied across buttons, highlights, links, and active controls</description>
+    </key>
+    <key name="accent-custom-color" type="s">
+      <default>'#3584e4'</default>
+      <summary>Custom accent hex color</summary>
+      <description>Hex RGB color used when accent-preset is set to custom</description>
+    </key>
+    <key name="bubble-theme" type="s">
+      <choices>
+        <choice value="default"/>
+        <choice value="telegram"/>
+        <choice value="norvi"/>
+        <choice value="oled"/>
+        <choice value="forest"/>
+        <choice value="sunset"/>
+        <choice value="violet"/>
+        <choice value="monochrome"/>
+        <choice value="custom"/>
+      </choices>
+      <default>'default'</default>
+      <summary>Chat bubble color preset</summary>
+      <description>Color palette applied to outgoing and incoming message bubbles (paired for dark and light modes)</description>
+    </key>
+    <key name="bubble-style" type="s">
+      <choices>
+        <choice value="sculpted"/>
+        <choice value="pills"/>
+        <choice value="glass"/>
+        <choice value="card"/>
+      </choices>
+      <default>'sculpted'</default>
+      <summary>Chat bubble visual style</summary>
+      <description>Shape and surface treatment for message bubbles: sculpted soft-tail, clean grouped pills, frosted glass, or compact architectural card</description>
+    </key>
+    <key name="bubble-animation" type="s">
+      <choices>
+        <choice value="snappy"/>
+        <choice value="spring"/>
+        <choice value="calm"/>
+        <choice value="off"/>
+      </choices>
+      <default>'snappy'</default>
+      <summary>Chat bubble animation profile</summary>
+      <description>Motion style for newly sent and received bubbles, reaction pops, and jump highlights</description>
+    </key>
+    <key name="outgoing-bubble-color" type="s">
+      <default>''</default>
+      <summary>Custom outgoing bubble hex color</summary>
+      <description>Optional custom hex color for outgoing chat bubbles when bubble-theme is custom</description>
+    </key>
+    <key name="incoming-bubble-color" type="s">
+      <default>''</default>
+      <summary>Custom incoming bubble hex color</summary>
+      <description>Optional custom hex color for incoming chat bubbles when bubble-theme is custom</description>
+    </key>
+    <key name="bubble-radius" type="i">
+      <default>16</default>
+      <summary>Message bubble corner radius</summary>
+      <description>Corner border radius in pixels for chat message bubbles (6 to 22)</description>
+    </key>
+    <key name="message-font-family" type="s">
+      <choices>
+        <choice value="inter"/>
+        <choice value="noto"/>
+        <choice value="system"/>
+      </choices>
+      <default>'inter'</default>
+      <summary>Message and UI font family</summary>
+      <description>Typeface used for chat messages and interface labels</description>
+    </key>
+    <key name="font-rendering-mode" type="s">
+      <choices>
+        <choice value="crisp"/>
+        <choice value="smooth"/>
+        <choice value="system"/>
+      </choices>
+      <default>'crisp'</default>
+      <summary>Text hinting and smoothing mode</summary>
+      <description>Unhinted horizontal metrics with slight vertical hinting (crisp), unhinted smooth outlines (smooth), or desktop defaults (system)</description>
+    </key>
+    <key name="message-font-size" type="i">
+      <default>15</default>
+      <summary>Message text font size</summary>
+      <description>Font size in pixels for chat message text (11 to 22)</description>
+    </key>
+    <key name="chat-list-density" type="s">
+      <choices>
+        <choice value="compact"/>
+        <choice value="comfortable"/>
+        <choice value="spacious"/>
+      </choices>
+      <default>'comfortable'</default>
+      <summary>Sidebar chat list density</summary>
+      <description>Vertical spacing density for chat rows in the sidebar</description>
+    </key>
+    <key name="forum-topics-layout" type="s">
+      <choices>
+        <choice value="side"/>
+        <choice value="top"/>
+        <choice value="off"/>
+      </choices>
+      <default>'side'</default>
+      <summary>Forum topic list layout</summary>
+      <description>Where a forum group's topics are listed: a side list beside the conversation, a bar above it, or off to show the whole group as one conversation</description>
+    </key>
+    <key name="chat-wallpaper-path" type="s">
+      <default>''</default>
+      <summary>Custom chat wallpaper image path</summary>
+      <description>Local filesystem path for a user-selected or TDLib-downloaded chat wallpaper image</description>
+    </key>
+    <key name="chat-wallpaper-dim" type="i">
+      <default>25</default>
+      <summary>Custom wallpaper dim overlay percent</summary>
+      <description>Darkening overlay percentage applied on top of custom wallpaper for message legibility (0 to 85)</description>
+    </key>
+    <key name="chat-wallpaper-blur" type="b">
+      <default>false</default>
+      <summary>Blur custom chat wallpaper</summary>
+      <description>Apply a soft blur over custom wallpaper images behind chat bubbles</description>
+    </key>
+    <key name="chat-wallpaper-gradient" type="s">
+      <default>''</default>
+      <summary>Custom gradient or solid wallpaper hex stops</summary>
+      <description>Comma-separated hex RGB colors for custom gradient or solid chat background mode</description>
+    </key>
+    <key name="send-with-ctrl-enter" type="b">
+      <default>false</default>
+      <summary>Send messages with Ctrl+Enter</summary>
+      <description>When enabled, Enter inserts a newline and Ctrl+Enter sends the message</description>
+    </key>
+    <key name="call-audio-input-device" type="s">
+      <default>''</default>
+      <summary>Preferred call microphone device</summary>
+      <description>PipeWire/PulseAudio source name for voice and video calls (empty for system default)</description>
+    </key>
+    <key name="call-audio-output-device" type="s">
+      <default>''</default>
+      <summary>Preferred call speaker device</summary>
+      <description>PipeWire/PulseAudio sink name for voice and video calls (empty for system default)</description>
+    </key>
+    <key name="call-video-device" type="s">
+      <default>''</default>
+      <summary>Preferred call camera device</summary>
+      <description>V4L2 video device path (e.g. /dev/video0) for video calls and video notes</description>
+    </key>
+    <key name="call-record-by-default" type="b">
+      <default>false</default>
+      <summary>Auto-record calls to private local Opus archive</summary>
+      <description>Automatically record local and remote call audio to 0600 Ogg/Opus recordings folder</description>
+    </key>
+    <key name="notification-sound-id" type="s">
+      <default>'0'</default>
+      <summary>Default Telegram notification sound ID</summary>
+      <description>Selected Telegram saved notification sound identifier</description>
+    </key>
+    <key name="proxy-kill-switch" type="b">
+      <default>false</default>
+      <summary>Never connect directly</summary>
+      <description>Keep Telegram, Mini Apps and GIF search offline instead of connecting from your own address when Direct is the connection</description>
+    </key>
+    <key name="proxy-auto-failover" type="b">
+      <default>true</default>
+      <summary>Switch to the next fastest connection</summary>
+      <description>When the connection has been stuck for 25 seconds, switch to the fastest other saved connection (Tor last, never Direct)</description>
+    </key>
+    <key name="connection-settings-migrated" type="b">
+      <default>false</default>
+      <summary>Connection settings moved to the 0.15 behaviour</summary>
+      <description>Set once Never connect directly was checked against the old behaviour, which did not apply to Telegram itself</description>
+    </key>
+    <key name="call-echo-cancel" type="b">
+      <default>true</default>
+      <summary>Enable WebRTC acoustic echo cancellation (AEC3)</summary>
+      <description>Filter speaker echo from microphone input using webrtcdsp and webrtcechoprobe</description>
+    </key>
+    <key name="call-noise-suppression" type="b">
+      <default>true</default>
+      <summary>Enable WebRTC voice noise suppression</summary>
+      <description>Suppress background room and fan noise during voice and video calls</description>
+    </key>
+    <key name="call-auto-gain" type="b">
+      <default>true</default>
+      <summary>Enable WebRTC automatic gain control (AGC)</summary>
+      <description>Normalize microphone level automatically during voice and video calls</description>
+    </key>
+  </schema>
+</schemalist>

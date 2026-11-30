@@ -1,0 +1,37 @@
+Apsis Messenger
+Copyright (c) 2026 Spencer Norton
+Licensed under the GNU General Public License v3.0 or later (COPYING).
+
+This product is a fork and continuation of Paper Plane:
+  Upstream: https://github.com/paper-plane-developers/paper-plane
+  Baseline commit: ab48a3e (2024-06-16)
+  Original author: Marco Melorio and the Paper Plane contributors
+  Licence: GNU General Public License v3.0 or later
+
+Third-party components and licences:
+
+1. TDLib (Telegram Database Library) 1.8.71
+   Source: https://github.com/tdlib/td (commit f10611ee1f03f91ddae8185483a1ccfd3d664668)
+   Licence: Boost Software License 1.0 (BSL-1.0)
+   Bundled as a private shared library in the Debian binary package;
+   corresponding source is published in upstream-source.tar.gz on each release.
+
+2. GTK 4.22.4 (with three patches under build-aux/)
+   Source: https://download.gnome.org/sources/gtk/4.22/gtk-4.22.4.tar.xz
+   Licence: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
+   Bundled as a private shared library in the Debian binary package;
+   corresponding source and patches are published in upstream-source.tar.gz on each release.
+
+3. tdlib-rs and tdlib-rs-gen (vendored under vendor/)
+   Source: https://github.com/FedericoBruzzone/tdlib-rs
+   Copyright: Lonami Exo, Marco Melorio, Federico Bruzzone
+   Licence: MIT OR Apache-2.0
+
+4. origami (v0.8.1) and gtk-rlottie (v0.8.1)
+   Source: https://github.com/paper-plane-developers/origami
+           https://github.com/paper-plane-developers/gtk-rlottie-rs
+   Paper Plane companion GTK4 crates by the Paper Plane contributors.
+
+5. Map tiles and location data
+   Map data by OpenStreetMap and contributors, licensed under the
+   Open Data Commons Open Database License (ODbL).

@@ -1,0 +1,207 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplWindow : Adw.ApplicationWindow {
+  title: "Apsis Messenger";
+  width-request: 360;
+  height-request: 200;
+  default-width: 900;
+  default-height: 600;
+
+  EventControllerKey {
+    key-pressed => $on_key_pressed() swapped;
+  }
+
+  notify::is_active => $on_notify_is_active() swapped;
+
+  content: Adw.ToastOverlay toast_overlay {
+    Stack main_stack {
+      transition-type: crossfade;
+
+      StackPage {
+        name: "unlocked";
+        child: $PaplClientManagerView client_manager_view {};
+      }
+
+      StackPage {
+        name: "api-setup";
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            styles ["flat"]
+            title-widget: Adw.WindowTitle {
+              title: "Apsis Messenger";
+              subtitle: _("First-Run Setup");
+            };
+          }
+
+          content: ScrolledWindow {
+            hscrollbar-policy: never;
+
+            child: Adw.Clamp {
+              maximum-size: 480;
+              tightening-threshold: 340;
+              valign: center;
+
+              Box {
+                orientation: vertical;
+                spacing: 12;
+                margin-top: 12;
+                margin-bottom: 18;
+                margin-start: 18;
+                margin-end: 18;
+
+                Image {
+                  icon-name: "com.norvitech.ApsisMessenger";
+                  pixel-size: 64;
+                  halign: center;
+                }
+
+                Label {
+                  label: _("Connect Your Telegram API Key");
+                  justify: center;
+                  wrap: true;
+                  styles ["title-2"]
+                }
+
+                Label {
+                  label: _("Apsis Messenger connects straight to Telegram using your own free personal API key — no shared key, no proxy servers, and zero shared ban risk.");
+                  justify: center;
+                  wrap: true;
+                  styles ["dim-label"]
+                }
+
+                Box {
+                  orientation: vertical;
+                  spacing: 6;
+                  styles ["card"]
+
+                  Box {
+                    orientation: vertical;
+                    spacing: 6;
+                    margin-top: 10;
+                    margin-bottom: 10;
+                    margin-start: 14;
+                    margin-end: 14;
+
+                    Box {
+                      orientation: horizontal;
+                      spacing: 8;
+
+                      Label {
+                        hexpand: true;
+                        xalign: 0;
+                        wrap: true;
+                        label: _("Get your free key (~60 seconds):");
+                        styles ["heading"]
+                      }
+
+                      Button api_open_portal_button {
+                        valign: center;
+                        label: _("Open my.telegram.org ↗");
+                        styles ["pill"]
+                      }
+                    }
+
+                    Label {
+                      xalign: 0;
+                      wrap: true;
+                      label: _("1. Sign in at my.telegram.org and open API development tools.\n2. Create an app (any title and short name; platform: Desktop).\n3. Paste your numeric App api_id and 32-character App api_hash below.");
+                      styles ["dim-label", "caption"]
+                    }
+                  }
+                }
+
+                ListBox {
+                  styles ["boxed-list"]
+                  selection-mode: none;
+
+                  Adw.EntryRow api_id_row {
+                    title: _("App api_id (numbers only)");
+                    input-purpose: digits;
+                  }
+
+                  Adw.PasswordEntryRow api_hash_row {
+                    title: _("App api_hash (32-character hex)");
+                  }
+                }
+
+                Label api_setup_error_label {
+                  visible: false;
+                  wrap: true;
+                  xalign: 0;
+                  styles ["error", "caption"]
+                }
+
+                Button api_save_button {
+                  styles ["suggested-action", "pill"]
+                  halign: center;
+                  label: _("_Save & Continue");
+                  use-underline: true;
+                }
+
+                Label {
+                  wrap: true;
+                  justify: center;
+                  label: _("Saved privately on this computer only (0600 ~/.config/apsis-messenger/api.env). Never uploaded anywhere.");
+                  styles ["dim-label", "caption"]
+                }
+              }
+            };
+          };
+        };
+      }
+
+      StackPage {
+        name: "locked";
+        child: Box {
+          orientation: vertical;
+          valign: fill;
+          halign: fill;
+          vexpand: true;
+          hexpand: true;
+          styles ["norvi-lock-shield"]
+
+          Adw.StatusPage {
+            vexpand: true;
+            icon-name: "system-lock-screen-symbolic";
+            title: _("Apsis Messenger is Locked");
+            description: _("Enter your local passcode to resume your session");
+
+            Adw.Clamp {
+              maximum-size: 320;
+              tightening-threshold: 240;
+
+              Box {
+                orientation: vertical;
+                spacing: 12;
+
+                ListBox {
+                  styles ["boxed-list"]
+                  selection-mode: none;
+
+                  Adw.PasswordEntryRow lock_entry_row {
+                    title: _("Passcode");
+                  }
+                }
+
+                Label lock_error_label {
+                  visible: false;
+                  wrap: true;
+                  styles ["error", "caption"]
+                }
+
+                Button unlock_button {
+                  styles ["suggested-action", "pill"]
+                  halign: center;
+                  label: _("_Unlock");
+                  use-underline: true;
+                }
+              }
+            }
+          }
+        };
+      }
+    }
+  };
+}

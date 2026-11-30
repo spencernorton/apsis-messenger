@@ -1,0 +1,47 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $PaplForwardWindow : Adw.Window {
+  modal: true;
+  title: _("Forward Message");
+  default-width: 400;
+  default-height: 500;
+
+  Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      show-start-title-buttons: false;
+      show-end-title-buttons: false;
+
+      [start]
+      Button cancel_button {
+        label: _("_Cancel");
+        use-underline: true;
+        action-name: "window.close";
+      }
+    }
+
+    [top]
+    Box {
+      margin-start: 12;
+      margin-end: 12;
+      margin-top: 6;
+      margin-bottom: 6;
+
+      SearchEntry search_entry {
+        hexpand: true;
+        placeholder-text: _("Search chats…");
+      }
+    }
+
+    content: ScrolledWindow {
+      hscrollbar-policy: never;
+      vexpand: true;
+
+      ListView list_view {
+        single-click-activate: true;
+        styles ["navigation-sidebar"]
+      }
+    };
+  }
+}

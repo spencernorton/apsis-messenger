@@ -1,0 +1,45 @@
+name: Bug report
+description: Something in Apsis Messenger does not behave as documented.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please remove anything private from logs and output before pasting them: Telegram API keys, phone numbers, chat contents, proxy credentials, hostnames, and personal paths.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a chat or topic
+        2. …
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: ["Messaging & Media", "Topics & Threads", "Calls (WebRTC)", "Secret Chats", "Mini Apps", "Proxies & Tor", "Themes & UI", "Packaging / Install", "Other / not sure"]
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: "Output of `apsis-messenger --version` and your Ubuntu / GNOME / Wayland version."
+      placeholder: "apsis-messenger 0.22.0, Ubuntu 26.04 LTS, GNOME 50 (Wayland)"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log excerpt
+      description: "Output of `apsis-messenger --doctor` or relevant journal lines. Scrubbed."
+      render: text

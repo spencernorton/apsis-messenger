@@ -1,0 +1,436 @@
+using Gtk 4.0;
+using Adw 1;
+
+menu send_options_menu {
+  section {
+    item {
+      label: _("Send _Silently (No Sound)");
+      action: "chat-action-bar.send-silent";
+    }
+
+    item {
+      label: _("Send When _Online");
+      action: "chat-action-bar.send-when-online";
+    }
+
+    item {
+      label: _("S_chedule Message…");
+      action: "chat-action-bar.schedule-message";
+    }
+  }
+
+  section {
+    item {
+      label: _("Create _Poll or Quiz…");
+      action: "chat-action-bar.create-poll";
+    }
+
+    item {
+      label: _("Share _Location…");
+      action: "chat-action-bar.share-location";
+    }
+
+    item {
+      label: _("Share C_ontact…");
+      action: "chat-action-bar.share-contact";
+    }
+
+    item {
+      label: _("_Quick Snippets (/)…");
+      action: "chat-action-bar.quick-snippets";
+    }
+
+    item {
+      label: _("Send Message _As…");
+      action: "chat-action-bar.send-as";
+    }
+  }
+}
+
+template $PaplChatActionBar  {
+  layout-manager: BoxLayout {};
+  hexpand: true;
+
+  Revealer inline_bot_revealer {
+    transition-type: slide_up;
+    reveal-child: false;
+
+    child: Box {
+      orientation: vertical;
+      spacing: 4;
+      styles ["toolbar", "composer-bar-surface", "inline-bot-strip"]
+
+      Box {
+        spacing: 6;
+        margin-start: 8;
+        margin-end: 8;
+
+        Label inline_bot_header_label {
+          hexpand: true;
+          xalign: 0;
+          ellipsize: end;
+          styles ["caption-heading", "accent"]
+        }
+
+        Button inline_bot_close_button {
+          icon-name: "window-close-symbolic";
+          tooltip-text: _("Dismiss inline bot results");
+          styles ["flat", "circular"]
+        }
+      }
+
+      ScrolledWindow {
+        vscrollbar-policy: never;
+        hscrollbar-policy: automatic;
+        min-content-height: 54;
+
+        child: Box inline_bot_results_box {
+          orientation: horizontal;
+          spacing: 6;
+          margin-start: 8;
+          margin-end: 8;
+          margin-bottom: 4;
+        };
+      }
+    };
+  }
+
+  Revealer link_preview_revealer {
+    transition-type: slide_up;
+    reveal-child: false;
+
+    child: Box {
+      spacing: 8;
+      styles ["toolbar", "composer-bar-surface", "composer-link-preview-strip"]
+
+      Picture link_preview_thumb {
+        width-request: 38;
+        height-request: 38;
+        content-fit: cover;
+        can-shrink: true;
+        overflow: hidden;
+        visible: false;
+        valign: center;
+        styles ["composer-link-preview-thumb"]
+      }
+
+      Separator {
+        styles ["opaque-accent"]
+
+        width-request: 2;
+        margin-end: 1;
+      }
+
+      Box {
+        orientation: vertical;
+        hexpand: true;
+        valign: center;
+
+        Inscription link_preview_site_label {
+          styles [
+            "heading",
+            "small-body",
+            "accent"
+          ]
+
+          text-overflow: ellipsize_end;
+        }
+
+        Inscription link_preview_title_label {
+          text-overflow: ellipsize_end;
+        }
+      }
+
+      Button link_preview_close_button {
+        styles ["circular", "flat"]
+
+        icon-name: "window-close-symbolic";
+        tooltip-text: _("Remove Link Preview");
+      }
+    };
+  }
+
+  Revealer top_bar_revealer {
+    child: Box {
+      styles ["toolbar", "composer-bar-surface"]
+
+      Image top_bar_image {
+        styles ["accent"]
+
+        width-request: 34;
+      }
+
+      Separator {
+        styles ["opaque-accent"]
+
+        width-request: 2;
+        margin-end: 1;
+      }
+
+      Box {
+        orientation: vertical;
+        hexpand: true;
+        valign: center;
+
+        Inscription top_bar_title_label {
+          styles [
+            "heading",
+            "small-body",
+            "accent"
+          ]
+
+          text-overflow: ellipsize_end;
+        }
+
+        Inscription top_bar_message_label {
+          text-overflow: ellipsize_end;
+        }
+      }
+
+      Button {
+        styles ["circular"]
+
+        action-name: "chat-action-bar.cancel-action";
+        icon-name: "big-x";
+        tooltip-text: _("Cancel (Escape)");
+      }
+    };
+  }
+
+  Box bot_keyboard_box {
+    orientation: vertical;
+    spacing: 4;
+    visible: false;
+    styles ["toolbar", "composer-bar-surface", "bot-keyboard"]
+  }
+
+  Stack action_bar_stack {
+    hexpand: true;
+
+    StackPage {
+        name: "entry";
+        child: Box {
+          hexpand: true;
+          spacing: 6;
+          styles ["toolbar", "composer-bar-surface"]
+
+          Button select_file_button {
+            styles ["circular"]
+
+            valign: end;
+            action-name: "chat-action-bar.select-file";
+            icon-name: "mail-attachment-symbolic";
+            tooltip-text: _("Attach Photo or File");
+          }
+
+          Button bot_commands_button {
+            styles ["circular", "flat"]
+
+            visible: false;
+            valign: end;
+            label: "/";
+            tooltip-text: _("Bot Commands");
+          }
+
+          Button bot_webapp_button {
+            styles ["pill", "accent", "bot-webapp-pill"]
+
+            visible: false;
+            valign: end;
+            tooltip-text: _("Open Mini App");
+          }
+
+          ToggleButton bot_keyboard_toggle_button {
+            styles ["circular", "flat"]
+
+            visible: false;
+            valign: end;
+            icon-name: "input-keyboard-symbolic";
+            tooltip-text: _("Show or Hide Bot Keyboard");
+          }
+
+          $PaplMessageEntry message_entry {
+            placeholder-text: _("Message");
+            hexpand: true;
+            width-request: 150;
+            chat: bind template.chat;
+          }
+
+          MenuButton send_options_button {
+            styles ["circular", "flat"]
+
+            valign: end;
+            icon-name: "document-send-symbolic";
+            menu-model: send_options_menu;
+            tooltip-text: _("Send Options and Polls");
+          }
+
+          Button record_voice_button {
+            styles ["circular", "flat"]
+
+            valign: end;
+            action-name: "chat-action-bar.start-voice-record";
+            icon-name: "audio-input-microphone-symbolic";
+            tooltip-text: _("Record Voice Message (Opus)");
+          }
+
+          Button record_video_note_button {
+            styles ["circular", "flat"]
+
+            valign: end;
+            action-name: "chat-action-bar.record-video-note";
+            icon-name: "camera-web-symbolic";
+            tooltip-text: _("Record Round Video Note");
+          }
+
+          Button scheduled_button {
+            styles ["circular", "flat"]
+
+            visible: false;
+            valign: end;
+            action-name: "chat-action-bar.show-scheduled";
+            icon-name: "alarm-symbolic";
+            tooltip-text: _("Scheduled Messages");
+          }
+
+          Button send_message_button {
+            styles ["circular", "suggested-action"]
+
+            visible: false;
+            valign: end;
+            action-name: "chat-action-bar.send-message";
+            icon-name: "go-up-symbolic";
+            tooltip-text: _("Send Message (Enter)");
+          }
+        };
+    }
+    StackPage {
+      name: "recording";
+      child: Box {
+        hexpand: true;
+        spacing: 10;
+        styles ["toolbar", "composer-bar-surface", "voice-recording-bar"]
+
+        Button {
+          styles ["circular", "destructive-action"]
+          valign: center;
+          action-name: "chat-action-bar.cancel-voice-record";
+          icon-name: "user-trash-symbolic";
+          tooltip-text: _("Discard Voice Recording (Escape)");
+        }
+
+        Label recording_dot_label {
+          label: "●";
+          valign: center;
+          styles ["recording-dot"]
+        }
+
+        Label recording_timer_label {
+          label: "0:00 — Recording Opus voice message…";
+          hexpand: true;
+          xalign: 0;
+          valign: center;
+          styles ["numeric", "bold"]
+        }
+
+        Button {
+          styles ["circular", "suggested-action"]
+          valign: center;
+          action-name: "chat-action-bar.finish-voice-record";
+          icon-name: "go-up-symbolic";
+          tooltip-text: _("Send Voice Message");
+        }
+      };
+    }
+    StackPage {
+      name: "restricted";
+      child: Label restriction_label {
+        hexpand: true;
+        wrap: true;
+        wrap-mode: word_char;
+        justify: center;
+      };
+    }
+    StackPage {
+      name: "unblock";
+      child: Adw.Clamp {
+        maximum-size: 360;
+        tightening-threshold: 360;
+
+        styles ["toolbar"]
+
+        child: Button {
+          action-name: "chat-action-bar.unblock-chat";
+          label: _("Unblock");
+
+          styles ["error", "small-pill"]
+        };
+      };
+    }
+    StackPage {
+      name: "mute";
+      child: Adw.Clamp {
+        maximum-size: 360;
+        tightening-threshold: 360;
+
+        styles ["toolbar"]
+
+        child: Button mute_button {
+          action-name: "chat-action-bar.toggle-mute";
+
+          styles ["accent", "small-pill"]
+        };
+      };
+    }
+    StackPage {
+      name: "join";
+      child: Adw.Clamp {
+        maximum-size: 360;
+        tightening-threshold: 360;
+
+        styles ["toolbar"]
+
+        child: Button {
+          action-name: "chat-action-bar.join-chat";
+          label: _("Join");
+
+          styles ["accent", "small-pill"]
+        };
+      };
+    }
+    StackPage {
+      name: "secret-pending";
+      child: Box {
+        orientation: horizontal;
+        spacing: 8;
+        hexpand: true;
+        styles ["toolbar", "composer-bar-surface", "secret-state-banner"]
+
+        Label {
+          hexpand: true;
+          halign: center;
+          label: _("🔒 Waiting for partner to come online to complete E2EE key exchange…");
+          wrap: true;
+          justify: center;
+        }
+      };
+    }
+    StackPage {
+      name: "secret-closed";
+      child: Box {
+        orientation: horizontal;
+        spacing: 10;
+        hexpand: true;
+        styles ["toolbar", "composer-bar-surface", "secret-closed-banner"]
+
+        Label {
+          hexpand: true;
+          halign: center;
+          label: _("🔒 This secret chat has been closed");
+          wrap: true;
+          justify: center;
+        }
+      };
+    }
+  }
+}
