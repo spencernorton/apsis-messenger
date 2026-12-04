@@ -53,7 +53,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessagePoll {
-        const NAME: &'static str = "PaplMessagePoll";
+        const NAME: &'static str = "ApsisMessagePoll";
         type Type = super::MessagePoll;
         type ParentType = ui::MessageBase;
 

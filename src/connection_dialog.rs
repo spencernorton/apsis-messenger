@@ -892,7 +892,7 @@ pub(crate) fn show(
 
     let singbox_hint = gtk::Label::builder()
         .label(if singbox_sidecar::is_installed() {
-            gettext("Messenger runs sing-box in the background while this connection is in use.")
+            gettext("Apsis Messenger runs sing-box in the background while this connection is in use.")
         } else {
             gettext("Requires the sing-box package (deb.sagernet.org). Install sing-box before activating this connection.")
         })

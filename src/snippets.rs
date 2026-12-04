@@ -1,7 +1,3 @@
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use gtk::glib;
@@ -99,23 +95,8 @@ pub(crate) fn load_snippets() -> Vec<Snippet> {
 
 pub(crate) fn save_snippets(snippets: &[Snippet]) -> Result<(), String> {
     let path = snippets_file_path();
-    if let Some(parent) = path.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(|e| format!("Failed creating config dir: {e}"))?;
-    }
     let payload = serialize_snippets_json(snippets);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| format!("Failed opening snippets file: {e}"))?;
-    file.write_all(payload.as_bytes())
-        .map_err(|e| format!("Failed writing snippets file: {e}"))
+    crate::utils::write_private_file_atomic(&path, payload.as_bytes())
 }
 
 pub(crate) fn upsert_snippet(trigger: &str, title: &str, body: &str) -> Result<Vec<Snippet>, String> {

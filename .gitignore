@@ -21,3 +21,5 @@ src/config.rs
 /debian/files
 /debian/*.substvars
 /debian/*.debhelper*
+__pycache__/
+*.pyc

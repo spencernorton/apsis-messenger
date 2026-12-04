@@ -1,14 +1,14 @@
 using Gtk 4.0;
 using Gdk 4.0;
 
-template $PaplMessageVenue : $PaplMessageBase {
+template $ApsisMessageVenue : $ApsisMessageBase {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
+  $ApsisMessageBubble message_bubble {
     styles ["venue"]
 
     prefix: Overlay {
-      $PaplMap map {
+      $ApsisMap map {
         GestureClick {
           pressed => $on_map_gesture_click_pressed() swapped;
         }

@@ -29,7 +29,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Avatar {
-        const NAME: &'static str = "PaplAvatar";
+        const NAME: &'static str = "ApsisAvatar";
         type Type = super::Avatar;
         type ParentType = adw::Bin;
 

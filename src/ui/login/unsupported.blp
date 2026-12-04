@@ -1,0 +1,27 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ApsisLoginUnsupported {
+  layout-manager: BinLayout { };
+
+  Adw.ToolbarView {
+
+    [top]
+    Adw.HeaderBar {}
+
+    Adw.StatusPage {
+      icon-name: "dialog-warning-symbolic";
+      title: _("Login Step Not Supported");
+      description: _("Telegram asks for a login step that this app cannot complete yet. Log out to start over, or sign in with another app first.");
+
+      Button {
+        styles ["pill"]
+
+        halign: center;
+        label: _("_Log Out");
+        use-underline: true;
+        action-name: "login.unsupported.log-out";
+      }
+    }
+  }
+}

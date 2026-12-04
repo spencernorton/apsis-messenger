@@ -26,6 +26,8 @@ use gtk::glib;
 use crate::calls::crypto;
 use crate::calls::engine;
 use crate::calls::ringtone;
+use crate::calls::route;
+use crate::calls::screencast;
 use crate::calls::engine::EngineEvent;
 use crate::calls::signaling;
 use crate::i18n::gettext_f;
@@ -56,6 +58,9 @@ struct WindowState {
     group_offer_had_video: bool,
     hand_raised: bool,
     joining: bool,
+    /// The group call's route was accepted (see `choose_route`); no group
+    /// media starts before that.
+    group_route_accepted: bool,
     // Shared live-control state.
     status_text: String,
     connected_at: Option<Instant>,
@@ -64,6 +69,26 @@ struct WindowState {
     camera_on: bool,
     screen_on: bool,
     recording: bool,
+    /// How this call's media may leave the machine, decided before the call
+    /// was placed or answered.
+    route: Option<route::CallRoute>,
+    /// What the peer last said about its microphone and camera.
+    peer_media: Option<signaling::MediaState>,
+    /// The last call state written to the log, so repeated updates log once.
+    logged_state: String,
+    /// What the media delivered since the last health line (see `log_media_health`).
+    health: MediaHealth,
+}
+
+/// Frames and audio peaks counted between two media health lines in the log.
+#[derive(Clone, Copy, Default)]
+struct MediaHealth {
+    own_frames: u32,
+    others_frames: u32,
+    mic_peak: f64,
+    speaker_peak: f64,
+    mic_readings: u32,
+    speaker_readings: u32,
 }
 
 impl Default for WindowState {
@@ -82,6 +107,7 @@ impl Default for WindowState {
             group_offer_had_video: false,
             hand_raised: false,
             joining: false,
+            group_route_accepted: false,
             status_text: String::new(),
             connected_at: None,
             mic_muted: false,
@@ -89,6 +115,10 @@ impl Default for WindowState {
             camera_on: false,
             screen_on: false,
             recording: false,
+            route: None,
+            peer_media: None,
+            logged_state: String::new(),
+            health: MediaHealth::default(),
         }
     }
 }
@@ -108,6 +138,7 @@ struct Widgets {
     audio_card: gtk::Box,
     audio_initials_label: gtk::Label,
     audio_name_label: gtk::Label,
+    audio_subtitle_label: gtk::Label,
     incoming_bar: gtk::Box,
     participants_sidebar: gtk::Box,
     participants_list: gtk::ListBox,
@@ -125,6 +156,7 @@ struct Widgets {
     camera_dropdown: gtk::DropDown,
     mic_vu_bar: gtk::LevelBar,
     remote_vu_bar: gtk::LevelBar,
+    peer_state_label: gtk::Label,
 }
 
 mod imp {
@@ -136,6 +168,12 @@ mod imp {
         pub(super) widgets: OnceCell<Widgets>,
         pub(super) state: RefCell<WindowState>,
         pub(super) engine: RefCell<Option<engine::CallEngine>>,
+        /// The camera alone, before the call's media runs (see `start_camera_preview`).
+        pub(super) preview: RefCell<Option<engine::CameraPreview>>,
+        /// Only windows of a real call open the camera (not the QA demo windows).
+        pub(super) preview_allowed: Cell<bool>,
+        /// Bumped when a preview starts or stops: events of an older preview are dropped.
+        pub(super) preview_generation: Cell<u64>,
         pub(super) ringtone: RefCell<Option<ringtone::RingtonePlayer>>,
         pub(super) crypto: RefCell<Option<crypto::SignalingEncryption>>,
         pub(super) participants:
@@ -145,6 +183,14 @@ mod imp {
         pub(super) camera_device_ids: RefCell<Vec<String>>,
         pub(super) timers: RefCell<Vec<glib::SourceId>>,
         pub(super) refreshing_devices: Cell<bool>,
+        /// The portal screen capture while a Wayland screen share runs.
+        pub(super) screencast: RefCell<Option<screencast::ScreenCastSession>>,
+        /// Signaling packets that arrived before the call's key (kept, bounded, and replayed).
+        pub(super) early_signaling: RefCell<Vec<String>>,
+        /// A rebuild of the participant list is already scheduled.
+        pub(super) participants_dirty: Cell<bool>,
+        /// The portal's screen picker is open.
+        pub(super) screencast_pending: Cell<bool>,
     }
 
     // The engine and crypto handles intentionally do not print their
@@ -200,6 +246,14 @@ impl CallWindow {
             state.is_video = call.is_video;
             state.want_video = call.is_video;
         }
+        obj.imp().preview_allowed.set(true);
+        obj.set_call_kind_label(call.is_video);
+        log::info!(
+            "call {}: window for an {} {} call",
+            call.id,
+            if call.is_outgoing { "outgoing" } else { "incoming" },
+            if call.is_video { "video" } else { "voice" }
+        );
         obj.init_common(session);
         obj.handle_call_update(call);
         obj.present();
@@ -225,24 +279,87 @@ impl CallWindow {
             state.is_video = is_video;
             state.want_video = is_video;
         }
+        obj.imp().preview_allowed.set(true);
+        obj.set_call_kind_label(is_video);
         obj.init_common(session);
         obj.set_status(gettext("Calling…"));
         obj.present();
+        // You see yourself while it rings, as in Telegram's own apps.
+        if is_video {
+            obj.widgets().camera_button.set_active(true);
+        }
 
         let client_id = session.client_().id();
         utils::spawn(clone!(@weak obj => async move {
-            let protocol = signaling::default_call_protocol();
-            if let Err(e) =
-                tdlib::functions::create_call(user_id, protocol, is_video, client_id).await
-            {
-                obj.set_status(gettext("Call failed"));
-                obj.toast(gettext_f(
-                    "Could not start the call: {error}",
-                    &[("error", &e.message)],
-                ));
+            // How the media may leave this machine is settled before anything is sent.
+            let Some(call_route) = obj.choose_route(true).await else {
+                obj.finish_call(gettext("Call cancelled"));
+                return;
+            };
+            let protocol = signaling::call_protocol(call_route.offers_p2p());
+            log::info!(
+                "call: placing a {} call (tgcalls {:?}, layers {}-{}, p2p {}, reflector {}, {})",
+                if is_video { "video" } else { "voice" },
+                protocol.library_versions,
+                protocol.min_layer,
+                protocol.max_layer,
+                protocol.udp_p2p,
+                protocol.udp_reflector,
+                call_route.describe()
+            );
+            obj.imp().state.borrow_mut().route = Some(call_route);
+            if obj.imp().state.borrow().ended {
+                // Closed while the route was being settled: nothing was placed.
+                return;
+            }
+            match tdlib::functions::create_call(user_id, protocol, is_video, client_id).await {
+                Ok(tdlib::enums::CallId::CallId(created)) => obj.adopt_created_call(created.id),
+                Err(e) => {
+                    log::warn!("call: createCall failed: {} {}", e.code, e.message);
+                    obj.toast(gettext_f(
+                        "Could not start the call: {error}",
+                        &[("error", &e.message)],
+                    ));
+                    // No call exists to end it later: this frees the camera preview and closes.
+                    obj.finish_call(gettext("Call failed"));
+                }
             }
         }));
         obj
+    }
+
+    /// The id `createCall` returned: this window's call from now on. A window
+    /// closed before the id arrived has nothing to end the call with, so the
+    /// call is discarded here.
+    fn adopt_created_call(&self, call_id: i32) {
+        let (ended, is_video, client_id) = {
+            let mut state = self.imp().state.borrow_mut();
+            if !state.ended && state.call_id == 0 {
+                state.call_id = call_id;
+            }
+            (state.ended, state.is_video, self.client_id())
+        };
+        if ended {
+            if let Some(client_id) = client_id {
+                utils::spawn(async move {
+                    let _ = tdlib::functions::discard_call(
+                        call_id,
+                        false,
+                        String::new(),
+                        0,
+                        is_video,
+                        0,
+                        client_id,
+                    )
+                    .await;
+                });
+            }
+            return;
+        }
+        // An update that arrived first is not lost: the session still holds it.
+        if let Some(call) = self.session().and_then(|session| session.call(call_id)) {
+            self.handle_call_update(&call);
+        }
     }
 
     /// Creates a window for a group voice/video chat and joins it.
@@ -306,7 +423,19 @@ impl CallWindow {
             }
         }));
 
-        obj.start_group_engine(false);
+        // The group's media goes to Telegram's servers over UDP, which no proxy
+        // carries: with a proxy or Never connect directly on, joining needs an
+        // explicit choice (or is refused) rather than going direct unasked.
+        utils::spawn(clone!(@weak obj => async move {
+            if obj.choose_route(false).await.is_some() {
+                if !obj.imp().state.borrow().ended {
+                    obj.imp().state.borrow_mut().group_route_accepted = true;
+                    obj.start_group_engine(false);
+                }
+            } else {
+                obj.abort_call(gettext("Call cancelled"));
+            }
+        }));
         obj.present();
         obj
     }
@@ -348,8 +477,10 @@ impl CallWindow {
     }
 
     fn subscribe_session(&self, session: &model::ClientStateSession) {
-        session.connect_call_changed(clone!(@weak self as obj => move |session| {
-            if let Some(call) = session.active_call() {
+        // By call id, so the update that ends the call (which clears the
+        // session's active call) still reaches this window.
+        session.connect_call_updated(clone!(@weak self as obj => move |session, call_id| {
+            if let Some(call) = session.call(call_id) {
                 obj.handle_call_update(&call);
             }
         }));
@@ -395,9 +526,17 @@ impl CallWindow {
                 glib::ControlFlow::Continue
             }),
         );
+        let health_timer = glib::timeout_add_local(
+            MEDIA_HEALTH_INTERVAL,
+            clone!(@weak self as obj => @default-return glib::ControlFlow::Break, move || {
+                obj.log_media_health();
+                glib::ControlFlow::Continue
+            }),
+        );
         let mut timers = self.imp().timers.borrow_mut();
         timers.push(duration_timer);
         timers.push(stats_timer);
+        timers.push(health_timer);
     }
 
     fn stop_ringtone(&self) {
@@ -430,6 +569,13 @@ fn make_toggle_button(icon_name: &str, tooltip: &str) -> gtk::ToggleButton {
     button.add_css_class("circular");
     button
 }
+
+/// How often a running call writes its media health line.
+/// Signaling packets kept from before the call's key, and the largest of them (base64).
+const MAX_EARLY_SIGNALING: usize = 32;
+const MAX_EARLY_SIGNALING_BYTES: usize = 192 * 1024;
+
+const MEDIA_HEALTH_INTERVAL: Duration = Duration::from_secs(15);
 
 fn make_pill_label(text: &str) -> gtk::Label {
     let label = gtk::Label::builder().label(text).build();
@@ -594,6 +740,16 @@ impl CallWindow {
         audio_card.append(&audio_inner);
         overlay.add_overlay(&audio_card);
 
+        // What the other person's microphone and camera are doing.
+        let peer_state_label = make_pill_label("");
+        peer_state_label.set_halign(gtk::Align::Start);
+        peer_state_label.set_valign(gtk::Align::Start);
+        peer_state_label.set_margin_top(12);
+        peer_state_label.set_margin_start(12);
+        peer_state_label.add_css_class("osd");
+        peer_state_label.set_visible(false);
+        overlay.add_overlay(&peer_state_label);
+
         let local_picture = gtk::Picture::builder()
             .can_shrink(true)
             .hexpand(true)
@@ -703,7 +859,7 @@ impl CallWindow {
             make_toggle_button("display-projector-symbolic", &gettext("Share your screen"));
         let record_button = make_toggle_button(
             "media-record-symbolic",
-            &gettext("Record call audio to a private local file"),
+            &gettext("Record the other person's audio to a private local file (your microphone is not included)"),
         );
         let hand_button = gtk::ToggleButton::builder()
             .label("✋")
@@ -857,6 +1013,7 @@ impl CallWindow {
             audio_card,
             audio_initials_label,
             audio_name_label,
+            audio_subtitle_label: audio_subtitle_label.clone(),
             incoming_bar,
             participants_sidebar,
             participants_list,
@@ -874,6 +1031,7 @@ impl CallWindow {
             camera_dropdown: camera_dropdown.clone(),
             mic_vu_bar,
             remote_vu_bar,
+            peer_state_label,
         };
         let _ = self.imp().widgets.set(widgets);
 
@@ -931,7 +1089,7 @@ impl CallWindow {
                 noise_suppression: ns_check.is_active(),
                 auto_gain: agc_check.is_active(),
             };
-            let settings = utils::PaperPlaneSettings::default();
+            let settings = utils::ApsisSettings::default();
             for (k, v) in [
                 ("call-echo-cancel", dsp.echo_cancel),
                 ("call-noise-suppression", dsp.noise_suppression),
@@ -1040,7 +1198,35 @@ impl CallWindow {
             .unwrap_or_else(|| format!("User #{user_id}"))
     }
 
+    /// Reads the sound and camera devices on a worker thread (the sound
+    /// server is asked through helper programs) and fills the lists when done.
     fn refresh_device_lists(&self) {
+        if self.imp().widgets.get().is_none() {
+            return;
+        }
+        utils::spawn(clone!(@weak self as obj => async move {
+            let lists = gtk::gio::spawn_blocking(|| {
+                (
+                    engine::CallEngine::enumerate_audio_inputs(),
+                    engine::CallEngine::enumerate_audio_outputs(),
+                    engine::CallEngine::enumerate_video_devices(),
+                )
+            })
+            .await;
+            let Ok((inputs, outputs, cameras)) = lists else {
+                log::warn!("call window: listing the call devices failed");
+                return;
+            };
+            obj.fill_device_lists(inputs, outputs, cameras);
+        }));
+    }
+
+    fn fill_device_lists(
+        &self,
+        inputs: Vec<(String, String)>,
+        outputs: Vec<(String, String)>,
+        cameras: Vec<(String, String)>,
+    ) {
         let Some(widgets) = self.imp().widgets.get() else {
             return;
         };
@@ -1050,19 +1236,19 @@ impl CallWindow {
         fill_dropdown(
             &widgets.mic_dropdown,
             &self.imp().mic_device_ids,
-            engine::CallEngine::enumerate_audio_inputs(),
+            inputs,
             &utils::setting_string("call-audio-input-device", ""),
         );
         fill_dropdown(
             &widgets.speaker_dropdown,
             &self.imp().speaker_device_ids,
-            engine::CallEngine::enumerate_audio_outputs(),
+            outputs,
             &utils::setting_string("call-audio-output-device", ""),
         );
         fill_dropdown(
             &widgets.camera_dropdown,
             &self.imp().camera_device_ids,
-            engine::CallEngine::enumerate_video_devices(),
+            cameras,
             &utils::setting_string("call-video-device", ""),
         );
         self.imp().refreshing_devices.set(false);
@@ -1072,7 +1258,7 @@ impl CallWindow {
         if self.imp().refreshing_devices.get() {
             return;
         }
-        let settings = utils::PaperPlaneSettings::default();
+        let settings = utils::ApsisSettings::default();
         if utils::has_setting_key(&settings, key) {
             let _ = settings.set_string(key, device);
         }
@@ -1089,6 +1275,10 @@ impl CallWindow {
             // The microphone chain is built when the media engine starts;
             // the saved choice applies from the next connection.
             self.toast(gettext("Audio device switched live"));
+        }
+        if key == "call-video-device" && self.imp().preview.borrow().is_some() {
+            self.stop_camera_preview();
+            self.start_camera_preview();
         }
         // Apply a camera change immediately by rebuilding the sender chain.
         let camera_on = self.imp().state.borrow().camera_on;
@@ -1347,6 +1537,11 @@ impl CallWindow {
         (mic_toggled, spk_toggled, parts_toggled)
     }
 
+    /// Whether this window is still running a call (1-on-1 or group).
+    pub(crate) fn is_in_use(&self) -> bool {
+        !self.imp().state.borrow().ended
+    }
+
     pub(crate) fn active_call_id(&self) -> Option<i32> {
         let state = self.imp().state.borrow();
         if state.kind == CallKind::P2p && state.call_id != 0 && !state.ended {
@@ -1355,15 +1550,27 @@ impl CallWindow {
             None
         }
     }
+}
 
-    pub(crate) fn active_group_call_id(&self) -> Option<i32> {
-        let state = self.imp().state.borrow();
-        if state.kind == CallKind::Group && state.group_call_id != 0 && !state.ended {
-            Some(state.group_call_id)
-        } else {
-            None
-        }
+/// "Microphone muted · Camera off" for what the peer reported, or nothing
+/// when there is nothing to say (a voice call says nothing of the camera).
+fn peer_media_text(media: &signaling::MediaState, video_call: bool) -> String {
+    use signaling::VideoState;
+    let mut parts: Vec<String> = Vec::new();
+    if media.is_muted {
+        parts.push(gettext("Microphone muted"));
     }
+    match (media.video_state, media.screencast_state) {
+        (_, VideoState::Active) => parts.push(gettext("Sharing screen")),
+        (VideoState::Active, _) => {}
+        (VideoState::Suspended, _) if video_call => parts.push(gettext("Camera paused")),
+        (VideoState::Inactive, _) if video_call => parts.push(gettext("Camera off")),
+        _ => {}
+    }
+    if media.is_battery_low {
+        parts.push(gettext("Low battery"));
+    }
+    parts.join(" · ")
 }
 
 fn initials_of(title: &str) -> String {
@@ -1424,11 +1631,24 @@ impl CallWindow {
         }));
     }
 
-    fn start_p2p_engine(&self, ready: &tdlib::types::CallStateReady) {
-        let (is_outgoing, with_video) = {
+    /// Starts the call's media. `false` when it could not start; the caller ends the call.
+    fn start_p2p_engine(&self, ready: &tdlib::types::CallStateReady) -> bool {
+        // The camera as the user left it: a video call switched to camera-off while it rang
+        // connects with the camera off.
+        let (is_outgoing, with_video, decided_route) = {
             let state = self.imp().state.borrow();
-            (state.is_outgoing, state.is_video || state.want_video)
+            (state.is_outgoing, state.want_video, state.route.clone())
         };
+        let Some(call_route) = decided_route.or_else(|| route::fallback_route().ok()) else {
+            // Never a direct connection by default: without a settled route there is no media.
+            log::warn!("call: no route was settled for the media; not starting it");
+            self.toast(gettext(
+                "Calls are not routed through your proxy, so this call was not connected",
+            ));
+            return false;
+        };
+        // The engine opens the camera itself: a V4L2 device streams to one pipeline at a time.
+        self.stop_camera_preview();
         let (sender, receiver) = async_channel::unbounded::<EngineEvent>();
         let config = engine::P2pCallConfig {
             servers: ready.servers.clone(),
@@ -1440,9 +1660,19 @@ impl CallWindow {
             dsp: engine::AudioDspConfig::from_settings(),
             prefer_hw_h264: false,
             impairment: None,
+            route: call_route.clone(),
+            allow_p2p: ready.allow_p2p,
         };
         match engine::CallEngine::start_p2p(config, sender) {
             Ok(engine) => {
+                log::info!(
+                    "call {}: media started ({}, {}, {}{})",
+                    self.imp().state.borrow().call_id,
+                    if is_outgoing { "caller" } else { "callee" },
+                    if with_video { "camera on" } else { "camera off" },
+                    call_route.describe(),
+                    if call_route.relay_only(ready.allow_p2p) { ", relays only" } else { "" }
+                );
                 if with_video {
                     self.imp().state.borrow_mut().camera_on = true;
                     self.widgets().camera_button.set_active(true);
@@ -1452,18 +1682,242 @@ impl CallWindow {
                 *self.imp().engine.borrow_mut() = Some(engine);
                 self.spawn_engine_event_loop(receiver);
                 self.apply_record_by_default();
+                true
             }
             Err(error) => {
-                self.set_status(gettext("Media unavailable"));
+                log::warn!("call: media could not start: {error}");
                 self.toast(gettext_f(
                     "Could not start call media: {error}",
                     &[("error", &error)],
                 ));
+                false
             }
         }
     }
 
+    /// Ends the call towards Telegram and closes the window with `status`: used
+    /// when this end cannot carry the call.
+    fn abort_call(&self, status: String) {
+        let (call_id, is_video, client_id) = {
+            let state = self.imp().state.borrow();
+            (state.call_id, state.is_video, self.client_id())
+        };
+        if let (true, Some(client_id)) = (call_id != 0, client_id) {
+            utils::spawn(async move {
+                let _ = tdlib::functions::discard_call(
+                    call_id,
+                    false,
+                    String::new(),
+                    0,
+                    is_video,
+                    0,
+                    client_id,
+                )
+                .await;
+            });
+        }
+        self.finish_call(status);
+    }
+
+    /// Settles how this call's media may leave the machine. `None` when the
+    /// call must not go ahead (refused, or the user chose not to connect
+    /// outside the proxy); the reason has been shown.
+    async fn choose_route(&self, wants_proxy_tunnel: bool) -> Option<route::CallRoute> {
+        let client_id = self.client_id()?;
+        let inputs = route::current_inputs(client_id).await;
+        match route::decide(&inputs, wants_proxy_tunnel) {
+            route::RouteDecision::Direct => Some(route::CallRoute::default()),
+            route::RouteDecision::ViaProxy(proxy) => {
+                Some(route::CallRoute { proxy: Some(proxy), direct_confirmed: false })
+            }
+            route::RouteDecision::Refuse => {
+                self.toast(gettext(
+                    "Calls cannot go through your proxy, and Never connect directly is on, so no call can be made",
+                ));
+                None
+            }
+            route::RouteDecision::ConfirmDirect => {
+                let dialog = adw::MessageDialog::new(
+                    Some(self),
+                    Some(&gettext("Calls are not routed through your proxy")),
+                    Some(&gettext(
+                        "Your proxy cannot carry call media. Continuing connects this call directly, which can show your IP address to Telegram's call servers and to the other person.",
+                    )),
+                );
+                dialog.add_response("cancel", &gettext("_Cancel"));
+                dialog.add_response("direct", &gettext("Call Directly"));
+                dialog.set_response_appearance("direct", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                (dialog.choose_future().await == "direct")
+                    .then(|| route::CallRoute { proxy: None, direct_confirmed: true })
+            }
+        }
+    }
+
+    /// How this window's call is named in the log.
+    fn log_label(&self) -> String {
+        let state = self.imp().state.borrow();
+        match state.kind {
+            CallKind::Group => format!("group call {}", state.group_call_id),
+            CallKind::P2p => format!("call {}", state.call_id),
+        }
+    }
+
+    /// One line per `MEDIA_HEALTH_INTERVAL` while a real call runs: what the camera, the
+    /// others' video, the microphone and the speaker delivered, or that no media runs at all.
+    /// A call that "connects" but carries nothing shows here.
+    fn log_media_health(&self) {
+        if self.session().is_none() {
+            return; // a QA demo window
+        }
+        let (ended, connected, camera_on, health) = {
+            let mut state = self.imp().state.borrow_mut();
+            let health = std::mem::take(&mut state.health);
+            (state.ended, state.connected_at.is_some(), state.camera_on, health)
+        };
+        if ended {
+            return;
+        }
+        let label = self.log_label();
+        if self.imp().engine.borrow().is_none() {
+            if connected || self.imp().state.borrow().kind == CallKind::Group {
+                log::warn!("{label}: no call media is running");
+            }
+            return;
+        }
+        let secs = MEDIA_HEALTH_INTERVAL.as_secs();
+        log::info!(
+            "{label}: media in the last {secs} s: your camera {} frames ({}), others' video {} frames, mic {} readings peak {:.2}, speaker {} readings peak {:.2}",
+            health.own_frames,
+            if camera_on { "on" } else { "off" },
+            health.others_frames,
+            health.mic_readings,
+            health.mic_peak,
+            health.speaker_readings,
+            health.speaker_peak
+        );
+        if health.mic_readings == 0 {
+            log::warn!("{label}: no microphone readings: the microphone chain is not running");
+        }
+    }
+
+    /// Shows the camera in the corner before the call's media runs: while a video call rings,
+    /// or when the camera is switched on before the call is connected. Nothing starts once the
+    /// media engine has (it owns the camera then), for a demo window, or after the call ended.
+    fn start_camera_preview(&self) {
+        let imp = self.imp();
+        {
+            let state = imp.state.borrow();
+            if !imp.preview_allowed.get()
+                || state.engine_started
+                || state.ended
+                || state.kind != CallKind::P2p
+                || imp.engine.borrow().is_some()
+                || imp.preview.borrow().is_some()
+            {
+                return;
+            }
+        }
+        let (sender, receiver) = async_channel::unbounded::<EngineEvent>();
+        match engine::CameraPreview::start(configured_device("call-video-device"), sender) {
+            Ok(preview) => {
+                imp.preview.replace(Some(preview));
+                let generation = imp.preview_generation.get().wrapping_add(1);
+                imp.preview_generation.set(generation);
+                // Its own loop: a frame or failure still queued when this preview is stopped,
+                // replaced or handed over to the call must not reach the call's camera.
+                utils::spawn(clone!(@weak self as obj => async move {
+                    while let Ok(event) = receiver.recv().await {
+                        if obj.imp().preview_generation.get() != generation {
+                            break;
+                        }
+                        obj.handle_engine_event(event);
+                    }
+                }));
+            }
+            Err(error) => {
+                log::warn!("call camera: preview could not start: {error}");
+                self.toast(gettext_f(
+                    "Could not start the camera: {error}",
+                    &[("error", &error)],
+                ));
+                self.widgets().camera_button.set_active(false);
+            }
+        }
+    }
+
+    fn stop_camera_preview(&self) {
+        let imp = self.imp();
+        imp.preview_generation.set(imp.preview_generation.get().wrapping_add(1));
+        let stopped = imp.preview.borrow_mut().take().is_some();
+        if stopped && self.imp().engine.borrow().is_none() {
+            self.widgets().pip_box.set_visible(false);
+        }
+    }
+
+    /// Starts the camera preview of an outgoing video call without TDLib, for the QA sandbox.
+    pub(crate) fn qa_ringing_video_call(parent: Option<&gtk::Window>) -> Self {
+        let mut builder = glib::Object::builder::<Self>();
+        if let Some(parent) = parent {
+            builder = builder.property("transient-for", parent);
+        }
+        let obj: Self = builder.build();
+        {
+            let mut state = obj.imp().state.borrow_mut();
+            state.kind = CallKind::P2p;
+            state.is_outgoing = true;
+            state.is_video = true;
+            state.want_video = true;
+        }
+        obj.imp().preview_allowed.set(true);
+        obj.set_call_kind_label(true);
+        obj.set_status(gettext("Calling…"));
+        obj.widgets().camera_button.set_active(true);
+        obj
+    }
+
+    fn set_call_kind_label(&self, is_video: bool) {
+        self.widgets().audio_subtitle_label.set_label(&if is_video {
+            gettext("Video call")
+        } else {
+            gettext("Voice call")
+        });
+    }
+
+    /// What the QA sandbox reads of the self-view: (preview running, corner shown, frame size).
+    pub(crate) fn qa_self_view(&self) -> (bool, bool, Option<(i32, i32)>) {
+        let widgets = self.widgets();
+        let size = widgets
+            .local_picture
+            .paintable()
+            .map(|p| (p.intrinsic_width(), p.intrinsic_height()));
+        (self.imp().preview.borrow().is_some(), widgets.pip_box.is_visible(), size)
+    }
+
+    /// Switches the camera button as the user would, for the QA sandbox; returns whether the
+    /// call would now connect with the camera on.
+    pub(crate) fn qa_set_camera(&self, on: bool) -> bool {
+        self.widgets().camera_button.set_active(on);
+        self.imp().state.borrow().want_video
+    }
+
+    /// Ends the preview as connecting a call does, for the QA sandbox.
+    pub(crate) fn qa_hand_camera_over(&self) {
+        self.imp().state.borrow_mut().engine_started = true;
+        self.stop_camera_preview();
+    }
+
     fn start_group_engine(&self, with_video: bool) {
+        {
+            // Every caller (join, rejoin, camera) passes through the route check.
+            let state = self.imp().state.borrow();
+            if state.ended || !state.group_route_accepted {
+                log::info!("{}: group media not started (route not accepted or call ended)", self.log_label());
+                return;
+            }
+        }
+        self.stop_camera_preview();
         // Replace any previous engine (group rejoin / camera renegotiation).
         if let Some(previous) = self.imp().engine.borrow_mut().take() {
             previous.stop();
@@ -1482,8 +1936,13 @@ impl CallWindow {
             video_device: configured_device("call-video-device"),
             dsp: engine::AudioDspConfig::from_settings(),
         };
+        let label = self.log_label();
         match engine::CallEngine::start_group(config, sender) {
             Ok(engine) => {
+                log::info!(
+                    "{label}: media started ({})",
+                    if with_video { "camera on" } else { "camera off" }
+                );
                 self.imp().state.borrow_mut().engine_started = true;
                 self.apply_mute_state(&engine);
                 *self.imp().engine.borrow_mut() = Some(engine);
@@ -1491,6 +1950,7 @@ impl CallWindow {
                 self.apply_record_by_default();
             }
             Err(error) => {
+                log::warn!("{label}: media could not start: {error}");
                 self.imp().state.borrow_mut().joining = false;
                 self.set_status(gettext("Media unavailable"));
                 self.toast(gettext_f(
@@ -1522,11 +1982,15 @@ impl CallWindow {
                     self.imp().state.borrow_mut().recording = true;
                     self.widgets().record_button.set_active(true);
                     self.toast(gettext_f(
-                        "Recording call audio to {path}",
+                        "Recording the other person's audio to {path}",
                         &[("path", &path)],
                     ));
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    // Armed: it starts with the other person's audio.
+                    self.imp().state.borrow_mut().recording = true;
+                    self.widgets().record_button.set_active(true);
+                }
                 Err(error) => log::warn!("call window: auto-record failed: {error}"),
             }
         }
@@ -1540,18 +2004,29 @@ impl CallWindow {
                 payload_json,
                 local_sdp: _,
             } => self.join_group_call_with_payload(audio_source_id, payload_json),
+            EngineEvent::LocalVideoFrame(texture)
+                if self.imp().preview.borrow().is_none() && !self.imp().state.borrow().camera_on =>
+            {
+                // A frame still on its way from a preview that was stopped.
+                let _ = texture;
+            }
             EngineEvent::LocalVideoFrame(texture) => {
+                self.imp().state.borrow_mut().health.own_frames += 1;
                 let widgets = self.widgets();
                 widgets.local_picture.set_paintable(Some(&texture));
                 widgets.pip_box.set_visible(true);
             }
             EngineEvent::RemoteVideoFrame(texture) => {
+                self.imp().state.borrow_mut().health.others_frames += 1;
                 let widgets = self.widgets();
                 widgets.remote_picture.set_paintable(Some(&texture));
                 widgets.audio_card.set_visible(false);
             }
             EngineEvent::ConnectionState(text) => {
                 let mut state = self.imp().state.borrow_mut();
+                if state.status_text != text {
+                    log::info!("call {}: {text}", state.call_id);
+                }
                 if text.starts_with("Connected") {
                     state.connected_at.get_or_insert_with(Instant::now);
                 }
@@ -1615,7 +2090,23 @@ Bitrate:   {}",
             EngineEvent::AudioLevels {
                 local_level,
                 remote_level,
+                fresh,
             } => {
+                {
+                    // Only the chain that produced this reading counts: the other level is a
+                    // cached value and says nothing about now.
+                    let health = &mut self.imp().state.borrow_mut().health;
+                    match fresh {
+                        engine::LevelSource::Microphone => {
+                            health.mic_peak = health.mic_peak.max(local_level);
+                            health.mic_readings += 1;
+                        }
+                        engine::LevelSource::Speaker => {
+                            health.speaker_peak = health.speaker_peak.max(remote_level);
+                            health.speaker_readings += 1;
+                        }
+                    }
+                }
                 let widgets = self.widgets();
                 widgets.mic_vu_bar.set_value(local_level.clamp(0.0, 1.0));
                 widgets.remote_vu_bar.set_value(remote_level.clamp(0.0, 1.0));
@@ -1624,7 +2115,49 @@ Bitrate:   {}",
                 log::warn!("call window: engine error: {message}");
                 self.toast(message);
             }
+            EngineEvent::PeerMediaState(media) => self.show_peer_media_state(media),
+            EngineEvent::RecordingStarted(path) => {
+                self.imp().state.borrow_mut().recording = true;
+                self.toast(gettext_f(
+                    "Recording the other person's audio to {path}",
+                    &[("path", &path)],
+                ));
+            }
+            EngineEvent::PreviewFailed(message) => {
+                self.toast(gettext_f(
+                    "Could not start the camera: {error}",
+                    &[("error", &message)],
+                ));
+                self.stop_camera_preview();
+                // Off as far as the call is concerned too (this stops nothing else).
+                self.widgets().camera_button.set_active(false);
+            }
         }
+    }
+
+    /// Shows whether the other person's microphone is muted and camera is off.
+    fn show_peer_media_state(&self, media: signaling::MediaState) {
+        use signaling::VideoState;
+        if self.imp().state.borrow().kind != CallKind::P2p {
+            return;
+        }
+        let video_call = {
+            let state = self.imp().state.borrow();
+            state.is_video || state.camera_on
+        };
+        let text = peer_media_text(&media, video_call);
+        let widgets = self.widgets();
+        widgets.peer_state_label.set_label(&text);
+        widgets.peer_state_label.set_visible(!text.is_empty());
+        let video_on = media.video_state == VideoState::Active
+            || media.screencast_state == VideoState::Active;
+        // A voice call's card says it too.
+        widgets.audio_subtitle_label.set_label(&if video_on || text.is_empty() {
+            gettext("Voice call")
+        } else {
+            text
+        });
+        self.imp().state.borrow_mut().peer_media = Some(media);
     }
 
     fn relay_local_signaling(&self, plain: Vec<u8>) {
@@ -1636,8 +2169,11 @@ Bitrate:   {}",
             return;
         };
         if call_id == 0 {
-            log::debug!("call window: dropping signaling before the call id is known");
+            log::warn!("call: signaling from the media before the call id is known; dropped");
             return;
+        }
+        if let Ok(message) = signaling::SignalingMessage::parse(&plain) {
+            log::info!("call {call_id}: sending {}", message.summary());
         }
         let packet = {
             let mut crypto = self.imp().crypto.borrow_mut();
@@ -1652,7 +2188,7 @@ Bitrate:   {}",
             if let Err(e) =
                 tdlib::functions::send_call_signaling_data(call_id, data, client_id).await
             {
-                log::warn!("call window: sendCallSignalingData failed: {}", e.message);
+                log::warn!("call {call_id}: sendCallSignalingData failed: {} {}", e.code, e.message);
             }
         });
     }
@@ -1670,6 +2206,11 @@ Bitrate:   {}",
         let Some(client_id) = client_id else {
             return;
         };
+        log::info!(
+            "group call {group_call_id}: joining (camera {}, mic {})",
+            if with_video { "on" } else { "off" },
+            if is_muted { "muted" } else { "on" }
+        );
         utils::spawn(clone!(@weak self as obj => async move {
             match tdlib::functions::join_video_chat(
                 group_call_id,
@@ -1694,17 +2235,22 @@ Bitrate:   {}",
                         .as_ref()
                         .map(|engine| engine.apply_remote_group_answer(&response.text));
                     match result {
-                        Some(Ok(())) => obj.set_status(gettext("Connecting ICE…")),
+                        Some(Ok(())) => {
+                            log::info!("group call {group_call_id}: joined, Telegram's answer applied");
+                            obj.set_status(gettext("Connecting ICE…"));
+                        }
                         Some(Err(error)) => {
+                            log::warn!("group call {group_call_id}: Telegram's answer could not be applied: {error}");
                             obj.toast(gettext_f(
                                 "Could not apply the group call answer: {error}",
                                 &[("error", &error)],
                             ));
                         }
-                        None => log::warn!("call window: group answer arrived without an engine"),
+                        None => log::warn!("group call {group_call_id}: Telegram's answer arrived without call media running"),
                     }
                 }
                 Err(e) => {
+                    log::warn!("group call {group_call_id}: joinVideoChat failed: {} {}", e.code, e.message);
                     obj.imp().state.borrow_mut().joining = false;
                     obj.set_status(gettext("Could not join the video chat"));
                     obj.toast(gettext_f(
@@ -1741,6 +2287,19 @@ Bitrate:   {}",
         self.set_title_text(&peer_name);
         let widgets = self.widgets();
 
+        let line = call_state_log_line(call);
+        let changed = {
+            let mut state = self.imp().state.borrow_mut();
+            (state.logged_state != line).then(|| std::mem::replace(&mut state.logged_state, line.clone()))
+        };
+        if changed.is_some() {
+            if matches!(call.state, tdlib::enums::CallState::Error(_)) {
+                log::warn!("call {}: {line}", call.id);
+            } else {
+                log::info!("call {}: {line}", call.id);
+            }
+        }
+
         match &call.state {
             tdlib::enums::CallState::Pending(_) => {
                 if self.imp().ringtone.borrow().is_none() {
@@ -1749,7 +2308,10 @@ Bitrate:   {}",
                     } else {
                         ringtone::RingtoneKind::Incoming
                     };
-                    *self.imp().ringtone.borrow_mut() = Some(ringtone::RingtonePlayer::start(kind));
+                    *self.imp().ringtone.borrow_mut() = Some(ringtone::RingtonePlayer::start_on(
+                        kind,
+                        configured_device("call-audio-output-device").as_deref(),
+                    ));
                 }
                 if call.is_outgoing {
                     self.set_status(gettext("Ringing…"));
@@ -1786,8 +2348,13 @@ Bitrate:   {}",
                     Ok(key) => {
                         *self.imp().crypto.borrow_mut() =
                             Some(crypto::SignalingEncryption::new(key, call.is_outgoing));
-                        self.imp().state.borrow_mut().engine_started = true;
-                        self.start_p2p_engine(ready);
+                        if self.start_p2p_engine(ready) {
+                            self.imp().state.borrow_mut().engine_started = true;
+                            self.replay_early_signaling();
+                        } else {
+                            // A call whose media cannot run is ended, not left to ring on.
+                            self.abort_call(gettext("Media unavailable"));
+                        }
                     }
                     Err(error) => {
                         log::warn!("call window: invalid call encryption key");
@@ -1812,15 +2379,41 @@ Bitrate:   {}",
         }
     }
 
+    /// Feeds the packets kept from before the call's key to the media.
+    fn replay_early_signaling(&self) {
+        let call_id = self.imp().state.borrow().call_id;
+        let kept = std::mem::take(&mut *self.imp().early_signaling.borrow_mut());
+        if !kept.is_empty() {
+            log::info!("call {call_id}: replaying {} early signaling packet(s)", kept.len());
+        }
+        for data in kept {
+            self.handle_signaling_data(call_id, &data);
+        }
+    }
+
     pub(crate) fn handle_signaling_data(&self, call_id: i32, data_b64: &str) {
         {
             let state = self.imp().state.borrow();
+            // A window whose call id is not known yet cannot tell whose packet this is.
             if state.kind != CallKind::P2p
                 || state.ended
-                || (state.call_id != 0 && call_id != state.call_id)
+                || state.call_id == 0
+                || call_id != state.call_id
             {
                 return;
             }
+        }
+        if self.imp().crypto.borrow().is_none() {
+            // The packet beat the call's key: keep it (bounded) and replay it once
+            // the media runs, since 7.0.0 does not resend.
+            let mut early = self.imp().early_signaling.borrow_mut();
+            if early.len() < MAX_EARLY_SIGNALING && data_b64.len() <= MAX_EARLY_SIGNALING_BYTES {
+                early.push(data_b64.to_string());
+                log::debug!("call {call_id}: signaling arrived before the call's key; kept");
+            } else {
+                log::warn!("call {call_id}: too much signaling before the call's key; dropped");
+            }
+            return;
         }
         let packet = match crypto::decode_base64_lenient(data_b64) {
             Ok(packet) => packet,
@@ -1832,7 +2425,6 @@ Bitrate:   {}",
         let plain = {
             let mut crypto = self.imp().crypto.borrow_mut();
             let Some(crypto) = crypto.as_mut() else {
-                log::debug!("call window: signaling arrived before encryption was ready");
                 return;
             };
             match crypto.decrypt_raw(&packet) {
@@ -1847,12 +2439,20 @@ Bitrate:   {}",
         };
         match signaling::SignalingMessage::parse(&plain) {
             Ok(message) => {
+                log::info!("call {call_id}: received {}", message.summary());
                 if let Some(engine) = self.imp().engine.borrow().as_ref() {
                     engine.apply_remote_signaling(&message);
+                } else {
+                    log::warn!(
+                        "call {call_id}: {} arrived before the call media started; dropped",
+                        message.summary()
+                    );
                 }
             }
-            Err(error) => {
-                log::debug!("call window: ignoring unparseable signaling message: {error}");
+            Err(_) => {
+                // A message an official client sends that this build cannot read. Its text is
+                // not logged: it may carry addresses.
+                log::warn!("call {call_id}: unreadable signaling message ({} bytes)", plain.len());
             }
         }
     }
@@ -1887,6 +2487,7 @@ Bitrate:   {}",
             )
         };
         if !group_call.is_active {
+            log::info!("{}: the video chat is no longer active", self.log_label());
             if group_call.is_joined || was_connected {
                 self.finish_call(gettext("Video chat ended"));
             }
@@ -1900,6 +2501,7 @@ Bitrate:   {}",
         self.set_status(status);
 
         if group_call.need_rejoin && !joining {
+            log::info!("{}: Telegram asks to rejoin; restarting the media", self.log_label());
             self.set_status(gettext("Reconnecting…"));
             self.start_group_engine(camera_on);
         }
@@ -1940,7 +2542,22 @@ Bitrate:   {}",
                     .set_active(participant.is_hand_raised);
             }
         }
-        self.rebuild_participant_list();
+        self.schedule_participant_rebuild();
+    }
+
+    /// Rebuilds the list once for a burst of participant updates (a large chat
+    /// sends hundreds as it connects), not once per update.
+    fn schedule_participant_rebuild(&self) {
+        if self.imp().participants_dirty.replace(true) {
+            return;
+        }
+        glib::timeout_add_local_once(
+            Duration::from_millis(150),
+            clone!(@weak self as obj => move || {
+                obj.imp().participants_dirty.set(false);
+                obj.rebuild_participant_list();
+            }),
+        );
     }
 
     fn rebuild_participant_list(&self) {
@@ -2035,15 +2652,31 @@ impl CallWindow {
         if call_id == 0 {
             return;
         }
+        if self.imp().state.borrow().route.is_some() {
+            // Already answering (a second click).
+            return;
+        }
         self.widgets().incoming_bar.set_visible(false);
-        self.set_status(gettext("Exchanging E2EE Keys…"));
         utils::spawn(clone!(@weak self as obj => async move {
-            let protocol = signaling::default_call_protocol();
+            // How the media may leave this machine is settled before the call is answered.
+            let Some(call_route) = obj.choose_route(true).await else {
+                // Still ringing: the user can decline, or answer again.
+                obj.widgets().incoming_bar.set_visible(true);
+                return;
+            };
+            if obj.imp().state.borrow().ended {
+                return;
+            }
+            let protocol = signaling::call_protocol(call_route.offers_p2p());
+            obj.imp().state.borrow_mut().route = Some(call_route);
+            obj.set_status(gettext("Exchanging E2EE Keys…"));
             if let Err(e) = tdlib::functions::accept_call(call_id, protocol, client_id).await {
                 obj.toast(gettext_f(
                     "Could not accept the call: {error}",
                     &[("error", &e.message)],
                 ));
+                obj.imp().state.borrow_mut().route = None;
+                obj.widgets().incoming_bar.set_visible(true);
             }
         }));
     }
@@ -2065,7 +2698,12 @@ impl CallWindow {
             }
             state.ended = true;
         }
+        log::info!("{}: window closing ({status})", self.log_label());
+        // The ringtone and the timers end with the call, not with the window.
+        self.stop_ringtone();
+        self.stop_camera_preview();
         self.stop_engine();
+        self.release_call_secrets();
         self.widgets().incoming_bar.set_visible(false);
         self.set_status(status);
         glib::timeout_add_local_once(
@@ -2074,6 +2712,13 @@ impl CallWindow {
                 obj.close();
             }),
         );
+    }
+
+    /// Drops the call's key and any share of the screen as soon as the call is over.
+    fn release_call_secrets(&self) {
+        *self.imp().crypto.borrow_mut() = None;
+        self.imp().early_signaling.borrow_mut().clear();
+        *self.imp().screencast.borrow_mut() = None;
     }
 
     fn stop_engine(&self) {
@@ -2089,8 +2734,10 @@ impl CallWindow {
                 let _ = engine.toggle_recording(false);
             }
         }
+        self.stop_camera_preview();
         self.stop_engine();
         self.stop_timers();
+        self.release_call_secrets();
 
         // If the window is closed while the call is still live, make sure
         // TDLib is told to end it (end_call takes this same path, so guard
@@ -2100,6 +2747,7 @@ impl CallWindow {
             std::mem::replace(&mut state.ended, true)
         };
         if !was_ended {
+            log::info!("{}: left (window closed)", self.log_label());
             let (kind, call_id, group_call_id, is_video, duration) = {
                 let state = self.imp().state.borrow();
                 let duration = state
@@ -2225,13 +2873,25 @@ impl CallWindow {
                         ));
                     }
                     None => {
+                        // Not connected yet: the camera is shown on its own until it is.
                         self.imp().state.borrow_mut().want_video = enabled;
+                        if enabled {
+                            self.start_camera_preview();
+                        } else {
+                            self.stop_camera_preview();
+                        }
                     }
                 }
             }
             CallKind::Group => {
                 let (group_call_id, had_video, client_id) = {
                     let state = self.imp().state.borrow();
+                    if state.ended || !state.group_route_accepted {
+                        // Joining has not been authorized yet (or is over).
+                        drop(state);
+                        self.widgets().camera_button.set_active(false);
+                        return;
+                    }
                     (
                         state.group_call_id,
                         state.group_offer_had_video,
@@ -2241,6 +2901,7 @@ impl CallWindow {
                 if enabled && !had_video {
                     // The SFU negotiates media at join time; restart the
                     // engine so the new offer carries a video section.
+                    log::info!("{}: restarting the media to add the camera", self.log_label());
                     self.imp().state.borrow_mut().camera_on = true;
                     self.widgets().audio_card.set_visible(false);
                     self.start_group_engine(true);
@@ -2277,13 +2938,65 @@ impl CallWindow {
     }
 
     fn on_screen_toggled(&self, enabled: bool) {
+        if !enabled {
+            self.apply_screen_share(false, engine::ScreenSource::X11);
+            // Ends the portal's share (and its "screen is being shared" indicator).
+            *self.imp().screencast.borrow_mut() = None;
+            return;
+        }
+        if !screencast::is_wayland_session() {
+            self.apply_screen_share(true, engine::ScreenSource::X11);
+            return;
+        }
+        // Wayland: the desktop asks what to share and hands over a PipeWire stream.
+        if self.imp().engine.borrow().is_none() {
+            self.widgets().screen_button.set_active(false);
+            self.toast(gettext("Screen sharing needs an active call"));
+            return;
+        }
+        if self.imp().screencast_pending.replace(true) {
+            return;
+        }
+        utils::spawn(clone!(@weak self as obj => async move {
+            let started = screencast::start().await;
+            obj.imp().screencast_pending.set(false);
+            if obj.imp().state.borrow().ended || !obj.widgets().screen_button.is_active() {
+                // The call ended, or sharing was switched off again, while the picker was open.
+                return;
+            }
+            match started {
+                Ok(session) => {
+                    let source = engine::ScreenSource::Portal {
+                        fd: session.raw_fd(),
+                        node_id: session.node_id(),
+                    };
+                    *obj.imp().screencast.borrow_mut() = Some(session);
+                    obj.apply_screen_share(true, source);
+                    if !obj.imp().state.borrow().screen_on {
+                        *obj.imp().screencast.borrow_mut() = None;
+                    }
+                }
+                Err(error) => {
+                    obj.widgets().screen_button.set_active(false);
+                    if error != "cancelled" {
+                        obj.toast(gettext_f(
+                            "Could not share the screen: {error}",
+                            &[("error", &error)],
+                        ));
+                    }
+                }
+            }
+        }));
+    }
+
+    fn apply_screen_share(&self, enabled: bool, source: engine::ScreenSource) {
         let kind = self.imp().state.borrow().kind;
         let result = self
             .imp()
             .engine
             .borrow()
             .as_ref()
-            .map(|engine| engine.set_screen_share_enabled(enabled));
+            .map(|engine| engine.set_screen_share_enabled(enabled, source));
         match result {
             Some(Ok(())) => {
                 self.imp().state.borrow_mut().screen_on = enabled;
@@ -2368,7 +3081,7 @@ impl CallWindow {
                 self.imp().state.borrow_mut().recording = enabled;
                 if enabled {
                     self.toast(gettext_f(
-                        "Recording call audio to {path}",
+                        "Recording the other person's audio to {path}",
                         &[("path", &path)],
                     ));
                 } else {
@@ -2376,7 +3089,13 @@ impl CallWindow {
                 }
             }
             Some(Ok(None)) => {
-                self.imp().state.borrow_mut().recording = false;
+                // Switched on before the other person's audio arrived: it starts with that audio.
+                self.imp().state.borrow_mut().recording = enabled;
+                if enabled {
+                    self.toast(gettext(
+                        "Recording starts when the other person's audio connects",
+                    ));
+                }
             }
             Some(Err(error)) => {
                 self.widgets().record_button.set_active(!enabled);
@@ -2453,6 +3172,19 @@ mod tests {
     use std::ffi::OsStr;
 
     #[test]
+    fn peer_media_state_is_described_truthfully() {
+        use crate::calls::signaling::{MediaState, VideoState};
+        let muted = MediaState { is_muted: true, ..MediaState::default() };
+        assert_eq!(super::peer_media_text(&muted, false), "Microphone muted");
+        assert_eq!(super::peer_media_text(&muted, true), "Microphone muted · Camera off");
+        assert_eq!(super::peer_media_text(&MediaState::default(), false), "");
+        let live = MediaState { video_state: VideoState::Active, ..MediaState::default() };
+        assert_eq!(super::peer_media_text(&live, true), "");
+        let sharing = MediaState { screencast_state: VideoState::Active, ..MediaState::default() };
+        assert_eq!(super::peer_media_text(&sharing, true), "Sharing screen");
+    }
+
+    #[test]
     fn telegram_handoff_does_not_claim_tg_links() {
         let command = super::telegram_handoff_command();
         // None: not touched. Some(None): removed. Some(Some(value)): set.
@@ -2468,5 +3200,42 @@ mod tests {
         let mesa = std::path::Path::new("/usr/share/glvnd/egl_vendor.d/50_mesa.json").exists();
         assert_eq!(env("__EGL_VENDOR_LIBRARY_FILENAMES").is_some(), mesa);
         assert_eq!(env("LIBGL_ALWAYS_SOFTWARE").is_some(), mesa);
+    }
+}
+
+/// A call's state for the log: what Telegram offered for connecting (protocol, peer-to-peer,
+/// the kinds of servers) and how a call ended. No address, key or fingerprint.
+fn call_state_log_line(call: &tdlib::types::Call) -> String {
+    use tdlib::enums::{CallServerType, CallState};
+    match &call.state {
+        CallState::Pending(p) => format!(
+            "pending ({} {} call, created {}, received {})",
+            if call.is_outgoing { "outgoing" } else { "incoming" },
+            if call.is_video { "video" } else { "voice" },
+            p.is_created,
+            p.is_received
+        ),
+        CallState::ExchangingKeys => "exchanging keys".to_string(),
+        CallState::Ready(ready) => {
+            let (mut stun, mut turn, mut relays) = (0, 0, 0);
+            for server in &ready.servers {
+                match &server.r#type {
+                    CallServerType::Webrtc(webrtc) => {
+                        stun += usize::from(webrtc.supports_stun);
+                        turn += usize::from(webrtc.supports_turn);
+                    }
+                    CallServerType::TelegramReflector(_) => relays += 1,
+                }
+            }
+            format!(
+                "ready: tgcalls {:?}, peer-to-peer {}, {} servers ({stun} STUN, {turn} TURN, {relays} Telegram relays; relays are not supported here)",
+                ready.protocol.library_versions,
+                if ready.allow_p2p { "allowed" } else { "not allowed" },
+                ready.servers.len()
+            )
+        }
+        CallState::HangingUp => "hanging up".to_string(),
+        CallState::Discarded(discarded) => format!("ended: {:?}", discarded.reason),
+        CallState::Error(error) => format!("error {} {}", error.error.code, error.error.message),
     }
 }

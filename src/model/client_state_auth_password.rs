@@ -86,9 +86,7 @@ impl ClientStateAuthPassword {
         let client = self.auth_().client().unwrap();
 
         let result = tdlib::functions::request_authentication_password_recovery(client.id()).await;
-        if let Err(e) =
-            tdlib::functions::request_authentication_password_recovery(client.id()).await
-        {
+        if let Err(e) = &result {
             log::error!("Failed to recover password: {e:?}");
         }
         imp.password_recovery_ongoing.set(result.is_ok());

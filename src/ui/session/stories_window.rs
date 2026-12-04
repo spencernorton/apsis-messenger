@@ -193,6 +193,8 @@ pub(crate) fn present_stories_viewer(
     let active_media: Rc<RefCell<Option<gtk::MediaFile>>> = Rc::new(RefCell::new(None));
     let last_opened: Rc<Cell<Option<(i64, i32)>>> = Rc::new(Cell::new(None));
     let load_seq = Rc::new(Cell::new(0u64));
+    // Set when the window closes: nothing may render, download or play after that.
+    let closed = Rc::new(Cell::new(false));
 
     let session_weak = session.downgrade();
     let render_current: Rc<dyn Fn()> = {
@@ -202,6 +204,7 @@ pub(crate) fn present_stories_viewer(
         let active_media = active_media.clone();
         let last_opened = last_opened.clone();
         let load_seq = load_seq.clone();
+        let closed = closed.clone();
         let picture = picture.clone();
         let author_label = author_label.clone();
         let counter_label = counter_label.clone();
@@ -214,6 +217,9 @@ pub(crate) fn present_stories_viewer(
             if let Some(old_m) = active_media.borrow_mut().take() {
                 old_m.pause();
                 old_m.clear();
+            }
+            if closed.get() {
+                return;
             }
             picture.set_paintable(gdk::Paintable::NONE);
 
@@ -342,7 +348,9 @@ pub(crate) fn present_stories_viewer(
                         }
                     }
                     tdlib::enums::StoryContent::Live(_) => {
-                        caption_c.set_text(&gettext("Live stream stories can't be played here yet"));
+                        caption_c.set_text(&gettext(
+                            "This story is a live video stream, which this app can't play yet. Open it in another Telegram app to watch it.",
+                        ));
                         caption_c.set_visible(true);
                     }
                     tdlib::enums::StoryContent::Unsupported => {
@@ -477,8 +485,13 @@ pub(crate) fn present_stories_viewer(
     {
         let active_media = active_media.clone();
         let last_opened = last_opened.clone();
+        let load_seq = load_seq.clone();
+        let closed = closed.clone();
         let session_weak = session.downgrade();
         win.connect_close_request(move |_| {
+            closed.set(true);
+            // Loads still in flight must not start a player (and its sound) in a closed window.
+            load_seq.set(load_seq.get().wrapping_add(1));
             if let Some(m) = active_media.borrow_mut().take() {
                 m.pause();
                 m.clear();

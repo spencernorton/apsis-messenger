@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
+use gettextrs::gettext;
 use glib::clone;
 use glib::Properties;
 use gtk::glib;
@@ -20,6 +21,141 @@ pub(crate) enum MessageSender {
     Chat(model::Chat),
 }
 
+/// The user of `user_id`; when TDLib has not described it yet (a message may name an
+/// account the client never saw), a placeholder that the real data fills in once fetched.
+pub(crate) fn user_or_placeholder(
+    session: &model::ClientStateSession,
+    user_id: i64,
+) -> model::User {
+    if let Some(user) = session.try_user(user_id) {
+        return user;
+    }
+    log::warn!("Message names the unknown user {user_id}; fetching it");
+    let user = session.upsert_user(placeholder_user(user_id));
+    let client_id = session.client_().id();
+    utils::spawn(clone!(@weak session => async move {
+        match tdlib::functions::get_user(user_id, client_id).await {
+            Ok(tdlib::enums::User::User(td_user)) => {
+                session.upsert_user(td_user);
+            }
+            Err(e) => log::warn!("Failed to fetch user {user_id}: {}", e.message),
+        }
+    }));
+    user
+}
+
+/// The chat of `chat_id`; when it is not known yet, a detached placeholder (the real chat is
+/// fetched so later lookups find it).
+pub(crate) fn chat_or_placeholder(
+    session: &model::ClientStateSession,
+    chat_id: i64,
+) -> model::Chat {
+    if let Some(chat) = session.try_chat(chat_id) {
+        return chat;
+    }
+    log::warn!("Message names the unknown chat {chat_id}; fetching it");
+    let user_id = if chat_id > 0 { chat_id } else { 0 };
+    let user = user_or_placeholder_quiet(session, user_id);
+    let chat = model::Chat::new(session, placeholder_chat(chat_id, user.id()));
+    utils::spawn(clone!(@weak session => async move {
+        if let Err(e) = session.fetch_chat(chat_id).await {
+            log::warn!("Failed to fetch chat {chat_id}: {}", e.message);
+        }
+    }));
+    chat
+}
+
+fn placeholder_user(id: i64) -> tdlib::types::User {
+    tdlib::types::User {
+        id,
+        first_name: gettext("Unknown user"),
+        last_name: String::new(),
+        usernames: None,
+        phone_number: String::new(),
+        status: tdlib::enums::UserStatus::Empty,
+        profile_photo: None,
+        accent_color_id: 0,
+        background_custom_emoji_id: 0,
+        upgraded_gift_colors: None,
+        profile_accent_color_id: -1,
+        profile_background_custom_emoji_id: 0,
+        emoji_status: None,
+        is_contact: false,
+        is_mutual_contact: false,
+        is_close_friend: false,
+        verification_status: None,
+        is_premium: false,
+        is_support: false,
+        restriction_info: None,
+        active_story_state: None,
+        restricts_new_chats: false,
+        paid_message_star_count: 0,
+        have_access: false,
+        r#type: tdlib::enums::UserType::Unknown,
+        language_code: String::new(),
+        added_to_attachment_menu: false,
+    }
+}
+
+fn placeholder_chat(id: i64, user_id: i64) -> tdlib::types::Chat {
+    tdlib::types::Chat {
+        id,
+        r#type: tdlib::enums::ChatType::Private(tdlib::types::ChatTypePrivate { user_id }),
+        title: gettext("Unknown chat"),
+        photo: None,
+        accent_color_id: 0,
+        background_custom_emoji_id: 0,
+        upgraded_gift_colors: None,
+        profile_accent_color_id: -1,
+        profile_background_custom_emoji_id: 0,
+        permissions: tdlib::types::ChatPermissions::default(),
+        last_message: None,
+        positions: vec![],
+        chat_lists: vec![],
+        message_sender_id: None,
+        block_list: None,
+        has_protected_content: false,
+        is_translatable: false,
+        is_marked_as_unread: false,
+        view_as_topics: false,
+        has_scheduled_messages: false,
+        has_welcome_messages: false,
+        can_be_deleted_only_for_self: false,
+        can_be_deleted_for_all_users: false,
+        can_be_reported: false,
+        default_disable_notification: false,
+        unread_count: 0,
+        last_read_inbox_message_id: 0,
+        last_read_outbox_message_id: 0,
+        unread_mention_count: 0,
+        unread_reaction_count: 0,
+        unread_poll_vote_count: 0,
+        notification_settings: tdlib::types::ChatNotificationSettings::default(),
+        available_reactions: tdlib::enums::ChatAvailableReactions::Some(
+            tdlib::types::ChatAvailableReactionsSome::default(),
+        ),
+        message_auto_delete_time: 0,
+        emoji_status: None,
+        background: None,
+        theme: None,
+        action_bar: None,
+        business_bot_manage_bar: None,
+        video_chat: tdlib::types::VideoChat::default(),
+        pending_join_requests: None,
+        reply_markup_message_id: 0,
+        draft_message: None,
+        text_composition_parameters: None,
+        client_data: String::new(),
+    }
+}
+
+/// A placeholder user needed only to give a placeholder chat a type; never fetched.
+fn user_or_placeholder_quiet(session: &model::ClientStateSession, user_id: i64) -> model::User {
+    session
+        .try_user(user_id)
+        .unwrap_or_else(|| session.upsert_user(placeholder_user(user_id)))
+}
+
 impl MessageSender {
     pub(crate) fn new(
         session: &model::ClientStateSession,
@@ -28,8 +164,8 @@ impl MessageSender {
         use tdlib::enums::MessageSender::*;
 
         match sender {
-            User(data) => Self::User(session.user(data.user_id)),
-            Chat(data) => Self::Chat(session.chat(data.chat_id)),
+            User(data) => Self::User(user_or_placeholder(session, data.user_id)),
+            Chat(data) => Self::Chat(chat_or_placeholder(session, data.chat_id)),
         }
     }
 
@@ -62,11 +198,13 @@ mod imp {
         pub(super) sender: OnceCell<MessageSender>,
         #[property(get, set, construct_only)]
         pub(super) is_outgoing: OnceCell<bool>,
-        #[property(get, set, construct_only)]
-        pub(super) can_be_saved: OnceCell<bool>,
+        #[property(get, set = Self::set_can_be_saved, explicit_notify)]
+        pub(super) can_be_saved: Cell<bool>,
         /// Set once TDLib answered `getMessageProperties` for this message.
         #[property(get)]
         pub(super) properties_loaded: Cell<bool>,
+        /// Bumped per properties request; only the latest answer is applied.
+        pub(super) properties_seq: Cell<u64>,
         pub(super) properties: RefCell<tdlib::types::MessageProperties>,
         #[property(get, set, construct_only)]
         pub(super) sending_state: OnceCell<Option<model::BoxedMessageSendingState>>,
@@ -92,6 +230,14 @@ mod imp {
         pub(super) is_view_once: Cell<bool>,
         pub(super) is_content_opened: Cell<bool>,
         pub(super) author_signature: RefCell<String>,
+    }
+
+    impl Message {
+        fn set_can_be_saved(&self, can_be_saved: bool) {
+            if self.can_be_saved.replace(can_be_saved) != can_be_saved {
+                self.obj().notify_can_be_saved();
+            }
+        }
     }
 
     #[glib::object_subclass]
@@ -187,20 +333,64 @@ impl Message {
             None => {}
         }
 
-        // TDLib 1.8.2x moved the can_* flags off `message` (offline call, answers at once).
-        let (chat_id, message_id) = (chat.id(), td_message.id);
-        let client_id = chat.session_().client_().id();
-        utils::spawn(clone!(@weak obj => async move {
+        obj.refresh_properties();
+
+        obj
+    }
+
+    /// Re-reads what the user may do with the message (edit, delete, forward, ...). TDLib
+    /// moved the can_* flags off `message`; the call is answered offline, at once. It is
+    /// repeated when the message actions open, as permissions change without an update.
+    pub(crate) fn refresh_properties(&self) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let (chat_id, message_id) = (chat.id(), self.id());
+        let Some(session) = chat.session() else {
+            return;
+        };
+        let client_id = session.client_().id();
+        let seq = self.imp().properties_seq.get().wrapping_add(1);
+        self.imp().properties_seq.set(seq);
+        utils::spawn(clone!(@weak self as obj => async move {
             if let Ok(tdlib::enums::MessageProperties::MessageProperties(properties)) =
                 tdlib::functions::get_message_properties(chat_id, message_id, client_id).await
             {
+                // An older request answering late must not undo a newer answer.
+                if obj.imp().properties_seq.get() != seq {
+                    return;
+                }
+                let changed = !obj.imp().properties_loaded.get()
+                    || *obj.imp().properties.borrow() != properties;
+                // Content protection can be switched on (or off) after the message was
+                // cached: the latest answer decides whether its media may be saved.
+                obj.set_can_be_saved(properties.can_be_saved);
                 obj.imp().properties.replace(properties);
                 obj.imp().properties_loaded.set(true);
-                obj.notify_properties_loaded();
+                if changed {
+                    obj.notify_properties_loaded();
+                }
             }
         }));
+    }
 
-        obj
+    /// Brings this message up to date with a fresh copy from TDLib (a history page that
+    /// loads a message this client already holds), so rows bound to it follow along.
+    pub(crate) fn update_from_td(&self, td_message: &tdlib::types::Message) {
+        let imp = self.imp();
+        self.set_content(model::BoxedMessageContent(td_message.content.clone()));
+        self.set_is_edited(td_message.edit_date > 0);
+        self.set_is_pinned(td_message.is_pinned);
+        self.set_can_be_saved(td_message.can_be_saved);
+        let next_markup = td_message.reply_markup.clone().map(model::BoxedReplyMarkup);
+        if *imp.reply_markup.borrow() != next_markup {
+            imp.reply_markup.replace(next_markup);
+            self.notify_content();
+        }
+        self.interaction_info()
+            .update(td_message.interaction_info.clone());
+        imp.self_destruct_in.set(td_message.self_destruct_in);
+        self.refresh_properties();
     }
 
     /// Shown as a centred event line, not a bubble.
@@ -311,6 +501,20 @@ impl Message {
                 self.notify_content();
             }
             _ => {}
+        }
+    }
+
+    /// TDLib sends no `updateMessageContent` when a document's file finishes downloading, so
+    /// a row bound to this message later would still see the old, not-yet-downloaded file and
+    /// offer the download again. Stores the newer state of the document's file (same id).
+    pub(crate) fn update_document_file(&self, file: &tdlib::types::File) {
+        if let tdlib::enums::MessageContent::MessageDocument(mut data) = self.content().0 {
+            if data.document.document.id == file.id && data.document.document != *file {
+                data.document.document = file.clone();
+                self.set_content(model::BoxedMessageContent(
+                    tdlib::enums::MessageContent::MessageDocument(data),
+                ));
+            }
         }
     }
 

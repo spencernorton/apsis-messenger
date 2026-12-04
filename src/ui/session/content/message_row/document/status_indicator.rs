@@ -6,6 +6,8 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
+use crate::ui;
+
 use super::file_status::FileStatus;
 
 mod imp {
@@ -22,12 +24,12 @@ mod imp {
         #[template_child]
         pub(super) status_image: TemplateChild<gtk::Image>,
         #[template_child]
-        pub(super) loading_indicator: TemplateChild<ori::LoadingIndicator>,
+        pub(super) loading_indicator: TemplateChild<ui::CircularProgressBar>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for StatusIndicator {
-        const NAME: &'static str = "PaplMessageDocumentStatusIndicator";
+        const NAME: &'static str = "ApsisMessageDocumentStatusIndicator";
         type Type = super::StatusIndicator;
         type ParentType = gtk::Widget;
 
@@ -116,7 +118,7 @@ impl StatusIndicator {
         let imp = self.imp();
 
         imp.loading_indicator.set_visible(loading_is_visible);
-        imp.loading_indicator.set_progress(progress);
+        imp.loading_indicator.set_percentage(progress);
         imp.status_image.set_icon_name(Some(icon_name));
     }
 }

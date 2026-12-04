@@ -234,7 +234,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for LinkPreview {
-        const NAME: &'static str = "PaplLinkPreview";
+        const NAME: &'static str = "ApsisLinkPreview";
         type Type = super::LinkPreview;
         type ParentType = adw::Bin;
     }

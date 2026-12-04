@@ -20,7 +20,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for CircularProgressBar {
-        const NAME: &'static str = "PaplCircularProgressBar";
+        const NAME: &'static str = "ApsisCircularProgressBar";
         type Type = super::CircularProgressBar;
         type ParentType = gtk::Widget;
 

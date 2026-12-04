@@ -344,29 +344,102 @@ pub(crate) fn theme_params_json() -> String {
 }
 
 /// Only `https://` URLs (plus loopback `http://` for local QA) may load in
-/// the embedded Mini App web view.
+/// the embedded Mini App web view. The URL is read by GLib's URI parser after
+/// rejecting backslashes, control characters, whitespace and userinfo, so the
+/// host judged here is the host the web view will contact.
 pub(crate) fn is_allowed_webapp_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("https://") {
-        return !rest.is_empty() && !rest.starts_with('/');
+    let Some(parsed) = crate::proxy_bridge::strict_http_url(url.trim()) else {
+        return false;
+    };
+    match parsed.scheme.as_str() {
+        "https" => true,
+        "http" => crate::proxy_bridge::is_loopback_host(&parsed.host),
+        _ => false,
     }
-    if let Some(rest) = lower.strip_prefix("http://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let host = authority.rsplit('@').next().unwrap_or("");
-        let host = host.split(':').next().unwrap_or("");
-        return matches!(host, "127.0.0.1" | "localhost" | "[::1]");
-    }
-    false
 }
 
 /// Host part of a URL for display; never includes path/query credentials.
 fn url_host_for_subtitle(url: &str) -> String {
-    let Some((_, rest)) = url.split_once("://") else {
+    let Some(parsed) = crate::proxy_bridge::strict_http_url(url.trim()) else {
         return String::new();
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    authority.rsplit('@').next().unwrap_or("").to_string()
+    match parsed.port {
+        Some(port) => format!("{}:{port}", parsed.host),
+        None => parsed.host,
+    }
+}
+
+/// `url` without its `#fragment`. Mini App launch data (`tgWebAppData`) travels in the
+/// fragment, so it must not reach the clipboard or another browser.
+pub(crate) fn url_without_fragment(url: &str) -> String {
+    url.split('#').next().unwrap_or("").to_string()
+}
+
+/// What to do with a navigation the Mini App's web view asks permission for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NavVerdict {
+    Allow,
+    /// Cancel it here and open the link in the user's browser.
+    OpenExternal,
+    Block,
+}
+
+/// Decides a navigation to `uri`. Only `https` (or the Mini App's own loopback `http`
+/// origin during local testing) is ever loaded. Same-origin navigation is allowed. A
+/// link the user clicks, or a new window, that leads to another `https` site opens in the
+/// browser instead; every other scheme is blocked. Other cross-origin loads (frames,
+/// redirects) stay allowed here, and a main frame that ends up on another origin is
+/// sent back by the caller.
+pub(crate) fn navigation_verdict(
+    uri: &str,
+    app_origin: Option<&str>,
+    new_window: bool,
+    link_clicked: bool,
+) -> NavVerdict {
+    if uri == "about:blank" {
+        return if new_window {
+            NavVerdict::Block
+        } else {
+            NavVerdict::Allow
+        };
+    }
+    let Some(parsed) = crate::proxy_bridge::strict_http_url(uri) else {
+        return NavVerdict::Block;
+    };
+    let same_origin = app_origin.is_some_and(|o| o == parsed.origin());
+    if parsed.scheme == "http" && !same_origin {
+        return NavVerdict::Block;
+    }
+    if same_origin && !new_window {
+        return NavVerdict::Allow;
+    }
+    if new_window || link_clicked {
+        return NavVerdict::OpenExternal;
+    }
+    NavVerdict::Allow
+}
+
+/// Minimum gap between links a Mini App may open outside the window. WebKit does not say
+/// whether a script message came from a user gesture, so opening is rate-limited instead.
+const LINK_OPEN_MIN_GAP: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[derive(Default)]
+struct LinkLimiter {
+    last: Cell<Option<std::time::Instant>>,
+}
+
+impl LinkLimiter {
+    fn allow_at(&self, now: std::time::Instant) -> bool {
+        if self
+            .last
+            .get()
+            .is_some_and(|t| now.saturating_duration_since(t) < LINK_OPEN_MIN_GAP)
+        {
+            return false;
+        }
+        self.last.set(Some(now));
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +476,99 @@ pub(crate) enum WebAppBridgeEvent {
         method: String,
         params: String,
     },
+    OpenPopup {
+        title: String,
+        message: String,
+        buttons: Vec<PopupButton>,
+    },
+    SetupClosingBehavior {
+        need_confirmation: bool,
+    },
+    /// A request this client cannot or does not fulfil, answered with the event the
+    /// Mini App waits for (a refusal, "cancelled", "unavailable").
+    AutoReply {
+        reply_event: &'static str,
+        reply_data: String,
+    },
     Unknown(String),
+}
+
+/// One button of `web_app_open_popup`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PopupButton {
+    pub id: String,
+    /// `default`, `ok`, `close`, `cancel` or `destructive`.
+    pub kind: String,
+    pub text: String,
+}
+
+/// The reply for the requests this client does not support, from the public Mini Apps event
+/// names: the answer a Mini App is waiting for is a refusal, so none of them hangs.
+fn auto_reply_for(event_type: &str, data: &serde_json::Value) -> Option<(&'static str, String)> {
+    let req_id = data_scalar_field(data, "req_id");
+    let failed = |event: &'static str| Some((event, "{\"error\":\"UNSUPPORTED\"}".to_string()));
+    let status = |event: &'static str, value: &str| {
+        Some((event, serde_json::json!({ "status": value }).to_string()))
+    };
+    let storage_failed = |event: &'static str| {
+        Some((
+            event,
+            serde_json::json!({ "req_id": req_id, "error": "UNSUPPORTED" }).to_string(),
+        ))
+    };
+    match event_type {
+        "web_app_open_invoice" => Some((
+            "invoice_closed",
+            serde_json::json!({
+                "slug": data_str_field(data, "slug").unwrap_or_default(),
+                "status": "failed",
+            })
+            .to_string(),
+        )),
+        "web_app_request_phone" => status("phone_requested", "cancelled"),
+        "web_app_request_write_access" => status("write_access_requested", "cancelled"),
+        "web_app_read_text_from_clipboard" => Some((
+            "clipboard_text_received",
+            serde_json::json!({ "req_id": req_id, "data": null }).to_string(),
+        )),
+        "web_app_biometry_get_info" | "web_app_biometry_request_access" => Some((
+            "biometry_info_received",
+            "{\"available\":false}".to_string(),
+        )),
+        "web_app_biometry_request_auth" => status("biometry_auth_requested", "failed"),
+        "web_app_biometry_update_token" => status("biometry_token_updated", "failed"),
+        "web_app_scan_qr_popup" => Some(("scan_qr_popup_closed", "{}".to_string())),
+        "web_app_request_fullscreen" => failed("fullscreen_failed"),
+        "web_app_check_home_screen" => status("home_screen_checked", "unsupported"),
+        "web_app_add_to_home_screen" => failed("home_screen_failed"),
+        "web_app_request_file_download" => status("file_download_requested", "cancelled"),
+        "web_app_set_emoji_status" => failed("emoji_status_failed"),
+        "web_app_request_emoji_status_access" => {
+            status("emoji_status_access_requested", "cancelled")
+        }
+        "web_app_send_prepared_message" => failed("prepared_message_failed"),
+        "web_app_check_location" => Some(("location_checked", "{\"available\":false}".to_string())),
+        "web_app_request_location" => Some(("location_requested", "{\"available\":false}".to_string())),
+        "web_app_start_accelerometer" => failed("accelerometer_failed"),
+        "web_app_start_gyroscope" => failed("gyroscope_failed"),
+        "web_app_start_device_orientation" => failed("device_orientation_failed"),
+        "web_app_request_safe_area" => Some((
+            "safe_area_changed",
+            "{\"left\":0,\"top\":0,\"right\":0,\"bottom\":0}".to_string(),
+        )),
+        "web_app_request_content_safe_area" => Some((
+            "content_safe_area_changed",
+            "{\"left\":0,\"top\":0,\"right\":0,\"bottom\":0}".to_string(),
+        )),
+        "web_app_device_storage_save_key"
+        | "web_app_device_storage_get_key"
+        | "web_app_device_storage_clear" => storage_failed("device_storage_failed"),
+        "web_app_secure_storage_save_key"
+        | "web_app_secure_storage_get_key"
+        | "web_app_secure_storage_restore_key"
+        | "web_app_secure_storage_clear" => storage_failed("secure_storage_failed"),
+        _ => None,
+    }
 }
 
 /// Parses one bridge message `{ "eventType": "...", "eventData": ... }`.
@@ -449,7 +614,36 @@ pub(crate) fn parse_bridge_message(raw: &str) -> Option<WebAppBridgeEvent> {
                 params: data_json_field(&data, "params"),
             }
         }
-        _ => WebAppBridgeEvent::Unknown(event_type),
+        "web_app_open_popup" | "open_popup" => WebAppBridgeEvent::OpenPopup {
+            title: data_str_field(&data, "title").unwrap_or_default(),
+            message: data_str_field(&data, "message").unwrap_or_default(),
+            buttons: data
+                .get("buttons")
+                .and_then(serde_json::Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .take(8)
+                        .map(|b| PopupButton {
+                            id: data_scalar_field(b, "id"),
+                            kind: data_str_field(b, "type").unwrap_or_else(|| "default".into()),
+                            text: data_str_field(b, "text").unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        },
+        "web_app_setup_closing_behavior" | "setup_closing_behavior" => {
+            WebAppBridgeEvent::SetupClosingBehavior {
+                need_confirmation: data_bool_field(&data, "need_confirmation").unwrap_or(false),
+            }
+        }
+        other => match auto_reply_for(other, &data) {
+            Some((reply_event, reply_data)) => WebAppBridgeEvent::AutoReply {
+                reply_event,
+                reply_data,
+            },
+            None => WebAppBridgeEvent::Unknown(event_type),
+        },
     })
 }
 
@@ -526,11 +720,26 @@ fn data_json_field(data: &serde_json::Value, key: &str) -> String {
 // Native embedded Mini App window
 // ---------------------------------------------------------------------------
 
-/// Injected at document start in every frame so `telegram-web-app.js`
-/// finds its native bridge and can post events to `telegramProxy`.
+/// Name of the isolated script world that owns the native message handler. Page scripts
+/// (main world, any frame) cannot see `webkit.messageHandlers` there.
+const BRIDGE_WORLD: &str = "apsis-bridge";
+
+/// Injected at document start in the top frame only (main world): gives
+/// `telegram-web-app.js` its `TelegramWebviewProxy` and hands each event to the isolated
+/// relay below as a DOM event on the top document, which other frames cannot reach
+/// across origins.
 const BRIDGE_JS: &str = r#"
-window.TelegramWebviewProxy = { postEvent(eventType, eventData) { try { window.webkit.messageHandlers.telegramProxy.postMessage(JSON.stringify({ eventType: String(eventType || ""), eventData: eventData ?? "" })); } catch (e) {} } };
+if (window === window.top) {
+window.TelegramWebviewProxy = { postEvent(eventType, eventData) { try { document.dispatchEvent(new CustomEvent("apsis-tg-post", { detail: JSON.stringify({ eventType: String(eventType || ""), eventData: eventData ?? "" }) })); } catch (e) {} } };
 window.Telegram = window.Telegram || {}; window.Telegram.WebView = window.Telegram.WebView || { receiveEvent(type, data) { window.dispatchEvent(new CustomEvent("tg:receiveEvent", { detail: { type, data } })); } };
+}
+"#;
+
+/// Runs in the isolated world (top frame only): forwards the DOM event to the native handler.
+const BRIDGE_RELAY_JS: &str = r#"
+if (window === window.top) {
+document.addEventListener("apsis-tg-post", function (e) { try { window.webkit.messageHandlers.telegramProxy.postMessage(String(e.detail)); } catch (_) {} }, true);
+}
 "#;
 
 fn eval_js(web_view: &webkit6::WebView, script: &str) {
@@ -631,14 +840,24 @@ pub(crate) fn present_mini_app_window(
     let ucm = webkit6::UserContentManager::new();
     ucm.add_script(&webkit6::UserScript::new(
         BRIDGE_JS,
-        webkit6::UserContentInjectedFrames::AllFrames,
+        webkit6::UserContentInjectedFrames::TopFrame,
         webkit6::UserScriptInjectionTime::Start,
         &[],
         &[],
     ));
-    ucm.register_script_message_handler("telegramProxy", None);
+    ucm.add_script(&webkit6::UserScript::for_world(
+        BRIDGE_RELAY_JS,
+        webkit6::UserContentInjectedFrames::TopFrame,
+        webkit6::UserScriptInjectionTime::Start,
+        BRIDGE_WORLD,
+        &[],
+        &[],
+    ));
+    ucm.register_script_message_handler("telegramProxy", Some(BRIDGE_WORLD));
 
     let net_session = webkit6::NetworkSession::new_ephemeral();
+    // Downloads are never started from a Mini App.
+    net_session.connect_download_started(|_, download| download.cancel());
     let proxy_applied = crate::proxy_bridge::apply_webkit_proxy_to_session(&net_session, &initial_url);
 
     let web_view = webkit6::WebView::builder()
@@ -751,7 +970,7 @@ pub(crate) fn present_mini_app_window(
     toast_overlay.set_child(Some(&toolbar));
     win.set_content(Some(&toast_overlay));
 
-    wire_mini_app_window(
+    let window_state = wire_mini_app_window(
         &win,
         &web_view,
         &ucm,
@@ -776,17 +995,86 @@ pub(crate) fn present_mini_app_window(
         on_event,
     );
 
-    if let Err(reason) = proxy_applied {
-        log::warn!("Mini App blocked by proxy kill-switch");
-        add_mini_app_toast(&toast_overlay, &reason);
-    } else if is_allowed_webapp_url(&initial_url) {
-        web_view.load_uri(&initial_url);
-    } else {
-        log::warn!("Refused to load a non-HTTPS Mini App URL");
-        add_mini_app_toast(&toast_overlay, &gettext("Blocked an insecure Mini App URL"));
+    // The route can change while the window is open (another proxy, Tor, Never connect
+    // directly): a session keeps its old connections, so the window is re-pointed at the new
+    // route and closed rather than left on the one it opened with.
+    // Turning Never connect directly on counts as a route change even when the decision
+    // value stays the same (a consented direct session sits behind an unchanged
+    // Telegram-only decision).
+    let route_of = |url: &str| {
+        (
+            crate::proxy_bridge::egress_decision_for_url(url, false),
+            crate::proxy_bridge::is_kill_switch_enabled(),
+        )
+    };
+    let baseline = route_of(&initial_url);
+    let watcher = crate::connection::subscribe(clone!(
+        @weak win, @weak web_view, @strong net_session, @strong initial_url,
+        @strong window_state => move |_| {
+            if route_of(&initial_url) != baseline {
+                let _ = crate::proxy_bridge::apply_webkit_proxy_to_session(&net_session, &initial_url);
+                log::info!("Closing a Mini App: the connection route changed");
+                shut_down_mini_app_now(&win, &web_view, &window_state);
+            }
+        }
+    ));
+    win.connect_destroy(move |_| crate::connection::unsubscribe(watcher));
+
+    match proxy_applied {
+        Ok(_) => load_mini_app(&web_view, &toast_overlay, &initial_url),
+        Err(crate::proxy_bridge::WebkitRouteRefusal::TelegramOnlyProxy(reason))
+            if !crate::proxy_bridge::is_kill_switch_enabled() =>
+        {
+            // MTProto and web proxies cannot carry web content. Going direct needs an
+            // explicit yes for this window.
+            utils::spawn(clone!(
+                @weak win, @weak web_view, @weak toast_overlay, @strong net_session,
+                @strong initial_url => async move {
+                    let dialog = adw::MessageDialog::new(
+                        Some(&win),
+                        Some(&gettext("Open this Mini App without your proxy?")),
+                        Some(&gettext_f(
+                            "{reason}. This Mini App can only open with a direct connection, which shows your address to its server.",
+                            &[("reason", &reason)],
+                        )),
+                    );
+                    dialog.add_responses(&[
+                        ("cancel", &gettext("_Cancel")),
+                        ("direct", &gettext("Open _Directly")),
+                    ]);
+                    dialog.set_default_response(Some("cancel"));
+                    dialog.set_close_response("cancel");
+                    if dialog.choose_future().await == "direct"
+                        && crate::proxy_bridge::apply_webkit_proxy_to_session_with(
+                            &net_session,
+                            &initial_url,
+                            true,
+                        )
+                        .is_ok()
+                    {
+                        load_mini_app(&web_view, &toast_overlay, &initial_url);
+                    } else {
+                        win.close();
+                    }
+                }
+            ));
+        }
+        Err(reason) => {
+            log::warn!("Mini App not opened: {}", reason.message());
+            add_mini_app_toast(&toast_overlay, reason.message());
+        }
     }
     win.present();
     win
+}
+
+fn load_mini_app(web_view: &webkit6::WebView, toast_overlay: &adw::ToastOverlay, url: &str) {
+    if is_allowed_webapp_url(url) {
+        web_view.load_uri(url);
+    } else {
+        log::warn!("Refused to load a non-HTTPS Mini App URL");
+        add_mini_app_toast(toast_overlay, &gettext("Blocked an insecure Mini App URL"));
+    }
 }
 
 struct MiniAppControls {
@@ -815,7 +1103,7 @@ fn wire_mini_app_window(
     button_text: &str,
     client_id: i32,
     on_event: Option<Rc<dyn Fn(WebAppBridgeEvent)>>,
-) {
+) -> Rc<MiniAppState> {
     let MiniAppControls {
         back_button,
         reload_button,
@@ -831,6 +1119,89 @@ fn wire_mini_app_window(
     let expanded: Rc<Cell<bool>> = Rc::new(Cell::new(false));
     let initial_url = initial_url.to_string();
     let button_text_owned = button_text.to_string();
+    let state: Rc<MiniAppState> = Rc::new(MiniAppState::default());
+    // The page's own origin: navigation is held to it and only its messages are accepted.
+    let app_origin: Option<String> =
+        crate::proxy_bridge::strict_http_url(&initial_url).map(|u| u.origin());
+
+    // Navigation policy: https only, the app's own origin in the window, other https links
+    // in the user's browser, nothing else.
+    web_view.connect_decide_policy(clone!(
+        @weak win, @weak toast_overlay, @strong state, @strong app_origin
+        => @default-return false, move |_, decision, kind| {
+            use webkit6::PolicyDecisionType as Kind;
+            match kind {
+                Kind::NavigationAction | Kind::NewWindowAction => {
+                    let new_window = kind == Kind::NewWindowAction;
+                    let nav = decision.downcast_ref::<webkit6::NavigationPolicyDecision>();
+                    let Some(mut action) = nav.and_then(|n| n.navigation_action()) else {
+                        decision.ignore();
+                        return true;
+                    };
+                    let uri = action
+                        .request()
+                        .and_then(|r| r.uri())
+                        .map(|u| u.to_string())
+                        .unwrap_or_default();
+                    let link_clicked =
+                        action.navigation_type() == webkit6::NavigationType::LinkClicked;
+                    match navigation_verdict(&uri, app_origin.as_deref(), new_window, link_clicked) {
+                        NavVerdict::Allow => decision.use_(),
+                        NavVerdict::OpenExternal => {
+                            decision.ignore();
+                            if state.limiter.allow_at(std::time::Instant::now()) {
+                                open_external_link(&win, &uri);
+                            }
+                        }
+                        NavVerdict::Block => {
+                            decision.ignore();
+                            log::warn!("Blocked a Mini App navigation");
+                            add_mini_app_toast(&toast_overlay, &gettext("Blocked a link in the Mini App"));
+                        }
+                    }
+                    true
+                }
+                Kind::Response => {
+                    // Anything the view cannot display would be a download.
+                    let unsupported = decision
+                        .downcast_ref::<webkit6::ResponsePolicyDecision>()
+                        .is_some_and(|r| !r.is_mime_type_supported());
+                    if unsupported {
+                        decision.ignore();
+                        return true;
+                    }
+                    false
+                }
+                _ => {
+                    decision.ignore();
+                    true
+                }
+            }
+        }
+    ));
+    // No camera, microphone, location, notifications or any other permission.
+    web_view.connect_permission_request(|_, request| {
+        request.deny();
+        true
+    });
+    // The main frame stays on the app's origin even when a script or redirect tries to leave.
+    web_view.connect_uri_notify(clone!(
+        @weak toast_overlay, @strong app_origin, @strong initial_url => move |view| {
+            let Some(current) = view.uri().map(|u| u.to_string()) else {
+                return;
+            };
+            if current.is_empty() || current == "about:blank" {
+                return;
+            }
+            let origin = crate::proxy_bridge::strict_http_url(&current).map(|u| u.origin());
+            if origin.as_deref() != app_origin.as_deref() {
+                log::warn!("A Mini App left its origin; going back");
+                view.stop_loading();
+                view.load_uri(&initial_url);
+                add_mini_app_toast(&toast_overlay, &gettext("The Mini App tried to open another site"));
+            }
+        }
+    ));
 
     back_button.connect_clicked(clone!(
         @weak web_view => move |_| {
@@ -865,7 +1236,8 @@ fn wire_mini_app_window(
                 .map(|uri| uri.to_string())
                 .filter(|uri| !uri.is_empty())
                 .unwrap_or_else(|| initial_url.clone());
-            open_external_link(&win, &current);
+            // The fragment carries the Mini App's signed launch data: never hand it on.
+            open_external_link(&win, &url_without_fragment(&current));
         }
     ));
     copy_url_button.connect_clicked(clone!(
@@ -878,7 +1250,7 @@ fn wire_mini_app_window(
                 .map(|uri| uri.to_string())
                 .filter(|uri| !uri.is_empty())
                 .unwrap_or_else(|| initial_url.clone());
-            win.clipboard().set_text(&current);
+            win.clipboard().set_text(&url_without_fragment(&current));
             add_mini_app_toast(&toast_overlay, &gettext("URL copied"));
         }
     ));
@@ -888,8 +1260,36 @@ fn wire_mini_app_window(
         }
     ));
 
-    // Close the TDLib launch session when the window goes away.
-    win.connect_close_request(move |_| {
+    // Close the TDLib launch session when the window goes away; ask first when the
+    // Mini App asked for a confirmation (`web_app_setup_closing_behavior`).
+    win.connect_close_request(clone!(@strong state => @default-return glib::Propagation::Proceed, move |window| {
+        if state.confirm_close.get() && !state.force_close.get() {
+            if !state.close_prompt_open.replace(true) {
+                let window = window.clone();
+                let state = state.clone();
+                utils::spawn(async move {
+                    let dialog = adw::MessageDialog::new(
+                        Some(&window),
+                        Some(&gettext("Close this Mini App?")),
+                        Some(&gettext("Changes you made may not be saved.")),
+                    );
+                    dialog.add_responses(&[
+                        ("stay", &gettext("_Stay")),
+                        ("close", &gettext("_Close")),
+                    ]);
+                    dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+                    dialog.set_default_response(Some("stay"));
+                    dialog.set_close_response("stay");
+                    let answer = dialog.choose_future().await;
+                    state.close_prompt_open.set(false);
+                    if answer == "close" {
+                        state.force_close.set(true);
+                        window.close();
+                    }
+                });
+            }
+            return glib::Propagation::Stop;
+        }
         if launch_id != 0 {
             utils::spawn(async move {
                 if let Err(e) = tdlib::functions::close_web_app(launch_id, client_id).await {
@@ -898,7 +1298,7 @@ fn wire_mini_app_window(
             });
         }
         glib::Propagation::Proceed
-    });
+    }));
 
     ucm.connect_script_message_received(
         Some("telegramProxy"),
@@ -906,8 +1306,20 @@ fn wire_mini_app_window(
             @weak win, @weak web_view, @weak toast_overlay,
             @weak back_button, @weak main_button_bar, @weak main_button,
             @weak main_button_label, @strong main_button_provider,
-            @strong expanded, @strong button_text_owned, @strong on_event
+            @strong expanded, @strong button_text_owned, @strong on_event,
+            @strong state, @strong app_origin
             => move |_, value| {
+                // Only the app's own page may talk to the bridge: the handler lives in an
+                // isolated world of the top frame, and the page it came from must still be on
+                // the app's origin.
+                let on_origin = web_view
+                    .uri()
+                    .and_then(|u| crate::proxy_bridge::strict_http_url(&u))
+                    .map(|u| u.origin());
+                if on_origin.is_none() || on_origin != app_origin {
+                    log::debug!("Dropped a Mini App bridge message from another origin");
+                    return;
+                }
                 let raw = if value.is_string() {
                     value.to_str().to_string()
                 } else {
@@ -932,6 +1344,7 @@ fn wire_mini_app_window(
                     &main_button_label,
                     &main_button_provider,
                     &expanded,
+                    &state,
                     bot_user_id,
                     &button_text_owned,
                     client_id,
@@ -940,16 +1353,48 @@ fn wire_mini_app_window(
             }
         ),
     );
+    state
 }
 
+/// Opens an `http(s)` link in the user's browser through the launcher that cleans
+/// the environment. Anything that is not a plain web URL is refused.
 fn open_external_link(win: &adw::Window, url: &str) {
-    let lower = url.trim().to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+    let url = url.trim();
+    let allowed = crate::proxy_bridge::strict_http_url(url).is_some();
+    if !allowed {
         log::warn!("Refused to open a non-HTTP external link from a Mini App");
         return;
     }
-    let parent: gtk::Window = win.clone().upcast();
-    gtk::UriLauncher::new(url.trim()).launch(Some(&parent), gio::Cancellable::NONE, |_| {});
+    utils::open_external_uri(win, url);
+}
+
+/// Ends a Mini App window at once after a route change: no closing confirmation, and the
+/// page and its network activity (established WebSockets survive `stop_loading` and a
+/// proxy-settings change) are terminated before the window goes.
+fn shut_down_mini_app_now(
+    win: &adw::Window,
+    web_view: &webkit6::WebView,
+    state: &MiniAppState,
+) {
+    state.force_close.set(true);
+    state.confirm_close.set(false);
+    web_view.stop_loading();
+    web_view.load_uri("about:blank");
+    web_view.terminate_web_process();
+    win.close();
+    win.destroy();
+}
+
+/// State shared by the handlers of one Mini App window.
+#[derive(Default)]
+struct MiniAppState {
+    /// `web_app_setup_closing_behavior` asked for a confirmation on close.
+    confirm_close: Cell<bool>,
+    /// The next close goes through without asking (the app, or the user, decided).
+    force_close: Cell<bool>,
+    close_prompt_open: Cell<bool>,
+    popup_open: Cell<bool>,
+    limiter: LinkLimiter,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -963,6 +1408,7 @@ fn handle_bridge_event(
     main_button_label: &gtk::Label,
     main_button_provider: &gtk::CssProvider,
     expanded: &Rc<Cell<bool>>,
+    state: &Rc<MiniAppState>,
     bot_user_id: i64,
     button_text: &str,
     client_id: i32,
@@ -983,13 +1429,18 @@ fn handle_bridge_event(
             push_viewport_changed(web_view, 720, 740, true);
         }
         WebAppBridgeEvent::Close => {
+            // The app closing itself is not asked about.
+            state.force_close.set(true);
             win.close();
         }
         WebAppBridgeEvent::DataSend(data) => {
-            if bot_user_id != 0 {
+            // sendWebAppData exists only for keyboard-button launches (which have a button
+            // text); for any other launch the call would be refused.
+            if bot_user_id != 0 && !button_text.is_empty() {
                 let button_text = button_text.to_string();
-                utils::spawn(clone!(@weak win => async move {
-                    if let Err(e) = tdlib::functions::send_web_app_data(
+                let state = state.clone();
+                utils::spawn(clone!(@weak win, @weak toast_overlay => async move {
+                    match tdlib::functions::send_web_app_data(
                         bot_user_id,
                         button_text,
                         data,
@@ -997,11 +1448,38 @@ fn handle_bridge_event(
                     )
                     .await
                     {
-                        log::warn!("sendWebAppData failed: {}", e.message);
+                        Ok(_) => {
+                            state.force_close.set(true);
+                            win.close();
+                        }
+                        Err(e) => {
+                            log::warn!("sendWebAppData failed: {}", e.message);
+                            add_mini_app_toast(
+                                &toast_overlay,
+                                &gettext("The data could not be sent to the bot"),
+                            );
+                        }
                     }
-                    win.close();
                 }));
+            } else {
+                log::debug!("Ignoring web_app_data_send: this launch has no keyboard button");
             }
+        }
+        WebAppBridgeEvent::SetupClosingBehavior { need_confirmation } => {
+            state.confirm_close.set(need_confirmation);
+        }
+        WebAppBridgeEvent::AutoReply {
+            reply_event,
+            reply_data,
+        } => {
+            eval_js(web_view, &js_receive_event(reply_event, &reply_data));
+        }
+        WebAppBridgeEvent::OpenPopup {
+            title,
+            message,
+            buttons,
+        } => {
+            show_popup(win, web_view, state, title, message, buttons);
         }
         WebAppBridgeEvent::SetupMainButton {
             is_visible,
@@ -1023,9 +1501,17 @@ fn handle_bridge_event(
             back_button.set_visible(is_visible);
         }
         WebAppBridgeEvent::OpenLink { url } => {
-            open_external_link(win, &url);
+            if state.limiter.allow_at(std::time::Instant::now()) {
+                open_external_link(win, &url);
+            } else {
+                log::debug!("Rate-limited a Mini App link");
+            }
         }
         WebAppBridgeEvent::OpenTgLink { path_full } => {
+            if !state.limiter.allow_at(std::time::Instant::now()) {
+                log::debug!("Rate-limited a Mini App Telegram link");
+                return;
+            }
             let candidate = if let Some(path) = path_full.strip_prefix('/') {
                 format!("https://t.me/{path}")
             } else if path_full.starts_with("https://") || path_full.starts_with("http://") {
@@ -1082,9 +1568,73 @@ fn handle_bridge_event(
             }));
         }
         WebAppBridgeEvent::Unknown(event_type) => {
-            log::debug!("Ignoring unknown Mini App bridge event: {event_type}");
+            // Haptics, header/background/bottom-bar colors, keyboard hiding and the like need no
+            // answer; anything else is not part of what this client supports.
+            log::debug!("Ignoring Mini App bridge event: {event_type}");
         }
     }
+}
+
+/// `web_app_open_popup`: up to three buttons, answered with `popup_closed` and the id of the
+/// button pressed (no id when the dialog was dismissed).
+fn show_popup(
+    win: &adw::Window,
+    web_view: &webkit6::WebView,
+    state: &Rc<MiniAppState>,
+    title: String,
+    message: String,
+    buttons: Vec<PopupButton>,
+) {
+    if state.popup_open.get() {
+        log::debug!("A Mini App popup is already open");
+        return;
+    }
+    if message.is_empty()
+        || message.chars().count() > 256
+        || title.chars().count() > 64
+        || buttons.is_empty()
+        || buttons.len() > 3
+    {
+        log::debug!("Ignoring an invalid Mini App popup");
+        return;
+    }
+    state.popup_open.set(true);
+    let dialog = adw::MessageDialog::new(
+        Some(win),
+        Some(&title).filter(|t| !t.is_empty()).map(String::as_str),
+        Some(&message),
+    );
+    let mut ids: Vec<(String, String)> = Vec::new();
+    for (index, button) in buttons.iter().enumerate() {
+        let response = format!("b{index}");
+        let label = match button.kind.as_str() {
+            "ok" => gettext("OK"),
+            "close" => gettext("Close"),
+            "cancel" => gettext("Cancel"),
+            _ if !button.text.is_empty() => button.text.chars().take(64).collect(),
+            _ => gettext("OK"),
+        };
+        dialog.add_response(&response, &label);
+        match button.kind.as_str() {
+            "destructive" => {
+                dialog.set_response_appearance(&response, adw::ResponseAppearance::Destructive)
+            }
+            "default" | "ok" => {
+                dialog.set_response_appearance(&response, adw::ResponseAppearance::Suggested)
+            }
+            _ => {}
+        }
+        ids.push((response, button.id.clone()));
+    }
+    utils::spawn(clone!(@weak web_view, @strong state => async move {
+        let answer = dialog.choose_future().await;
+        state.popup_open.set(false);
+        let data = match ids.iter().find(|(response, _)| *response == answer.as_str()) {
+            Some((_, id)) => serde_json::json!({ "button_id": id }).to_string(),
+            None => "{}".to_string(),
+        };
+        eval_js(&web_view, &js_receive_event("popup_closed", &data));
+    }));
 }
 
 fn push_custom_method_error(web_view: &webkit6::WebView, req_id: &str, error: &str) {
@@ -1151,7 +1701,8 @@ pub(crate) fn open_inline_web_app(
                     &info.url.url,
                     info.launch_id,
                     bot_user_id,
-                    &title,
+                    // Inline and menu launches cannot sendWebAppData; only keyboard buttons can.
+                    "",
                     client_id,
                     None,
                 );
@@ -1761,4 +2312,104 @@ mod tests {
         assert!(parse_bridge_message("not-json").is_none());
     }
 
+
+    #[test]
+    fn webapp_urls_reject_parser_differentials() {
+        assert!(!is_allowed_webapp_url("https://evil.example\\@localhost/"));
+        assert!(!is_allowed_webapp_url("http://localhost\\@evil.example/"));
+        assert!(!is_allowed_webapp_url(&format!("https://{}@example.com/app", "user:pw")));
+        assert!(!is_allowed_webapp_url("https://exa\tmple.com/"));
+        assert!(!is_allowed_webapp_url("https://example.com/\r\nHost: x"));
+        assert!(is_allowed_webapp_url("http://[::1]:8080/app"));
+        assert!(is_allowed_webapp_url("http://127.0.0.1:1234/"));
+        assert!(!is_allowed_webapp_url("http://[::2]/app"));
+    }
+
+    #[test]
+    fn fragment_is_stripped_from_shared_urls() {
+        assert_eq!(
+            url_without_fragment("https://app.example/x?a=1#tgWebAppData=secret&b=2"),
+            "https://app.example/x?a=1"
+        );
+        assert_eq!(url_without_fragment("https://app.example/"), "https://app.example/");
+    }
+
+    #[test]
+    fn navigation_is_held_to_https_and_the_app_origin() {
+        let origin = Some("https://app.example");
+        assert_eq!(navigation_verdict("https://app.example/next", origin, false, false), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("https://app.example/next", origin, false, true), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("https://other.example/", origin, false, true), NavVerdict::OpenExternal);
+        assert_eq!(navigation_verdict("https://app.example/", origin, true, false), NavVerdict::OpenExternal);
+        assert_eq!(navigation_verdict("http://other.example/", origin, false, true), NavVerdict::Block);
+        assert_eq!(navigation_verdict("javascript:alert(1)", origin, false, false), NavVerdict::Block);
+        assert_eq!(navigation_verdict("file:///etc/passwd", origin, false, false), NavVerdict::Block);
+        assert_eq!(navigation_verdict("data:text/html,x", origin, false, false), NavVerdict::Block);
+        assert_eq!(navigation_verdict("intent://x", origin, false, true), NavVerdict::Block);
+        assert_eq!(navigation_verdict("about:blank", origin, false, false), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("about:blank", origin, true, false), NavVerdict::Block);
+        let local = Some("http://127.0.0.1:8080");
+        assert_eq!(navigation_verdict("http://127.0.0.1:8080/a", local, false, false), NavVerdict::Allow);
+        assert_eq!(navigation_verdict("http://127.0.0.1:9999/a", local, false, false), NavVerdict::Block);
+    }
+
+    #[test]
+    fn link_opens_are_rate_limited() {
+        let limiter = LinkLimiter::default();
+        let t0 = std::time::Instant::now();
+        assert!(limiter.allow_at(t0));
+        assert!(!limiter.allow_at(t0 + std::time::Duration::from_millis(500)));
+        assert!(limiter.allow_at(t0 + std::time::Duration::from_millis(1600)));
+    }
+
+    #[test]
+    fn popup_and_closing_events_parse() {
+        let popup = parse_bridge_message(
+            r#"{"eventType":"web_app_open_popup","eventData":{"title":"T","message":"M","buttons":[{"id":"a","type":"ok"},{"id":"b","type":"destructive","text":"Delete"}]}}"#,
+        )
+        .unwrap();
+        match popup {
+            WebAppBridgeEvent::OpenPopup { title, message, buttons } => {
+                assert_eq!((title.as_str(), message.as_str()), ("T", "M"));
+                assert_eq!(buttons.len(), 2);
+                assert_eq!(buttons[1].kind, "destructive");
+                assert_eq!(buttons[1].text, "Delete");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            parse_bridge_message(r#"{"eventType":"web_app_setup_closing_behavior","eventData":{"need_confirmation":true}}"#),
+            Some(WebAppBridgeEvent::SetupClosingBehavior { need_confirmation: true })
+        );
+    }
+
+    #[test]
+    fn unsupported_requests_get_the_reply_the_app_waits_for() {
+        let reply = |raw: &str| match parse_bridge_message(raw) {
+            Some(WebAppBridgeEvent::AutoReply { reply_event, reply_data }) => {
+                (reply_event, serde_json::from_str::<serde_json::Value>(&reply_data).unwrap())
+            }
+            other => panic!("{other:?}"),
+        };
+        let (event, data) = reply(r#"{"eventType":"web_app_open_invoice","eventData":{"slug":"abc"}}"#);
+        assert_eq!((event, data["status"].as_str(), data["slug"].as_str()), ("invoice_closed", Some("failed"), Some("abc")));
+        let (event, data) = reply(r#"{"eventType":"web_app_request_phone","eventData":null}"#);
+        assert_eq!((event, data["status"].as_str()), ("phone_requested", Some("cancelled")));
+        let (event, data) = reply(r#"{"eventType":"web_app_request_write_access"}"#);
+        assert_eq!((event, data["status"].as_str()), ("write_access_requested", Some("cancelled")));
+        let (event, data) = reply(r#"{"eventType":"web_app_read_text_from_clipboard","eventData":{"req_id":"r1"}}"#);
+        assert_eq!(event, "clipboard_text_received");
+        assert_eq!(data["req_id"], "r1");
+        assert!(data["data"].is_null());
+        let (event, data) = reply(r#"{"eventType":"web_app_biometry_get_info"}"#);
+        assert_eq!((event, data["available"].as_bool()), ("biometry_info_received", Some(false)));
+        // Fire-and-forget events and unknown ones are ignored, never answered.
+        for raw in [
+            r#"{"eventType":"web_app_trigger_haptic_feedback","eventData":{"type":"impact"}}"#,
+            r##"{"eventType":"web_app_set_header_color","eventData":{"color":"#ffffff"}}"##,
+            r#"{"eventType":"web_app_totally_new_event"}"#,
+        ] {
+            assert!(matches!(parse_bridge_message(raw), Some(WebAppBridgeEvent::Unknown(_))), "{raw}");
+        }
+    }
 }

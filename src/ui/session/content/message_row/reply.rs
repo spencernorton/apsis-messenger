@@ -181,7 +181,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageReply {
-        const NAME: &'static str = "PaplMessageReply";
+        const NAME: &'static str = "ApsisMessageReply";
         type Type = super::MessageReply;
         type ParentType = gtk::Widget;
 
@@ -577,7 +577,7 @@ fn decode_square_thumb_bytes(bytes: &[u8]) -> Option<gdk::MemoryTexture> {
 }
 
 fn decode_square_thumb_path(path: &str) -> Option<gdk::MemoryTexture> {
-    image::io::Reader::open(path)
+    image::ImageReader::open(path)
         .ok()?
         .decode()
         .ok()

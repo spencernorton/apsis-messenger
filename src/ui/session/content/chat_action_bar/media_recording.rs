@@ -1,9 +1,17 @@
 use super::*;
 
+/// Removes a main-loop source only while it is still registered. A source whose
+/// callback already returned `Break` is gone, and `SourceId::remove` panics on it.
+fn remove_source_if_registered(sid: glib::SourceId) {
+    if let Some(source) = glib::MainContext::default().find_source_by_id(&sid) {
+        source.destroy();
+    }
+}
+
 impl ChatActionBar {
     pub(super) fn abort_voice_recorder_process(&self) {
         if let Some(sid) = self.imp().voice_timer_source.take() {
-            sid.remove();
+            remove_source_if_registered(sid);
         }
         if let Some((mut child, path, _)) = self.imp().voice_recorder.take() {
             let _ = child.kill();
@@ -12,48 +20,97 @@ impl ChatActionBar {
         }
     }
 
+    /// Starts the Opus recorder on `src_elem`; the child dies with the app.
+    fn spawn_voice_pipeline(src_elem: &str, out_str: &str) -> std::io::Result<Child> {
+        let mut cmd = Command::new("gst-launch-1.0");
+        cmd.args([
+            "-q",
+            "-e",
+            src_elem,
+            "!",
+            "audioconvert",
+            "!",
+            "audioresample",
+            "!",
+            "audio/x-raw,rate=48000,channels=1",
+            "!",
+            "opusenc",
+            "bitrate=32000",
+            "audio-type=voice",
+            "!",
+            "oggmux",
+            "!",
+            "filesink",
+            &format!("location={out_str}"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        crate::media_probe::die_with_parent(&mut cmd);
+        cmd.spawn()
+    }
+
+    /// The pipeline can start fine and still exit right away (no PipeWire source, no
+    /// microphone): after a short moment, retry once with PulseAudio, then give up.
+    async fn check_voice_pipeline(&self, pid: u32, source_index: usize) {
+        glib::timeout_future(std::time::Duration::from_millis(300)).await;
+        let sources = ["pipewiresrc", "pulsesrc"];
+        let exited = {
+            let mut guard = self.imp().voice_recorder.borrow_mut();
+            match guard.as_mut() {
+                Some((child, _, _)) if child.id() == pid => {
+                    matches!(child.try_wait(), Ok(Some(_)) | Err(_))
+                }
+                // Cancelled, finished or replaced meanwhile.
+                _ => return,
+            }
+        };
+        if !exited {
+            return;
+        }
+        let Some((mut old, path, started)) = self.imp().voice_recorder.take() else {
+            return;
+        };
+        let _ = old.wait();
+        let next = source_index + 1;
+        let respawned = match (sources.get(next), path.to_str()) {
+            (Some(src), Some(out)) => Self::spawn_voice_pipeline(src, out).ok(),
+            _ => None,
+        };
+        match respawned {
+            Some(child) => {
+                let new_pid = child.id();
+                self.imp().voice_recorder.replace(Some((child, path, started)));
+                Box::pin(self.check_voice_pipeline(new_pid, next)).await;
+            }
+            None => {
+                let _ = std::fs::remove_file(&path);
+                if let Some(sid) = self.imp().voice_timer_source.take() {
+                    remove_source_if_registered(sid);
+                }
+                self.update_stack_page();
+                utils::show_toast(self, gettext("Microphone recorder unavailable: no audio input could be opened"));
+            }
+        }
+    }
+
     pub(super) fn start_voice_recording(&self) {
         self.abort_voice_recorder_process();
-        let base_dir = utils::temp_dir()
-            .cloned()
-            .unwrap_or_else(|| std::env::temp_dir());
-        let ts = glib::DateTime::now_utc().unwrap().to_unix();
-        let out_path = base_dir.join(format!("voice_note_{ts}.ogg"));
+        let Some(out_path) = utils::create_private_temp_file("voice_note", "ogg") else {
+            utils::show_toast(self, gettext("Microphone recorder unavailable: no private temporary folder"));
+            return;
+        };
         let Some(out_str) = out_path.to_str().map(str::to_owned) else {
+            let _ = std::fs::remove_file(&out_path);
             return;
         };
 
-        let spawn_pipeline = |src_elem: &str| -> std::io::Result<Child> {
-            Command::new("gst-launch-1.0")
-                .args([
-                    "-q",
-                    "-e",
-                    src_elem,
-                    "!",
-                    "audioconvert",
-                    "!",
-                    "audioresample",
-                    "!",
-                    "audio/x-raw,rate=48000,channels=1",
-                    "!",
-                    "opusenc",
-                    "bitrate=32000",
-                    "audio-type=voice",
-                    "!",
-                    "oggmux",
-                    "!",
-                    "filesink",
-                    &format!("location={out_str}"),
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-        };
-
-        let child = match spawn_pipeline("pipewiresrc").or_else(|_| spawn_pipeline("pulsesrc")) {
+        let child = match Self::spawn_voice_pipeline("pipewiresrc", &out_str)
+            .or_else(|_| Self::spawn_voice_pipeline("pulsesrc", &out_str))
+        {
             Ok(c) => c,
             Err(e) => {
+                let _ = std::fs::remove_file(&out_path);
                 utils::show_toast(
                     self,
                     gettext_f("Microphone recorder unavailable: {error}", &[("error", &e.to_string())]),
@@ -61,13 +118,15 @@ impl ChatActionBar {
                 return;
             }
         };
-
-        utils::set_file_mode(&out_path, 0o600);
+        let pid = child.id();
 
         let started = Instant::now();
         self.imp()
             .voice_recorder
             .replace(Some((child, out_path, started)));
+        utils::spawn(clone!(@weak self as obj => async move {
+            obj.check_voice_pipeline(pid, 0).await;
+        }));
         self.imp()
             .recording_timer_label
             .set_label(&gettext("0:00 — Recording Opus voice message…"));
@@ -112,8 +171,11 @@ impl ChatActionBar {
     }
 
     pub(super) async fn finish_voice_recording(&self) {
+        // The recipient is fixed when recording stops; switching chats while the
+        // file is finalized must not redirect it.
+        let target = self.send_target();
         if let Some(sid) = self.imp().voice_timer_source.take() {
-            sid.remove();
+            remove_source_if_registered(sid);
         }
         let Some((mut child, out_path, started)) = self.imp().voice_recorder.take() else {
             self.update_stack_page();
@@ -122,13 +184,14 @@ impl ChatActionBar {
         let duration_secs = started.elapsed().as_secs().max(1) as i32;
         self.update_stack_page();
 
-        let pid = child.id();
         let finalized = gio::spawn_blocking(move || {
-            let _ = Command::new("kill")
-                .args(["-INT", &pid.to_string()])
-                .status();
-            let _ = child.wait();
-            std::fs::read(&out_path).map(|bytes| (out_path, bytes))
+            // SIGINT makes `gst-launch-1.0 -e` finish the Ogg stream; never wait forever for it.
+            crate::media_probe::interrupt_child(&child);
+            crate::media_probe::wait_or_kill(&mut child, std::time::Duration::from_secs(5));
+            std::fs::read(&out_path).map_err(|e| {
+                let _ = std::fs::remove_file(&out_path);
+                e
+            }).map(|bytes| (out_path, bytes))
         })
         .await;
 
@@ -142,7 +205,10 @@ impl ChatActionBar {
             return;
         }
 
-        let waveform = ai_local::encode_waveform_from_ogg_bytes(&bytes);
+        let wf_path = saved_path.clone();
+        let waveform = gio::spawn_blocking(move || ai_local::waveform_from_ogg_file(&wf_path))
+            .await
+            .unwrap_or_else(|_| ai_local::encode_waveform_from_levels(&[]));
         let Some(path_str) = saved_path.to_str().map(str::to_owned) else {
             return;
         };
@@ -160,7 +226,9 @@ impl ChatActionBar {
                 self_destruct_type: None,
             },
         );
-        self.send_input_content(content, None).await;
+        if let Some(target) = target {
+            self.send_input_content_to(target, content, None).await;
+        }
     }
 
 
@@ -675,19 +743,29 @@ impl ChatActionBar {
             std::rc::Rc::new(RefCell::new(None));
         let timer_src: std::rc::Rc<RefCell<Option<glib::SourceId>>> =
             std::rc::Rc::new(RefCell::new(None));
+        // Set when the dialog is cancelled or closed, possibly while the camera still starts.
+        let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
 
         // Start the camera off the main thread (pipeline probing sleeps briefly).
         let recorder_start = recorder.clone();
         let timer_start = timer_src.clone();
+        let cancelled_start = cancelled.clone();
         utils::spawn(clone!(@weak self as obj, @weak dialog, @weak status_label, @weak timer_label, @weak stop_btn => async move {
             let started = gio::spawn_blocking(|| crate::media_probe::VideoNoteRecorder::start(None)).await;
             match started {
                 Ok(Ok(rec)) => {
+                    // Cancelled while the camera was starting: dropping the recorder stops
+                    // it and removes its file; nothing is sent.
+                    if cancelled_start.get() {
+                        drop(rec);
+                        return;
+                    }
                     *recorder_start.borrow_mut() = Some(rec);
                     status_label.set_label(&gettext("Recording…"));
                     stop_btn.set_sensitive(true);
                     // Elapsed timer, capped at 60s with auto stop-and-send.
                     let recorder_tick = recorder_start.clone();
+                    let timer_tick = timer_start.clone();
                     let sid = glib::timeout_add_seconds_local(
                         1,
                         clone!(@weak obj, @weak dialog, @weak timer_label => @default-return glib::ControlFlow::Break, move || {
@@ -696,10 +774,13 @@ impl ChatActionBar {
                                 .as_ref()
                                 .map(|r| r.elapsed_secs());
                             let Some(secs) = secs else {
+                                timer_tick.borrow_mut().take();
                                 return glib::ControlFlow::Break;
                             };
                             timer_label.set_label(&format!("{:02}:{:02} / 01:00", secs / 60, secs % 60));
                             if secs >= 60 {
+                                // Returning Break destroys this source; forget its id.
+                                timer_tick.borrow_mut().take();
                                 if let Some(rec) = recorder_tick.borrow_mut().take() {
                                     obj.finalize_and_send_video_note(rec, &dialog);
                                 }
@@ -724,10 +805,12 @@ impl ChatActionBar {
 
         let recorder_cancel = recorder.clone();
         let timer_cancel = timer_src.clone();
+        let cancelled_btn = cancelled.clone();
         cancel_btn.connect_clicked(clone!(@weak dialog => move |_| {
+            cancelled_btn.set(true);
             let rec_opt = recorder_cancel.borrow_mut().take();
             if let Some(sid) = timer_cancel.borrow_mut().take() {
-                sid.remove();
+                remove_source_if_registered(sid);
             }
             if let Some(rec) = rec_opt {
                 utils::spawn(async move {
@@ -742,7 +825,7 @@ impl ChatActionBar {
         stop_btn.connect_clicked(clone!(@weak self as obj, @weak dialog => move |btn| {
             btn.set_sensitive(false);
             if let Some(sid) = timer_stop.borrow_mut().take() {
-                sid.remove();
+                remove_source_if_registered(sid);
             }
             if let Some(rec) = recorder_stop.borrow_mut().take() {
                 obj.finalize_and_send_video_note(rec, &dialog);
@@ -750,7 +833,14 @@ impl ChatActionBar {
         }));
 
         let recorder_close = recorder.clone();
+        let timer_close = timer_src.clone();
+        let cancelled_close = cancelled.clone();
         dialog.connect_close_request(move |_| {
+            // Also covers a camera that is still starting: it is dropped once it is up.
+            cancelled_close.set(true);
+            if let Some(sid) = timer_close.borrow_mut().take() {
+                remove_source_if_registered(sid);
+            }
             if let Some(rec) = recorder_close.borrow_mut().take() {
                 utils::spawn(async move {
                     let _ = gio::spawn_blocking(move || rec.cancel()).await;
@@ -768,6 +858,7 @@ impl ChatActionBar {
         dialog: &adw::Window,
     ) {
         let dialog_weak = dialog.clone();
+        let target = self.send_target();
         utils::spawn(clone!(@weak self as obj => async move {
             let finalized = gio::spawn_blocking(move || recorder.stop_and_finalize()).await;
             dialog_weak.close();
@@ -795,7 +886,9 @@ impl ChatActionBar {
                             self_destruct_type: None,
                         },
                     );
-                    obj.send_input_content(content, None).await;
+                    if let Some(target) = target {
+                        obj.send_input_content_to(target, content, None).await;
+                    }
                 }
                 Ok(Err(e)) => {
                     utils::show_toast(

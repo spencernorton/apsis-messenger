@@ -27,8 +27,13 @@ pub(crate) fn classify_media_path(path: &str) -> MediaKind {
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "3gp" => {
             return MediaKind::Video;
         }
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "avif" | "heic" => {
+        "jpg" | "jpeg" | "png" | "webp" | "bmp" => {
             return MediaKind::Photo;
+        }
+        // Formats neither TDLib nor this build can decode as a photo go as plain files rather
+        // than as a broken photo.
+        "tif" | "tiff" | "avif" | "heic" | "heif" => {
+            return MediaKind::Document;
         }
         _ => {}
     }
@@ -67,53 +72,163 @@ pub(crate) fn format_duration(seconds: i32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// Creates a private (`0o600`, unpredictable name) output file in the app temp directory.
 fn temp_file_path(stem_prefix: &str, extension: &str) -> Option<PathBuf> {
-    use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::Ordering;
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let base = crate::TEMP_DIR.get()?.clone();
-    let ts = gtk::glib::DateTime::now_utc()
-        .map(|d| d.to_unix())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    Some(base.join(format!(
-        "{stem_prefix}_{ts}_{pid}_{seq}.{extension}"
-    )))
+    utils::create_private_temp_file(stem_prefix, extension)
 }
 
-fn set_0600(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o600);
-            let _ = std::fs::set_permissions(path, perms);
+/// Makes the kernel kill `cmd`'s child when the thread that spawned it goes away, so a crash of
+/// the app never leaves a camera or microphone recorder running. The signal follows the spawning
+/// *thread*: spawn from a thread that outlives the child (see [`spawn_tied`]).
+pub(crate) fn die_with_parent(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only async-signal-safe calls (prctl, getppid, _exit) run between fork and exec.
+    unsafe {
+        let parent = libc::getpid();
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent may already be gone: do not outlive it.
+            if libc::getppid() != parent {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Keeps the spawning thread of a [`spawn_tied`] child alive; drop it after the child is reaped.
+pub(crate) struct ParentGuard(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+/// Spawns `cmd` from a dedicated thread that stays alive until the returned guard is dropped,
+/// with `PR_SET_PDEATHSIG` set. `gio::spawn_blocking` worker threads exit when idle, which would
+/// kill a long-running child spawned from one of them.
+pub(crate) fn spawn_tied(mut cmd: Command) -> std::io::Result<(std::process::Child, ParentGuard)> {
+    let (res_tx, res_rx) = std::sync::mpsc::channel();
+    let (keep_tx, keep_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("child-parent".into())
+        .spawn(move || {
+            die_with_parent(&mut cmd);
+            match cmd.spawn() {
+                Ok(child) => {
+                    let _ = res_tx.send(Ok(child));
+                    // Blocks until the guard is dropped.
+                    let _ = keep_rx.recv();
+                }
+                Err(e) => {
+                    let _ = res_tx.send(Err(e));
+                }
+            }
+        })?;
+    let child = res_rx
+        .recv()
+        .map_err(|_| std::io::Error::other("spawner thread ended"))??;
+    Ok((child, ParentGuard(keep_tx)))
+}
+
+/// Asks a child to finish cleanly (SIGINT: `gst-launch-1.0 -e` then sends EOS).
+pub(crate) fn interrupt_child(child: &std::process::Child) {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: plain kill(2) on a child this process owns and has not reaped.
+        unsafe {
+            libc::kill(pid, libc::SIGINT);
         }
     }
 }
 
-fn probe_via_ffprobe(path: &str) -> Option<(i32, i32, i32)> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_streams",
-            "-show_format",
-            path,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+/// Waits up to `deadline` for the child, then SIGKILLs and reaps it. `true` = it exited by itself.
+pub(crate) fn wait_or_kill(child: &mut std::process::Child, deadline: Duration) -> bool {
+    let end = Instant::now() + deadline;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
     }
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+}
+
+/// Reads `reader` to the end, keeping at most the first `cap` bytes (the rest is discarded so
+/// the writer never blocks on a full pipe).
+pub(crate) fn drain_capped(mut reader: impl std::io::Read, cap: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = cap.saturating_sub(kept.len());
+                kept.extend_from_slice(&buf[..n.min(room)]);
+            }
+        }
+    }
+    kept
+}
+
+/// Runs a helper to completion within `deadline` (SIGKILL after that). stdout is captured up to
+/// `max_stdout` bytes; stdout and stderr are always drained so the child cannot block on a pipe.
+/// Returns `None` when it fails to spawn, times out, or exits unsuccessfully.
+pub(crate) fn run_bounded(mut cmd: Command, deadline: Duration, max_stdout: usize) -> Option<Vec<u8>> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    die_with_parent(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+    let out = std::thread::spawn(move || drain_capped(stdout, max_stdout));
+    let err = std::thread::spawn(move || drain_capped(stderr, 0));
+    let end = Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                log::warn!("Media helper timed out or failed; killing it");
+                let _ = child.kill();
+                let _ = child.wait();
+                // The drain threads end by themselves once the pipes close; a stray
+                // grandchild holding them open must not hold this call up.
+                return None;
+            }
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let _ = err.join();
+    status.success().then_some(stdout)
+}
+
+/// `file:` makes ffmpeg treat the argument as a local path, never as a URL or protocol.
+pub(crate) fn ffmpeg_file_arg(path: impl AsRef<Path>) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from("file:");
+    arg.push(path.as_ref().as_os_str());
+    arg
+}
+
+const PROBE_DEADLINE: Duration = Duration::from_secs(20);
+const THUMBNAIL_DEADLINE: Duration = Duration::from_secs(30);
+const REMUX_DEADLINE: Duration = Duration::from_secs(60);
+
+fn probe_via_ffprobe(path: &str) -> Option<(i32, i32, i32)> {
+    let mut cmd = Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "quiet",
+        "-protocol_whitelist",
+        "file",
+        "-print_format",
+        "json",
+        "-show_streams",
+        "-show_format",
+        "-i",
+    ])
+    .arg(ffmpeg_file_arg(path));
+    let stdout = run_bounded(cmd, PROBE_DEADLINE, 4 * 1024 * 1024)?;
+    let value: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
 
     let mut width = 0i32;
     let mut height = 0i32;
@@ -166,26 +281,12 @@ fn generate_thumbnail(path: &str, max_width: i32) -> Option<(String, i32, i32)> 
     let scale = format!("scale='min({max_width},iw)':-2");
 
     let run = |seek: &str| -> bool {
-        let status = Command::new("ffmpeg")
-            .args([
-                "-y",
-                "-ss",
-                seek,
-                "-i",
-                path,
-                "-frames:v",
-                "1",
-                "-vf",
-                &scale,
-                "-q:v",
-                "4",
-                &thumb_str,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        matches!(status, Ok(s) if s.success())
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-y", "-protocol_whitelist", "file", "-ss", seek, "-i"])
+            .arg(ffmpeg_file_arg(path))
+            .args(["-frames:v", "1", "-vf", &scale, "-q:v", "4"])
+            .arg(ffmpeg_file_arg(&thumb_path));
+        run_bounded(cmd, THUMBNAIL_DEADLINE, 0).is_some()
             && std::fs::metadata(&thumb_path).map(|m| m.len() > 0).unwrap_or(false)
     };
 
@@ -193,7 +294,6 @@ fn generate_thumbnail(path: &str, max_width: i32) -> Option<(String, i32, i32)> 
         let _ = std::fs::remove_file(&thumb_path);
         return None;
     }
-    set_0600(&thumb_path);
     let (tw, th) = image::image_dimensions(&thumb_path)
         .map(|(w, h)| (w as i32, h as i32))
         .unwrap_or((320, 180));
@@ -219,14 +319,64 @@ pub(crate) fn probe_video_and_thumbnail(path: &str) -> VideoMetadata {
 
 pub(crate) struct VideoNoteRecorder {
     child: std::process::Child,
+    _parent: ParentGuard,
     output_path: PathBuf,
     started: Instant,
+    /// Set once the recording has been handed to the caller; otherwise `Drop` discards it.
+    keep_output: bool,
+}
+
+impl Drop for VideoNoteRecorder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if !self.keep_output {
+            let _ = std::fs::remove_file(&self.output_path);
+        }
+    }
+}
+
+/// Spawns a `gst-launch-1.0` pipeline and gives it a moment to fail on missing elements or an
+/// unavailable device. stderr is drained so a chatty pipeline can never block.
+fn spawn_pipeline_checked(args: &[String]) -> Result<(std::process::Child, ParentGuard), String> {
+    let mut cmd = Command::new("gst-launch-1.0");
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let (mut child, guard) = spawn_tied(cmd).map_err(|e| e.to_string())?;
+    let stderr = child.stderr.take();
+    let drain = std::thread::spawn(move || stderr.map(|e| drain_capped(e, 2048)).unwrap_or_default());
+    std::thread::sleep(Duration::from_millis(250));
+    match child.try_wait() {
+        Ok(None) => Ok((child, guard)),
+        Ok(Some(status)) => {
+            let text = String::from_utf8_lossy(&drain.join().unwrap_or_default()).into_owned();
+            let detail = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned();
+            Err(format!("Camera pipeline exited immediately ({status}); check camera/microphone {detail}")
+                .trim_end()
+                .to_owned())
+        }
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(e.to_string())
+        }
+    }
 }
 
 impl VideoNoteRecorder {
     pub fn start(device: Option<&str>) -> Result<Self, String> {
         let output_path = temp_file_path("video_note", "mp4")
-            .ok_or_else(|| "Temporary directory is unavailable".to_string())?;
+            .ok_or_else(|| "Private temporary directory is unavailable".to_string())?;
+        let result = Self::start_into(device, &output_path);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&output_path);
+        }
+        result
+    }
+
+    fn start_into(device: Option<&str>, output_path: &Path) -> Result<Self, String> {
         let out_str = output_path
             .to_str()
             .ok_or_else(|| "Temporary path is not valid UTF-8".to_string())?
@@ -278,7 +428,7 @@ impl VideoNoteRecorder {
         ];
 
         let mut last_err = String::from("Failed to start camera recorder");
-        let mut child_opt: Option<std::process::Child> = None;
+        let mut spawned = None;
 
         for (audio_src, audio_enc) in audio_variants {
             let mut args: Vec<String> = vec!["-e".into(), "-q".into()];
@@ -300,46 +450,20 @@ impl VideoNoteRecorder {
             args.push("filesink".into());
             args.push(format!("location={out_str}"));
 
-            match Command::new("gst-launch-1.0")
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
-                Ok(mut child) => {
-                    // Give the pipeline a brief moment to fail on missing
-                    // elements so we can try the next audio variant.
-                    std::thread::sleep(Duration::from_millis(250));
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            last_err = format!(
-                                "Camera pipeline exited immediately ({status}); check camera/microphone"
-                            );
-                            continue;
-                        }
-                        Ok(None) => {
-                            child_opt = Some(child);
-                            break;
-                        }
-                        Err(e) => {
-                            last_err = e.to_string();
-                            let _ = child.kill();
-                            let _ = child.wait();
-                        }
-                    }
+            match spawn_pipeline_checked(&args) {
+                Ok(pair) => {
+                    spawned = Some(pair);
+                    break;
                 }
-                Err(e) => {
-                    last_err = e.to_string();
-                }
+                Err(e) => last_err = e,
             }
         }
 
         // Final fallback: video-only pipeline (still a valid video note).
-        if child_opt.is_none() {
-            let mut args: Vec<String> = vec!["-e".into(), "-q".into()];
-            // Video-only branch ends at mp4mux directly.
-            args.extend([
+        if spawned.is_none() {
+            let args: Vec<String> = vec![
+                "-e".into(),
+                "-q".into(),
                 "v4l2src".into(),
                 format!("device={device_str}"),
                 "!".into(),
@@ -358,25 +482,20 @@ impl VideoNoteRecorder {
                 "!".into(),
                 "filesink".into(),
                 format!("location={out_str}"),
-            ]);
-            match Command::new("gst-launch-1.0")
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Ok(child) => child_opt = Some(child),
-                Err(e) => last_err = e.to_string(),
+            ];
+            match spawn_pipeline_checked(&args) {
+                Ok(pair) => spawned = Some(pair),
+                Err(e) => last_err = e,
             }
         }
 
-        let child = child_opt.ok_or(last_err)?;
-        set_0600(&output_path);
+        let (child, parent) = spawned.ok_or(last_err)?;
         Ok(Self {
             child,
-            output_path,
+            _parent: parent,
+            output_path: output_path.to_path_buf(),
             started: Instant::now(),
+            keep_output: false,
         })
     }
 
@@ -385,27 +504,9 @@ impl VideoNoteRecorder {
     }
 
     pub fn stop_and_finalize(mut self) -> Result<(String, VideoMetadata), String> {
-        let pid = self.child.id();
         // SIGINT lets `gst-launch-1.0 -e` send EOS and finalize the MP4 moov atom.
-        let _ = Command::new("kill")
-            .args(["-INT", &pid.to_string()])
-            .status();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = self.child.kill();
-                        let _ = self.child.wait();
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                Err(_) => break,
-            }
-        }
-        set_0600(&self.output_path);
+        interrupt_child(&self.child);
+        wait_or_kill(&mut self.child, Duration::from_secs(5));
 
         let valid = std::fs::metadata(&self.output_path)
             .map(|m| m.len() > 1024)
@@ -413,29 +514,21 @@ impl VideoNoteRecorder {
         if !valid {
             // Fallback: try remuxing with ffmpeg to repair the container.
             if let Some(fixed) = temp_file_path("video_note_fixed", "mp4") {
-                if let (Some(src), Some(dst)) = (
-                    self.output_path.to_str(),
-                    fixed.to_str().map(str::to_owned),
-                ) {
-                    let ok = Command::new("ffmpeg")
-                        .args(["-y", "-i", src, "-c", "copy", &dst])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    if ok
-                        && std::fs::metadata(&fixed)
-                            .map(|m| m.len() > 1024)
-                            .unwrap_or(false)
-                    {
-                        set_0600(&fixed);
-                        let _ = std::fs::remove_file(&self.output_path);
-                        self.output_path = fixed;
-                    } else {
-                        let _ = std::fs::remove_file(&fixed);
-                    }
+                let mut cmd = Command::new("ffmpeg");
+                cmd.args(["-y", "-protocol_whitelist", "file", "-i"])
+                    .arg(ffmpeg_file_arg(&self.output_path))
+                    .args(["-c", "copy"])
+                    .arg(ffmpeg_file_arg(&fixed));
+                let ok = run_bounded(cmd, REMUX_DEADLINE, 0).is_some();
+                if ok
+                    && std::fs::metadata(&fixed)
+                        .map(|m| m.len() > 1024)
+                        .unwrap_or(false)
+                {
+                    let _ = std::fs::remove_file(&self.output_path);
+                    self.output_path = fixed;
+                } else {
+                    let _ = std::fs::remove_file(&fixed);
                 }
             }
         }
@@ -444,7 +537,7 @@ impl VideoNoteRecorder {
             .map(|m| m.len() > 1024)
             .unwrap_or(false);
         if !still_valid {
-            let _ = std::fs::remove_file(&self.output_path);
+            // `Drop` removes the file.
             return Err("Recorded video note was empty — check camera access".to_string());
         }
 
@@ -467,19 +560,68 @@ impl VideoNoteRecorder {
                 meta.thumbnail_height = h;
             }
         }
+        self.keep_output = true;
         Ok((path_str, meta))
     }
 
-    pub fn cancel(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.output_path);
-    }
+    /// Stops the recorder and discards the recording (also what dropping it does).
+    pub fn cancel(self) {}
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+
+    #[test]
+    fn run_bounded_collects_stdout_and_never_blocks_on_stderr() {
+        // 300 KB on stderr would fill the pipe and hang a reader that stops early.
+        let out = run_bounded(
+            sh("head -c 300000 /dev/zero >&2; echo ok"),
+            Duration::from_secs(10),
+            1024,
+        );
+        assert_eq!(out.as_deref(), Some(&b"ok\n"[..]));
+    }
+
+    #[test]
+    fn run_bounded_caps_stdout_and_reports_failure() {
+        let out = run_bounded(sh("head -c 100000 /dev/zero"), Duration::from_secs(10), 16)
+            .expect("success");
+        assert_eq!(out.len(), 16);
+        assert!(run_bounded(sh("exit 3"), Duration::from_secs(10), 16).is_none());
+    }
+
+    #[test]
+    fn run_bounded_kills_a_hung_helper_at_the_deadline() {
+        let started = Instant::now();
+        assert!(run_bounded(sh("sleep 30"), Duration::from_millis(300), 16).is_none());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn spawn_tied_child_dies_with_its_parent_thread() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let (mut child, guard) = spawn_tied(cmd).expect("spawn");
+        assert!(child.try_wait().expect("wait").is_none());
+        drop(guard);
+        // The spawning thread ends with the guard, and the kernel then kills the child.
+        assert!(wait_or_kill(&mut child, Duration::from_secs(5)));
+        let status = child.try_wait().expect("wait").expect("exited");
+        assert!(!status.success());
+    }
+
+    #[test]
+    fn ffmpeg_inputs_are_marked_as_local_files() {
+        assert_eq!(ffmpeg_file_arg("/tmp/a.mp4"), std::ffi::OsString::from("file:/tmp/a.mp4"));
+        assert_eq!(ffmpeg_file_arg("http://x/y"), std::ffi::OsString::from("file:http://x/y"));
+    }
 
     #[test]
     fn classify_photos() {
@@ -488,10 +630,13 @@ mod tests {
         assert_eq!(classify_media_path("/tmp/a.png"), MediaKind::Photo);
         assert_eq!(classify_media_path("/tmp/a.webp"), MediaKind::Photo);
         assert_eq!(classify_media_path("/tmp/a.bmp"), MediaKind::Photo);
-        assert_eq!(classify_media_path("/tmp/a.tif"), MediaKind::Photo);
-        assert_eq!(classify_media_path("/tmp/a.tiff"), MediaKind::Photo);
-        assert_eq!(classify_media_path("/tmp/a.avif"), MediaKind::Photo);
-        assert_eq!(classify_media_path("/tmp/a.heic"), MediaKind::Photo);
+    }
+
+    #[test]
+    fn undecodable_image_formats_are_documents() {
+        for ext in ["tif", "tiff", "avif", "heic", "heif", "HEIC"] {
+            assert_eq!(classify_media_path(&format!("/tmp/a.{ext}")), MediaKind::Document);
+        }
     }
 
     #[test]
@@ -522,7 +667,6 @@ mod tests {
         assert_eq!(classify_media_path("/tmp/A.PNG"), MediaKind::Photo);
         assert_eq!(classify_media_path("/tmp/A.MP4"), MediaKind::Video);
         assert_eq!(classify_media_path("/tmp/A.MoV"), MediaKind::Video);
-        assert_eq!(classify_media_path("/tmp/A.HeIc"), MediaKind::Photo);
         assert_eq!(classify_media_path("/tmp archive/photo.JPEG"), MediaKind::Photo);
     }
 

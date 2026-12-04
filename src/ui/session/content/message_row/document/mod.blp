@@ -1,9 +1,9 @@
 using Gtk 4.0;
 
-template $PaplMessageDocument : $PaplMessageBase {
+template $ApsisMessageDocument : $ApsisMessageBase {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
+  $ApsisMessageBubble message_bubble {
     styles ["document"]
 
     prefix: Box file_box {
@@ -24,7 +24,7 @@ template $PaplMessageDocument : $PaplMessageBase {
         }
 
         [overlay]
-        $PaplMessageDocumentStatusIndicator status_indicator {
+        $ApsisMessageDocumentStatusIndicator status_indicator {
           halign: center;
           valign: center;
         }

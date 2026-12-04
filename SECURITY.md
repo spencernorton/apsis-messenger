@@ -38,8 +38,11 @@ Understanding the trust model helps you judge what is and is not a finding:
   configure). No NorviTech server sits in the middle, and no telemetry is sent anywhere.
 - **App passcode lock is a local UI shield**, not full-disk encryption: anyone
   with access to your Linux user account can read TDLib's local database under
-  `~/.local/share/apsis-messenger/`. Protect the host with disk encryption and
-  screen lock.
+  `~/.local/share/apsis-messenger/`. The passcode is a screen lock only: its
+  salted PBKDF2-HMAC-SHA256 record (600 000 rounds for new passcodes, the round
+  count is stored with the hash so older 100 000-round records still verify) is
+  kept in the user-writable GSettings store, so a process running as you can
+  replace or remove it. Protect the host with disk encryption and screen lock.
 - **Local state** lives under `~/.local/share/apsis-messenger/` (TDLib databases,
   Tor data, `0600` call recordings) and `~/.config/apsis-messenger/` (`0600`
   `api.env`, bridge configs, snippets, custom GIF repos).

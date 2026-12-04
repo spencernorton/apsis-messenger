@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn proc_stat_cpu_ticks() {
         let stat =
-            "4242 (paper plane) S 1 4242 4242 0 -1 4194560 1234 0 5 0 731 89 0 0 20 0 18 0 99 0";
+            "4242 (apsis messenger) S 1 4242 4242 0 -1 4194560 1234 0 5 0 731 89 0 0 20 0 18 0 99 0";
         assert_eq!(cpu_ticks(stat), Some(820));
         assert_eq!(cpu_ticks("garbage"), None);
     }

@@ -69,7 +69,7 @@ modules:
         sha256: ce27d88537a37cd5c45959c3bb7cc18c1c18b3d2e663d02bcf46fc66f7414a92
 
   # Patched GTK 4.22.4 carrying GtkListView:reversed (required for bottom-anchored
-  # Telegram chat history, following Paper Plane's Flathub precedent) plus two
+  # Telegram chat history, following the upstream project's Flathub precedent) plus two
   # upstreamed GStreamer Wayland GL context leak and playback fixes.
   - name: gtk
     buildsystem: meson

@@ -29,7 +29,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MapWindow {
-        const NAME: &'static str = "PaplMapWindow";
+        const NAME: &'static str = "ApsisMapWindow";
         type Type = super::MapWindow;
         type ParentType = adw::Window;
 

@@ -28,8 +28,20 @@ fn set_topic_badge(badge: &gtk::Label, count: i32) {
     badge.set_visible(count > 0);
 }
 
+/// Waits before asking again for a forum's topics that could not be fetched.
+const TOPICS_RETRY_DELAYS: [std::time::Duration; 3] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(15),
+];
+
 impl ChatHistory {
     pub(super) fn refresh_forum_topics(&self, chat: &model::Chat) {
+        self.fetch_forum_topics(chat, 0);
+    }
+
+    /// `attempt` counts the fetches of this chat's topics that failed in a row.
+    fn fetch_forum_topics(&self, chat: &model::Chat, attempt: usize) {
         let imp = self.imp();
         let seq = imp.topics_seq.get().wrapping_add(1);
         imp.topics_seq.set(seq);
@@ -66,11 +78,19 @@ impl ChatHistory {
             let mut failed = false;
             let (mut date, mut message_id, mut topic_id) = (0, 0, 0);
             while topics.len() < 500 {
-                let Ok(tdlib::enums::ForumTopics::ForumTopics(data)) =
-                    tdlib::functions::get_forum_topics(chat_id, String::new(), 0, false, false, date, message_id, topic_id, 100, client_id).await
-                else {
-                    failed = true;
-                    break;
+                let data = match tdlib::functions::get_forum_topics(chat_id, String::new(), 0, false, false, date, message_id, topic_id, 100, client_id).await {
+                    Ok(tdlib::enums::ForumTopics::ForumTopics(data)) => data,
+                    Err(e) => {
+                        log::warn!(
+                            "getForumTopics failed for chat {chat_id} after {} topics (attempt {}): {} {}",
+                            topics.len(),
+                            attempt + 1,
+                            e.code,
+                            e.message
+                        );
+                        failed = true;
+                        break;
+                    }
                 };
                 if obj.imp().topics_seq.get() != seq {
                     return;
@@ -85,6 +105,20 @@ impl ChatHistory {
             }
             if obj.imp().topics_seq.get() != seq {
                 return;
+            }
+            // Ask again while this chat stays open and nothing newer asked: a dropped request or
+            // a session the server briefly refuses must not leave the forum without its topics.
+            if failed {
+                if let Some(delay) = TOPICS_RETRY_DELAYS.get(attempt) {
+                    glib::timeout_add_local_once(
+                        *delay,
+                        clone!(@weak obj, @weak chat => move || {
+                            if obj.imp().topics_seq.get() == seq && obj.chat().as_ref() == Some(&chat) {
+                                obj.fetch_forum_topics(&chat, attempt + 1);
+                            }
+                        }),
+                    );
+                }
             }
             // A refresh of the open forum keeps its list and its topic; only a first load falls back.
             if failed && !obj.imp().topic_buttons.borrow().is_empty() {
@@ -478,7 +512,9 @@ impl ChatHistory {
         if let Some(model) = imp.model.borrow().clone() {
             model.set_thread_filter(thread_id);
             imp.is_loading_messages.set(true);
+            let gate = self.close_view_gate();
             utils::spawn(clone!(@weak self as obj, @weak model => async move {
+                let _gate = gate;
                 if thread_id == 0 {
                     // The whole chat must be one unbroken stretch, but the cache holds topic pages.
                     let _ = model.reset_to_latest().await;
@@ -517,6 +553,18 @@ impl ChatHistory {
                 obj.view_messages();
             }));
         }
+    }
+
+    /// The composer, for the QA sandbox.
+    pub(crate) fn qa_chat_action_bar(&self) -> ui::ChatActionBar {
+        self.imp().chat_action_bar.get()
+    }
+
+    /// Shows the pinned-message bar with `text`, as a chat with a pinned message has it.
+    pub(crate) fn qa_show_pinned_banner(&self, text: &str) {
+        let imp = self.imp();
+        imp.pinned_message_label.set_label(text);
+        imp.pinned_banner_revealer.set_reveal_child(true);
     }
 
     /// The topic list as the QA sandbox sees it.
@@ -562,6 +610,19 @@ impl ChatHistory {
         }
         let mode = utils::setting_string("forum-topics-layout", "side");
         let panel = imp.forum_topics_panel.get();
+        // Where the composer and the topic list sit in this widget, to see that they do not overlap.
+        let bounds = |w: &gtk::Widget| {
+            w.compute_bounds(self)
+                .map(|b| (b.x().round() as i64, (b.x() + b.width()).round() as i64))
+        };
+        let (composer_left, composer_right) =
+            bounds(imp.composer_clamp.upcast_ref()).unwrap_or((-1, -1));
+        let (_, panel_right) = bounds(imp.forum_topics_frost.upcast_ref()).unwrap_or((-1, -1));
+        let (pinned_left, _) = bounds(imp.pinned_banner_revealer.upcast_ref()).unwrap_or((-1, -1));
+        let topic_rows_top = imp
+            .forum_topics_scroller
+            .compute_bounds(self)
+            .map_or(-1, |b| b.y().round() as i64);
         serde_json::json!({
             "placement": format!("{:?}", forum_topics_placement(&mode, imp.topics_narrow.get())).to_lowercase(),
             "panel_in_side_pane": imp.topics_split.sidebar().as_ref() == Some(imp.forum_topics_frost.upcast_ref::<gtk::Widget>()),
@@ -578,6 +639,22 @@ impl ChatHistory {
             "badges": badges,
             "icon_slots_ok": icon_slots_ok,
             "composer_thread_id": imp.chat_action_bar.active_thread_id(),
+            "composer_left": composer_left,
+            "composer_right": composer_right,
+            "panel_right": panel_right,
+            "pinned_shown": imp.pinned_banner_revealer.reveals_child(),
+            "pinned_left": pinned_left,
+            "topic_rows_top": topic_rows_top,
+            "header_height": imp.chat_toolbar_view.top_bar_height(),
+            // Beside the side list the conversation column must fit, or the window cannot narrow
+            // to where the list moves to the top bar.
+            "min_widths": {
+                "composer": imp.composer_clamp.measure(gtk::Orientation::Horizontal, -1).0,
+                "column": imp.chat_column_view.measure(gtk::Orientation::Horizontal, -1).0,
+                "whole": self.measure(gtk::Orientation::Horizontal, -1).0,
+            },
+            "topics_bottom_inset": imp.forum_topics_scroller.margin_bottom(),
+            "width": self.width(),
         })
     }
 }
@@ -813,7 +890,7 @@ impl ChatHistory {
             imp.search_prev_button.set_sensitive(false);
             imp.search_next_button.set_sensitive(false);
         } else {
-            let total = (imp.search_total_count.get() as usize).max(len);
+            let total = usize::try_from(imp.search_total_count.get()).unwrap_or(0).max(len);
             imp.search_status_label
                 .set_label(&format!("{} / {}", idx + 1, total));
             imp.search_status_label.set_visible(true);
@@ -956,7 +1033,7 @@ impl ChatHistory {
             let layout_btn = make_item("view-list-symbolic", &switch_label, false);
             layout_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
                 popover.popdown();
-                let settings = utils::PaperPlaneSettings::default();
+                let settings = utils::ApsisSettings::default();
                 if utils::has_setting_key(&settings, "forum-topics-layout") {
                     let _ = settings.set_string("forum-topics-layout", next_mode);
                 }
@@ -1010,14 +1087,14 @@ impl ChatHistory {
         self.action_set_enabled("chat-history.new-topic", forum);
         self.action_set_enabled("chat-history.toggle-topics-panel", forum);
         self.action_set_enabled("chat-history.enable-topics", can_enable);
-        self.imp().topics_toggle_button.set_visible(forum);
+        self.imp().topics_toggle_button.set_visible(forum && !self.imp().compact.get());
     }
 
     pub(super) fn toggle_forum_topics_panel(&self) {
         if !self.chat().is_some_and(|c| is_forum(&c)) {
             return;
         }
-        let settings = utils::PaperPlaneSettings::default();
+        let settings = utils::ApsisSettings::default();
         if utils::has_setting_key(&settings, "forum-topics-layout") {
             let current = settings.string("forum-topics-layout");
             let next = if current == "off" { "side" } else { "off" };
@@ -1068,7 +1145,7 @@ impl ChatHistory {
                         .await
                         {
                             Ok(()) => {
-                                let settings = utils::PaperPlaneSettings::default();
+                                let settings = utils::ApsisSettings::default();
                                 if utils::has_setting_key(&settings, "forum-topics-layout")
                                     && settings.string("forum-topics-layout") == "off"
                                 {
@@ -1110,7 +1187,7 @@ impl ChatHistory {
                                     .await
                                     {
                                         Ok(()) => {
-                                            let settings = utils::PaperPlaneSettings::default();
+                                            let settings = utils::ApsisSettings::default();
                                             if utils::has_setting_key(
                                                 &settings,
                                                 "forum-topics-layout",
@@ -1286,7 +1363,7 @@ impl ChatHistory {
                         Ok(tdlib::enums::ForumTopicInfo::ForumTopicInfo(info)) => {
                             let new_tid = i64::from(info.forum_topic_id);
                             obj.imp().last_topics.borrow_mut().insert(chat_id, new_tid);
-                            let settings = utils::PaperPlaneSettings::default();
+                            let settings = utils::ApsisSettings::default();
                             if utils::has_setting_key(&settings, "forum-topics-layout")
                                 && settings.string("forum-topics-layout") == "off"
                             {

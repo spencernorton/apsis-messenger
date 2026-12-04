@@ -1,8 +1,11 @@
 mod code;
+mod email_address;
+mod email_code;
 mod other_device;
 mod password;
 mod phone_number;
 mod registration;
+mod unsupported;
 
 use adw::prelude::*;
 use gettextrs::gettext;
@@ -15,10 +18,13 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 pub(crate) use self::code::Code;
+pub(crate) use self::email_address::EmailAddress;
+pub(crate) use self::email_code::EmailCode;
 pub(crate) use self::other_device::OtherDevice;
 pub(crate) use self::password::Password;
 pub(crate) use self::phone_number::PhoneNumber;
 pub(crate) use self::registration::Registration;
+pub(crate) use self::unsupported::Unsupported;
 use crate::model;
 use crate::ui;
 
@@ -37,7 +43,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Login {
-        const NAME: &'static str = "PaplLogin";
+        const NAME: &'static str = "ApsisLogin";
         type Type = super::Login;
         type ParentType = gtk::Widget;
 
@@ -171,8 +177,23 @@ impl Login {
                 Some(registration) => registration.set_model(state),
                 None => animated_bin.set_child(&Registration::from(state)),
             }
+        } else if let Some(state) = state.downcast_ref::<model::ClientStateAuthEmailAddress>() {
+            match animated_bin.child().and_downcast::<EmailAddress>() {
+                Some(email_address) => email_address.set_model(state),
+                None => animated_bin.set_child(&EmailAddress::from(state)),
+            }
+        } else if let Some(state) = state.downcast_ref::<model::ClientStateAuthEmailCode>() {
+            match animated_bin.child().and_downcast::<EmailCode>() {
+                Some(email_code) => email_code.set_model(state),
+                None => animated_bin.set_child(&EmailCode::from(state)),
+            }
+        } else if let Some(state) = state.downcast_ref::<model::ClientStateAuthUnsupported>() {
+            match animated_bin.child().and_downcast::<Unsupported>() {
+                Some(unsupported) => unsupported.set_model(state),
+                None => animated_bin.set_child(&Unsupported::from(state)),
+            }
         } else {
-            unreachable!()
+            log::warn!("Unknown login state object: {}", state.type_().name());
         }
     }
 }

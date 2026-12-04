@@ -24,7 +24,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Section {
-        const NAME: &'static str = "PaplSidebarSearchSection";
+        const NAME: &'static str = "ApsisSidebarSearchSection";
         type Type = super::Section;
     }
 

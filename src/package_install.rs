@@ -22,6 +22,7 @@ const TX_IFACE: &str = "org.freedesktop.PackageKit.Transaction";
 
 // PkFilterEnum / PkTransactionFlagEnum / PkInfoEnum / PkExitEnum values from
 // PackageKit's pk-enum.h; a bitfield value is `1 << enum`.
+const FILTER_INSTALLED: u64 = 1 << 2;
 const FILTER_NOT_INSTALLED: u64 = 1 << 3;
 const FILTER_NEWEST: u64 = 1 << 16;
 const FILTER_ARCH: u64 = 1 << 18;
@@ -65,6 +66,23 @@ pub(crate) fn pick_ids(names: &[&str], found: &[(u32, String)]) -> Vec<String> {
                 .iter()
                 .find(|(info, id)| *info != INFO_INSTALLED && package_name(id) == *name)
                 .map(|(_, id)| id.clone())
+        })
+        .collect()
+}
+
+/// Names that appear in neither the "to install" ids nor the installed list:
+/// the package does not exist (for this architecture) in the enabled sources.
+pub(crate) fn unresolved_names<'a>(
+    names: &[&'a str],
+    ids: &[String],
+    installed: &[(u32, String)],
+) -> Vec<&'a str> {
+    names
+        .iter()
+        .copied()
+        .filter(|name| {
+            !ids.iter().any(|id| package_name(id) == *name)
+                && !installed.iter().any(|(_, id)| package_name(id) == *name)
         })
         .collect()
 }
@@ -115,6 +133,30 @@ impl Installer {
             .run(&conn, "Resolve", &resolve_args, false, &|_| {})
             .await?;
         let ids = pick_ids(names, &resolved.packages);
+        // A name missing from the "not installed" answer is either installed
+        // already or unknown to PackageKit. Ask for the installed packages to
+        // tell the two apart instead of reporting success for a typo or a
+        // source that is not enabled.
+        let missing: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| !ids.iter().any(|id| package_name(id) == *n))
+            .collect();
+        if !missing.is_empty() {
+            let installed_args = (
+                FILTER_INSTALLED | FILTER_ARCH,
+                missing.iter().map(|n| (*n).to_string()).collect::<Vec<_>>(),
+            )
+                .to_variant();
+            let installed = self
+                .run(&conn, "Resolve", &installed_args, false, &|_| {})
+                .await?;
+            let unknown = unresolved_names(&missing, &ids, &installed.packages);
+            if !unknown.is_empty() {
+                return Err(gettextrs::gettext("Package not found in the enabled software sources: ")
+                    + &unknown.join(", "));
+            }
+        }
         if ids.is_empty() {
             return Ok(Outcome::AlreadyInstalled);
         }
@@ -201,6 +243,9 @@ impl Installer {
             },
         );
         let tx_props = tx.clone();
+        // Only the signal closures keep senders: once they are unsubscribed the
+        // receiver ends instead of waiting forever.
+        drop(tx);
         let props_sub = conn.signal_subscribe(
             Some(BUS_NAME),
             Some("org.freedesktop.DBus.Properties"),
@@ -253,6 +298,9 @@ impl Installer {
         } else {
             gio::DBusCallFlags::NONE
         };
+        // The call returns only after the user answered the authentication
+        // prompt, so an interactive call must not time out.
+        let call_timeout = if interactive { i32::MAX } else { 60_000 };
         if let Err(e) = conn
             .call_future(
                 Some(BUS_NAME),
@@ -262,7 +310,7 @@ impl Installer {
                 Some(args),
                 None,
                 flags,
-                60_000,
+                call_timeout,
             )
             .await
         {
@@ -273,13 +321,28 @@ impl Installer {
 
         let mut packages = Vec::new();
         let mut error: Option<String> = None;
+        // Overall deadline for the transaction after the call was accepted.
+        let deadline_secs: u32 = if interactive { 3600 } else { 120 };
+        let deadline = glib::timeout_future_seconds(deadline_secs);
+        let mut deadline = std::pin::pin!(deadline);
         let exit = loop {
-            match rx.recv().await {
-                Ok(Signal::Package(info, id)) => packages.push((info, id)),
-                Ok(Signal::Error(details)) => error = Some(details),
-                Ok(Signal::Percent(p)) => progress((p != PERCENT_UNKNOWN).then_some(p.min(100))),
-                Ok(Signal::Finished(exit)) => break exit,
-                Err(_) => break 0,
+            let next = rx.recv();
+            let mut next = std::pin::pin!(next);
+            match futures::future::select(next.as_mut(), deadline.as_mut()).await {
+                futures::future::Either::Left((Ok(Signal::Package(info, id)), _)) => packages.push((info, id)),
+                futures::future::Either::Left((Ok(Signal::Error(details)), _)) => error = Some(details),
+                futures::future::Either::Left((Ok(Signal::Percent(p)), _)) => {
+                    progress((p != PERCENT_UNKNOWN).then_some(p.min(100)))
+                }
+                futures::future::Either::Left((Ok(Signal::Finished(exit)), _)) => break exit,
+                futures::future::Either::Left((Err(_), _)) => {
+                    error.get_or_insert_with(|| gettextrs::gettext("PackageKit stopped responding"));
+                    break 0;
+                }
+                futures::future::Either::Right(_) => {
+                    error.get_or_insert_with(|| gettextrs::gettext("PackageKit took too long"));
+                    break 0;
+                }
             }
         };
         unsubscribe();
@@ -313,6 +376,17 @@ mod tests {
         );
         assert!(pick_ids(&["tor"], &found).is_empty());
         assert_eq!(package_name("tor;1;amd64;x"), "tor");
+    }
+
+    #[test]
+    fn unknown_names_are_not_reported_as_installed() {
+        let installed = vec![(1, "tor;1;amd64;installed".to_string())];
+        let ids = vec!["obfs4proxy;1;amd64;ubuntu".to_string()];
+        assert!(unresolved_names(&["tor", "obfs4proxy"], &ids, &installed).is_empty());
+        assert_eq!(
+            unresolved_names(&["tor", "snowflake-clinet"], &ids, &installed),
+            vec!["snowflake-clinet"]
+        );
     }
 
     /// Live: asks the system's PackageKit what installing `sl` (a small

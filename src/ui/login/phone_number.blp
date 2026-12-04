@@ -1,7 +1,7 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplLoginPhoneNumber {
+template $ApsisLoginPhoneNumber {
   layout-manager: BinLayout { };
 
   notify::model => $on_notify_model() swapped;
@@ -29,7 +29,7 @@ template $PaplLoginPhoneNumber {
 
     Adw.StatusPage {
       icon-name: "user-available-symbolic";
-      title: _("Welcome to Messenger");
+      title: _("Welcome to Apsis Messenger");
 
       Adw.Clamp {
         maximum-size: 320;
@@ -38,7 +38,7 @@ template $PaplLoginPhoneNumber {
         Box {
           orientation: vertical;
 
-          $PaplPhoneNumberInput input {
+          $ApsisPhoneNumberInput input {
             activate => $on_input_activated() swapped;
           }
 

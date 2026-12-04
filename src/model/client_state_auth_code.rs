@@ -64,7 +64,10 @@ mod imp {
             // Always stop the resend countdown first.
             self.stop_code_next_type_countdown();
 
-            let code_info = obj.data().unwrap().0.code_info;
+            let Some(data) = obj.data() else {
+                return;
+            };
+            let code_info = data.0.code_info;
             if code_info.next_type.is_some() && code_info.timeout > 0 {
                 self.set_countdown(code_info.timeout);
 
@@ -141,8 +144,11 @@ impl ClientStateAuthCode {
                     // always get code 8 when we try, indicating that resending does not work.
                     // In this case, we automatically disable the resend feature.
                     self.imp().stop_code_next_type_countdown();
-                    self.data().unwrap().0.code_info.next_type = None;
-                    self.notify_data();
+                    // `data()` returns a copy: write the change back.
+                    if let Some(mut data) = self.data() {
+                        data.0.code_info.next_type = None;
+                        self.set_data(data);
+                    }
                 }
                 Err(e)
             }

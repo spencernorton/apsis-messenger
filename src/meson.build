@@ -55,7 +55,7 @@ custom_target(
   depends: resources,
   command: [
     'sh', '-c',
-    'RUSTFLAGS="${RUSTFLAGS:-} $1" "$2" build --manifest-path "$3" --target-dir "$4" $5 && cp "$6" "$7"',
+    'RUSTFLAGS="${RUSTFLAGS:-} $1" "$2" build --locked --manifest-path "$3" --target-dir "$4" $5 && cp "$6" "$7"',
     'sh',
     rustflags_str,
     cargo.full_path(),

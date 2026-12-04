@@ -7,7 +7,8 @@ Comment:
  ab48a3e (2024-06-16). The binary package bundles private shared libraries for
  patched GTK 4.22.4 (LGPL-2.1-or-later) and TDLib 1.8.71 (BSL-1.0); their
  corresponding source tarballs and patches are published alongside each release
- in upstream-source.tar.gz.
+ in upstream-source.tar.gz. Lottie sticker rendering links the system librlottie
+ and uses the rlottie Rust crate (MIT).
 
 Files: *
 Copyright:

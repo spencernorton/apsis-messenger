@@ -32,7 +32,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ChatList {
-        const NAME: &'static str = "PaplSidebarChatList";
+        const NAME: &'static str = "ApsisSidebarChatList";
         type Type = super::ChatList;
         type ParentType = gtk::Widget;
 
@@ -76,7 +76,10 @@ mod imp {
             }
 
             if let Some(handler_id) = self.marked_as_unread_handler_id.take() {
-                obj.selected_chat().unwrap().disconnect(handler_id);
+                // The previously selected chat may already be gone.
+                if let Some(previous) = obj.selected_chat() {
+                    previous.disconnect(handler_id);
+                }
             }
 
             match selected_chat {

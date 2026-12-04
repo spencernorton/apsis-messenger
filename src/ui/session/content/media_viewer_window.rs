@@ -55,7 +55,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MediaViewerWindow {
-        const NAME: &'static str = "PaplMediaViewerWindow";
+        const NAME: &'static str = "ApsisMediaViewerWindow";
         type Type = super::MediaViewerWindow;
         type ParentType = adw::Window;
 
@@ -79,9 +79,13 @@ mod imp {
                     widget.save_as().await;
                 },
             );
-            klass.install_action("media-viewer.open-external", None, |widget, _, _| {
-                widget.open_external();
-            });
+            klass.install_action_async(
+                "media-viewer.open-external",
+                None,
+                |widget, _, _| async move {
+                    widget.open_external().await;
+                },
+            );
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -188,15 +192,8 @@ impl MediaViewerWindow {
         use tdlib::enums::MessageContent::*;
         let imp = self.imp();
         imp.message.set(Some(message));
-        if message.has_timed_self_destruct() {
-            let chat = message.chat_();
-            let chat_id = chat.id();
-            let msg_id = message.id();
-            let client_id = chat.session_().client_().id();
-            utils::spawn(async move {
-                let _ = tdlib::functions::open_message_content(chat_id, msg_id, client_id).await;
-            });
-        }
+        // The viewer only opens on an explicit user action, which starts a self-destruct timer.
+        utils::report_content_opened(message);
 
         let sender = strings::message_sender(&message.sender(), true);
         let subtitle = glib::DateTime::from_unix_local(i64::from(message.date()))
@@ -312,8 +309,12 @@ impl MediaViewerWindow {
         let imp = self.imp();
         imp.loading_spinner.set_spinning(false);
         imp.local_path.replace(Some(path.to_string()));
-        self.action_set_enabled("media-viewer.save-as", true);
-        self.action_set_enabled("media-viewer.open-external", true);
+        let may_export = imp
+            .message
+            .upgrade()
+            .is_some_and(|m| utils::media_may_leave_app(&m));
+        self.action_set_enabled("media-viewer.save-as", may_export);
+        self.action_set_enabled("media-viewer.open-external", may_export);
 
         if imp.is_photo.get() {
             self.load_photo_path(path, true);
@@ -390,6 +391,9 @@ impl MediaViewerWindow {
         let Some(src_path) = self.imp().local_path.borrow().clone() else {
             return;
         };
+        if !self.export_allowed_now().await {
+            return;
+        }
         let initial_name = self.imp().suggested_name.borrow().clone();
         let dialog = gtk::FileDialog::builder()
             .title(gettext("Save Media As"))
@@ -397,6 +401,10 @@ impl MediaViewerWindow {
             .build();
 
         if let Ok(dest_file) = dialog.save_future(Some(self)).await {
+            // Permissions may have changed while the destination dialog was open.
+            if !self.export_allowed_now().await {
+                return;
+            }
             let src_file = gio::File::for_path(&src_path);
             match src_file
                 .copy_future(
@@ -427,13 +435,29 @@ impl MediaViewerWindow {
         }
     }
 
-    fn open_external(&self) {
+    async fn open_external(&self) {
         let Some(path) = self.imp().local_path.borrow().clone() else {
             return;
         };
-        let uri = gio::File::for_path(path).uri();
-        if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE) {
-            log::warn!("Failed to launch external viewer: {e}");
+        if !self.export_allowed_now().await {
+            return;
         }
+        utils::open_local_file(self, &path);
+    }
+
+    /// Current permission from TDLib, not the value cached when the message loaded.
+    /// Tells the user when the media is protected.
+    async fn export_allowed_now(&self) -> bool {
+        let message = self.imp().message.upgrade();
+        let allowed = match message {
+            Some(m) => utils::media_may_leave_app_now(&m).await,
+            None => false,
+        };
+        if !allowed {
+            self.imp().toast_overlay.add_toast(adw::Toast::new(&gettext(
+                "This content is protected and cannot be saved or opened outside the app",
+            )));
+        }
+        allowed
     }
 }

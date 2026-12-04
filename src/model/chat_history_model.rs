@@ -15,6 +15,12 @@ use thiserror::Error;
 use crate::model;
 
 const MAX_CACHED_HISTORY_MESSAGES: usize = 450;
+/// While the user reads away from the newest message, arriving messages are not allowed to
+/// push the rows they read out of the window until the window has grown this large.
+const MAX_CACHED_HISTORY_MESSAGES_READING_BACK: usize = MAX_CACHED_HISTORY_MESSAGES * 2;
+/// Consecutive older pages that brought nothing older before the top counts as reached
+/// (TDLib may answer a first request with only the message asked from while it fetches more).
+const EMPTY_PAGES_FOR_START: u8 = 2;
 
 /// TDLib's `forum_topic_id` of a forum's General topic.
 pub(crate) const GENERAL_FORUM_TOPIC_ID: i64 = 1;
@@ -37,6 +43,14 @@ pub(crate) enum ChatHistoryError {
     AlreadyLoading,
     #[error("TDLib error: {0:?}")]
     Tdlib(tdlib::types::Error),
+}
+
+/// `children[parent]` = ids of the loaded messages replying directly to `parent`, and every
+/// loaded message's position in `raw_messages` (newest first).
+#[derive(Debug, Default)]
+pub(crate) struct ReplyIndex {
+    children: HashMap<i64, Vec<i64>>,
+    position: HashMap<i64, usize>,
 }
 
 fn is_album_eligible(msg: &model::Message) -> bool {
@@ -70,6 +84,18 @@ mod imp {
         /// Newly arrived live message IDs awaiting one-shot entrance animation.
         pub(super) pending_animate_ids: RefCell<HashSet<i64>>,
         pub(super) list: RefCell<VecDeque<model::ChatHistoryItem>>,
+        /// `chat` signal handlers, disconnected on dispose.
+        pub(super) handlers: RefCell<Vec<glib::SignalHandlerId>>,
+        /// Bumped whenever a load in flight stops owning the loading state.
+        pub(super) load_generation: Cell<u64>,
+        /// Thread filters (0 = whole chat) whose oldest message is loaded.
+        pub(super) reached_start: RefCell<HashSet<i64>>,
+        pub(super) no_older_streak: Cell<u8>,
+        pub(super) no_newer_streak: Cell<u8>,
+        /// The view is scrolled away from the newest message.
+        pub(super) reading_back: Cell<bool>,
+        /// Reply children index of `raw_messages`, built on demand.
+        pub(super) reply_index: RefCell<Option<ReplyIndex>>,
     }
 
     #[glib::object_subclass]
@@ -90,11 +116,17 @@ mod imp {
         }
 
         fn property(&self, _id: usize, pspec: &glib::ParamSpec) -> glib::Value {
-            let obj = self.obj();
-
             match pspec.name() {
-                "chat" => obj.chat().to_value(),
+                "chat" => self.chat.upgrade().to_value(),
                 _ => unimplemented!(),
+            }
+        }
+
+        fn dispose(&self) {
+            if let Some(chat) = self.chat.upgrade() {
+                for handler_id in self.handlers.borrow_mut().drain(..) {
+                    chat.disconnect(handler_id);
+                }
             }
         }
     }
@@ -123,23 +155,44 @@ glib::wrapper! {
         @implements gio::ListModel;
 }
 
+/// History pages requested since start (QA and diagnostics: a loop shows as a count
+/// that keeps rising while nothing scrolls).
+pub(crate) static HISTORY_PAGE_REQUESTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 impl ChatHistoryModel {
     pub(crate) fn new(chat: &model::Chat) -> Self {
         let obj: ChatHistoryModel = glib::Object::new();
 
         obj.imp().chat.set(Some(chat));
 
-        chat.connect_new_message(clone!(@weak obj => move |_, message| {
+        let new_handler = chat.connect_new_message(clone!(@weak obj => move |chat, message| {
+            let replacing = chat.replacing_message_id();
+            if replacing != 0 && obj.replace_message(replacing, message.clone()) {
+                return;
+            }
             // Do not create a timeline discontinuity if detached on an old slice (#445)
             if !obj.has_unloaded_newer() {
                 obj.push_front(message);
             }
         }));
-        chat.connect_deleted_message(clone!(@weak obj => move |_, message| {
+        let deleted_handler = chat.connect_deleted_message(clone!(@weak obj => move |chat, message| {
+            // A pending message being confirmed is swapped by `replace_message`.
+            if chat.replacing_message_id() == message.id() && obj.contains_raw(message.id()) {
+                return;
+            }
             obj.remove(message);
         }));
+        obj.imp()
+            .handlers
+            .replace(vec![new_handler, deleted_handler]);
 
         obj
+    }
+
+    /// Messages loaded (an album's photos count one by one; rows do not).
+    pub(crate) fn loaded_message_count(&self) -> usize {
+        self.imp().raw_messages.borrow().len()
     }
 
     pub(crate) fn has_unloaded_newer(&self) -> bool {
@@ -153,8 +206,71 @@ impl ChatHistoryModel {
     pub(crate) fn set_thread_filter(&self, thread_id: i64) {
         let imp = self.imp();
         if imp.thread_filter.replace(thread_id) != thread_id {
-            // A page still on its way belongs to the old filter and must not hold up the new one.
+            // A page still on its way belongs to the old filter and must not hold up the
+            // new one: its answer is dropped, and it no longer owns the loading flag.
+            imp.load_generation.set(imp.load_generation.get().wrapping_add(1));
             imp.is_loading.set(false);
+            imp.no_older_streak.set(0);
+            imp.no_newer_streak.set(0);
+            // The window belongs to one topic: trimming a window that mixes topics would
+            // drop the newly selected topic's page (it is the newest), and "start reached"
+            // or "newer unloaded" knowledge about the old topic says nothing about this one.
+            imp.raw_messages.borrow_mut().clear();
+            imp.single_item_cache.borrow_mut().clear();
+            imp.album_item_cache.borrow_mut().clear();
+            imp.reached_start.borrow_mut().clear();
+            imp.has_unloaded_newer.set(false);
+            self.rebuild_and_emit();
+        }
+    }
+
+    /// One page of the whole chat (`thread_id` 0) or of a forum topic, from `from_id` on.
+    async fn fetch_page(
+        chat: &model::Chat,
+        thread_id: i64,
+        from_id: i64,
+        offset: i32,
+        limit: i32,
+    ) -> Result<Vec<model::Message>, tdlib::types::Error> {
+        if thread_id == 0 {
+            let client_id = chat.session_().client_().id();
+            let tdlib::enums::Messages::Messages(data) =
+                tdlib::functions::get_chat_history(chat.id(), from_id, offset, limit, false, client_id)
+                    .await?;
+            return Ok(data
+                .messages
+                .into_iter()
+                .flatten()
+                .map(|td_m| chat.upsert_td_message(td_m))
+                .collect());
+        }
+        let client_id = chat.session_().client_().id();
+        let tdlib::enums::Messages::Messages(data) = tdlib::functions::get_forum_topic_history(
+            chat.id(),
+            thread_id as i32,
+            from_id,
+            offset,
+            limit,
+            client_id,
+        )
+        .await?;
+        Ok(data
+            .messages
+            .into_iter()
+            .flatten()
+            .map(|td_m| chat.upsert_td_message(td_m))
+            .collect())
+    }
+
+    /// Tells the model whether the view is scrolled away from the newest message. While it
+    /// is, arriving messages never evict the older rows being read; the window is trimmed
+    /// once the view is back at the newest message.
+    pub(crate) fn set_reading_back(&self, reading_back: bool) {
+        let imp = self.imp();
+        if imp.reading_back.replace(reading_back) == reading_back || reading_back {
+            return;
+        }
+        if self.trim_cache_around(None) {
             self.rebuild_and_emit();
         }
     }
@@ -172,6 +288,24 @@ impl ChatHistoryModel {
         out
     }
 
+    /// Starts a load: marks the model loading and returns the generation that owns the flag.
+    fn begin_load(&self) -> u64 {
+        let imp = self.imp();
+        imp.is_loading.set(true);
+        imp.load_generation.get()
+    }
+
+    /// Ends a load started with `begin_load`. False when something else took over the
+    /// loading state meanwhile (the filter changed): then the answer must be dropped.
+    fn finish_load(&self, generation: u64) -> bool {
+        let imp = self.imp();
+        if imp.load_generation.get() != generation {
+            return false;
+        }
+        imp.is_loading.set(false);
+        true
+    }
+
     /// Loads older messages from this chat history (or active forum topic thread).
     pub(crate) async fn load_older_messages(&self, limit: i32) -> Result<bool, ChatHistoryError> {
         let imp = self.imp();
@@ -181,9 +315,13 @@ impl ChatHistoryModel {
         }
 
         let thread_id = imp.thread_filter.get();
-        if thread_id == PENDING_TOPIC {
+        if thread_id == PENDING_TOPIC || imp.reached_start.borrow().contains(&thread_id) {
             return Ok(false);
         }
+        let Some(chat) = imp.chat.upgrade() else {
+            return Ok(false);
+        };
+        HISTORY_PAGE_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let oldest_message_id = imp
             .raw_messages
             .borrow()
@@ -193,9 +331,8 @@ impl ChatHistoryModel {
             .map(|m| m.id())
             .unwrap_or_default();
 
-        imp.is_loading.set(true);
+        let generation = self.begin_load();
 
-        let chat = self.chat();
         let result = if thread_id != 0 {
             let client_id = chat.session_().client_().id();
             tdlib::functions::get_forum_topic_history(
@@ -218,16 +355,31 @@ impl ChatHistoryModel {
             chat.get_chat_history(oldest_message_id, limit).await
         };
 
-        imp.is_loading.set(false);
+        if !self.finish_load(generation) {
+            return Ok(false);
+        }
 
         let messages = result.map_err(ChatHistoryError::Tdlib)?;
 
+        // TDLib answers from the given message on: a page with nothing older than the oldest
+        // loaded message has no more history (twice in a row, as a first answer may be partial).
+        let brought_older = page_has_older(oldest_message_id, messages.iter().map(model::Message::id));
+        if brought_older {
+            imp.no_older_streak.set(0);
+        } else {
+            let streak = imp.no_older_streak.get().saturating_add(1);
+            imp.no_older_streak.set(streak);
+            if streak >= EMPTY_PAGES_FOR_START {
+                imp.reached_start.borrow_mut().insert(thread_id);
+            }
+        }
         if messages.is_empty() {
+            imp.reached_start.borrow_mut().insert(thread_id);
             return Ok(false);
         }
 
         self.append(messages);
-        Ok(true)
+        Ok(brought_older)
     }
 
     /// Random-access bidirectional slice load centered on `anchor_message_id` (#445).
@@ -244,9 +396,11 @@ impl ChatHistoryModel {
         if imp.is_loading.get() {
             return Err(ChatHistoryError::AlreadyLoading);
         }
+        let Some(chat) = imp.chat.upgrade() else {
+            return Ok(false);
+        };
 
-        imp.is_loading.set(true);
-        let chat = self.chat();
+        let generation = self.begin_load();
         let client_id = chat.session_().client_().id();
         let hw = half_window.clamp(10, 45);
 
@@ -268,7 +422,7 @@ impl ChatHistoryModel {
                 .map(|td_m| chat.upsert_td_message(td_m))
                 .collect(),
             Err(e) => {
-                imp.is_loading.set(false);
+                self.finish_load(generation);
                 return Err(ChatHistoryError::Tdlib(e));
             }
         };
@@ -279,16 +433,19 @@ impl ChatHistoryModel {
             }
         }
 
-        imp.is_loading.set(false);
+        if !self.finish_load(generation) {
+            return Ok(false);
+        }
 
         if slice_msgs.is_empty() {
             return Ok(false);
         }
 
-        {
-            let mut raw = imp.raw_messages.borrow_mut();
-            raw.clear();
-        }
+        imp.raw_messages.borrow_mut().clear();
+        imp.single_item_cache.borrow_mut().clear();
+        imp.album_item_cache.borrow_mut().clear();
+        imp.reached_start.borrow_mut().clear();
+        imp.no_older_streak.set(0);
         for m in slice_msgs {
             self.insert_raw_sorted(m);
         }
@@ -302,6 +459,7 @@ impl ChatHistoryModel {
         let chat_latest_id = chat.last_message().map(|m| m.id()).unwrap_or(0);
         imp.has_unloaded_newer
             .set(chat_latest_id > 0 && newest_loaded_id > 0 && newest_loaded_id < chat_latest_id);
+        imp.no_newer_streak.set(0);
 
         self.trim_cache_around(Some(anchor_message_id));
         self.rebuild_and_emit();
@@ -317,46 +475,65 @@ impl ChatHistoryModel {
         if imp.is_loading.get() {
             return Err(ChatHistoryError::AlreadyLoading);
         }
+        let Some(chat) = imp.chat.upgrade() else {
+            return Ok(false);
+        };
+        HISTORY_PAGE_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let Some(newest_id) = imp.raw_messages.borrow().first().map(model::Message::id) else {
+        let thread_id = imp.thread_filter.get();
+        if thread_id == PENDING_TOPIC {
+            return Ok(false);
+        }
+        let Some(newest_id) = imp
+            .raw_messages
+            .borrow()
+            .iter()
+            .find(|m| message_in_thread(thread_id, m))
+            .map(model::Message::id)
+        else {
             imp.has_unloaded_newer.set(false);
             return Ok(false);
         };
 
-        imp.is_loading.set(true);
-        let chat = self.chat();
-        let client_id = chat.session_().client_().id();
+        let generation = self.begin_load();
         let lim = limit.clamp(10, 40);
 
-        let res = tdlib::functions::get_chat_history(
-            chat.id(),
-            newest_id,
-            -lim,
-            lim + 1,
-            false,
-            client_id,
-        )
-        .await;
-        imp.is_loading.set(false);
+        let res = Self::fetch_page(&chat, thread_id, newest_id, -lim, lim + 1).await;
+        if !self.finish_load(generation) {
+            return Ok(false);
+        }
 
-        let tdlib::enums::Messages::Messages(data) = res.map_err(ChatHistoryError::Tdlib)?;
+        let page = res.map_err(ChatHistoryError::Tdlib)?;
         let mut added_newer = 0usize;
-        for td_m in data.messages.into_iter().flatten() {
-            if td_m.id > newest_id {
+        for m in page {
+            if m.id() > newest_id {
                 added_newer += 1;
             }
-            let m = chat.upsert_td_message(td_m);
             self.insert_raw_sorted(m);
         }
 
         let new_top = imp
             .raw_messages
             .borrow()
-            .first()
+            .iter()
+            .find(|m| message_in_thread(thread_id, m))
             .map(model::Message::id)
             .unwrap_or(0);
         let chat_latest_id = chat.last_message().map(|m| m.id()).unwrap_or(0);
-        if added_newer == 0 || (chat_latest_id > 0 && new_top >= chat_latest_id) {
+        // Detached until the newest message is loaded. A page with nothing newer is no proof
+        // of that (TDLib may answer partially), so it only counts after repeating.
+        if added_newer == 0 {
+            let streak = imp.no_newer_streak.get().saturating_add(1);
+            imp.no_newer_streak.set(streak);
+            if streak >= EMPTY_PAGES_FOR_START {
+                imp.has_unloaded_newer.set(false);
+            }
+        } else {
+            imp.no_newer_streak.set(0);
+        }
+        // The chat's latest message may belong to another topic: inside a topic only the
+        // repeated empty page proves the tail is reached.
+        if thread_id == 0 && (chat_latest_id == 0 || new_top >= chat_latest_id) {
             imp.has_unloaded_newer.set(false);
         }
 
@@ -371,22 +548,27 @@ impl ChatHistoryModel {
         if imp.is_loading.get() {
             return Err(ChatHistoryError::AlreadyLoading);
         }
-        imp.is_loading.set(true);
-        let filter = imp.thread_filter.get();
-        let chat = self.chat();
-        let latest = chat.get_chat_history(0, 35).await;
-        // A topic chosen meanwhile owns the cache and the loading flag (set_thread_filter reset it).
-        if imp.thread_filter.get() != filter {
+        let Some(chat) = imp.chat.upgrade() else {
+            return Ok(());
+        };
+        let thread_id = imp.thread_filter.get();
+        if thread_id == PENDING_TOPIC {
             return Ok(());
         }
-        imp.is_loading.set(false);
+        let generation = self.begin_load();
+        let latest = Self::fetch_page(&chat, thread_id, 0, 0, 35).await;
+        // A topic chosen meanwhile owns the cache and the loading flag (set_thread_filter reset it).
+        if !self.finish_load(generation) {
+            return Ok(());
+        }
 
         let msgs = latest.map_err(ChatHistoryError::Tdlib)?;
         imp.has_unloaded_newer.set(false);
-        {
-            let mut raw = imp.raw_messages.borrow_mut();
-            raw.clear();
-        }
+        imp.raw_messages.borrow_mut().clear();
+        imp.single_item_cache.borrow_mut().clear();
+        imp.album_item_cache.borrow_mut().clear();
+        imp.reached_start.borrow_mut().clear();
+        imp.no_older_streak.set(0);
         for m in msgs {
             self.insert_raw_sorted(m);
         }
@@ -395,11 +577,14 @@ impl ChatHistoryModel {
         Ok(())
     }
 
-    fn trim_cache_around(&self, preserve_id: Option<i64>) {
+    /// Keeps the window of loaded messages within its ceiling, dropping the ones farthest
+    /// from `preserve_id` (or, with none, the oldest). Returns whether anything was dropped.
+    fn trim_cache_around(&self, preserve_id: Option<i64>) -> bool {
         let imp = self.imp();
         let mut raw = imp.raw_messages.borrow_mut();
-        if raw.len() <= MAX_CACHED_HISTORY_MESSAGES {
-            return;
+        let len = raw.len();
+        if len <= MAX_CACHED_HISTORY_MESSAGES {
+            return false;
         }
 
         if let Some(anchor) = preserve_id {
@@ -410,31 +595,47 @@ impl ChatHistoryModel {
                 if start > 0 {
                     imp.has_unloaded_newer.set(true);
                 }
+                if end < raw.len() {
+                    imp.reached_start.borrow_mut().clear();
+                }
                 *raw = raw[start..end].to_vec();
             } else {
                 raw.truncate(MAX_CACHED_HISTORY_MESSAGES);
+                imp.reached_start.borrow_mut().clear();
             }
-        } else if !imp.has_unloaded_newer.get() {
-            // At live tail: drop oldest items beyond MAX_CACHED_HISTORY_MESSAGES
-            raw.truncate(MAX_CACHED_HISTORY_MESSAGES);
-        } else {
-            // Moving toward newer while detached: drop oldest tail items
-            raw.truncate(MAX_CACHED_HISTORY_MESSAGES);
+            return true;
         }
 
-        let live_ids: HashSet<i64> = raw.iter().map(model::Message::id).collect();
-        drop(raw);
-        imp.single_item_cache
-            .borrow_mut()
-            .retain(|id, _| live_ids.contains(id));
-        imp.album_item_cache
-            .borrow_mut()
-            .retain(|(_, ids), _| ids.iter().any(|id| live_ids.contains(id)));
+        // Dropping the oldest messages would pull the rows out from under a reader of
+        // older history: tolerate a bigger window until the view is back at the bottom.
+        if imp.reading_back.get() && len <= MAX_CACHED_HISTORY_MESSAGES_READING_BACK {
+            return false;
+        }
+        raw.truncate(MAX_CACHED_HISTORY_MESSAGES);
+        imp.reached_start.borrow_mut().clear();
+        true
+    }
+
+    /// After an older page: a window over its ceiling drops its newest messages (far from
+    /// the rows being read) and is then detached from the live tail, which
+    /// `load_newer_messages` re-attaches.
+    fn trim_newest_beyond_ceiling(&self) -> bool {
+        let imp = self.imp();
+        let mut raw = imp.raw_messages.borrow_mut();
+        let excess = raw.len().saturating_sub(MAX_CACHED_HISTORY_MESSAGES);
+        if excess == 0 {
+            return false;
+        }
+        raw.drain(..excess);
+        imp.has_unloaded_newer.set(true);
+        imp.no_newer_streak.set(0);
+        true
     }
 
     fn rebuild_and_emit(&self) {
         let imp = self.imp();
         let thread_id = imp.thread_filter.get();
+        imp.reply_index.replace(None);
 
         let filtered: Vec<model::Message> = imp
             .raw_messages
@@ -448,6 +649,8 @@ impl ChatHistoryModel {
         let mut msg_items: Vec<model::ChatHistoryItem> = Vec::with_capacity(filtered.len());
         let mut single_cache = imp.single_item_cache.borrow_mut();
         let mut album_cache = imp.album_item_cache.borrow_mut();
+        let mut used_single: HashSet<i64> = HashSet::new();
+        let mut used_album: HashSet<(i64, Vec<i64>)> = HashSet::new();
 
         let mut i = 0;
         while i < filtered.len() {
@@ -469,26 +672,43 @@ impl ChatHistoryModel {
                     // Chronological order inside the mosaic (oldest first -> top-left of grid)
                     group.reverse();
                     let sig: Vec<i64> = group.iter().map(model::Message::id).collect();
-                    let item = album_cache
-                        .entry((album_id, sig))
-                        .or_insert_with(|| model::ChatHistoryItem::for_album(group))
-                        .clone();
+                    let key = (album_id, sig);
+                    // A cached item over message objects since replaced would show stale rows.
+                    let item = match album_cache.get(&key) {
+                        Some(item) if item.album_messages() == Some(group.as_slice()) => {
+                            item.clone()
+                        }
+                        _ => {
+                            let item = model::ChatHistoryItem::for_album(group);
+                            album_cache.insert(key.clone(), item.clone());
+                            item
+                        }
+                    };
+                    used_album.insert(key);
                     msg_items.push(item);
                     i = j;
                     continue;
                 }
             }
-            let item = single_cache
-                .entry(first.id())
-                .or_insert_with(|| model::ChatHistoryItem::for_message(first.clone()))
-                .clone();
+            let item = match single_cache.get(&first.id()) {
+                Some(item) if item.message() == Some(first) => item.clone(),
+                _ => {
+                    let item = model::ChatHistoryItem::for_message(first.clone());
+                    single_cache.insert(first.id(), item.clone());
+                    item
+                }
+            };
+            used_single.insert(first.id());
             msg_items.push(item);
             i += 1;
         }
+        single_cache.retain(|id, _| used_single.contains(id));
+        album_cache.retain(|key, _| used_album.contains(key));
 
         // Step 2: Insert day dividers (remember `msg_items` is newest-first, so divider sits AFTER the oldest item of each day)
         let mut new_list: VecDeque<model::ChatHistoryItem> = VecDeque::with_capacity(msg_items.len() + 8);
         let mut div_cache = imp.divider_cache.borrow_mut();
+        let mut used_dividers: HashSet<(i32, i32, i32)> = HashSet::new();
 
         for idx in 0..msg_items.len() {
             let curr = &msg_items[idx];
@@ -505,10 +725,12 @@ impl ChatHistoryModel {
                         .entry(curr_ymd)
                         .or_insert_with(|| model::ChatHistoryItem::for_day_divider(curr_ts))
                         .clone();
+                    used_dividers.insert(curr_ymd);
                     new_list.push_back(div);
                 }
             }
         }
+        div_cache.retain(|ymd, _| used_dividers.contains(ymd));
 
         drop(single_cache);
         drop(album_cache);
@@ -609,6 +831,33 @@ impl ChatHistoryModel {
         raw.insert(pos, msg);
     }
 
+    fn contains_raw(&self, message_id: i64) -> bool {
+        self.imp()
+            .raw_messages
+            .borrow()
+            .iter()
+            .any(|m| m.id() == message_id)
+    }
+
+    /// Swaps a sent message's pending copy for the server's confirmed one in a single
+    /// list update, so the row stays put and its entrance carries on instead of
+    /// replaying. Returns false when the pending copy is not loaded here.
+    fn replace_message(&self, old_id: i64, message: model::Message) -> bool {
+        {
+            let mut raw = self.imp().raw_messages.borrow_mut();
+            let Some(pos) = raw.iter().position(|m| m.id() == old_id) else {
+                return false;
+            };
+            raw.remove(pos);
+        }
+        self.imp().single_item_cache.borrow_mut().remove(&old_id);
+        let new_key = crate::ui::motion::entrance_key(&message);
+        crate::ui::motion::carry_entrance((new_key.0, new_key.1, old_id), new_key);
+        self.insert_raw_sorted(message);
+        self.rebuild_and_emit();
+        true
+    }
+
     fn push_front(&self, message: model::Message) {
         let msg_id = message.id();
         {
@@ -631,6 +880,7 @@ impl ChatHistoryModel {
         for message in messages {
             self.insert_raw_sorted(message);
         }
+        self.trim_newest_beyond_ceiling();
         self.rebuild_and_emit();
     }
 
@@ -648,37 +898,37 @@ impl ChatHistoryModel {
         }
     }
 
-    pub(crate) fn chat(&self) -> model::Chat {
-        self.imp().chat.upgrade().unwrap()
-    }
-
     /// Collects all loaded messages in this chat that reply directly or transitively
     /// to `root_message_id`, returned in chronological (oldest-first) order.
     pub(crate) fn reply_chain_for(&self, root_message_id: i64) -> Vec<model::Message> {
-        let chat_id = self.chat().id();
-        let raw = self.imp().raw_messages.borrow();
-        let pairs: Vec<(i64, Option<i64>)> = raw
-            .iter()
-            .rev()
-            .map(|msg| {
-                let parent_id = msg.reply_to().and_then(|r| match r.0 {
-                    tdlib::enums::MessageReplyTo::Message(ref m)
-                        if m.chat_id == chat_id && m.message_id != 0 =>
-                    {
-                        Some(m.message_id)
-                    }
-                    _ => None,
-                });
-                (msg.id(), parent_id)
-            })
-            .collect();
-        let chain_ids: HashSet<i64> = collect_reply_chain_ids(root_message_id, &pairs)
+        let imp = self.imp();
+        let raw = imp.raw_messages.borrow();
+        let mut index = imp.reply_index.borrow_mut();
+        let index = index.get_or_insert_with(|| {
+            let chat_id = imp.chat.upgrade().map_or(0, |c| c.id());
+            build_reply_index(
+                raw.iter().enumerate().map(|(pos, msg)| {
+                    let parent_id = msg.reply_to().and_then(|r| match r.0 {
+                        tdlib::enums::MessageReplyTo::Message(ref m)
+                            if m.chat_id == chat_id && m.message_id != 0 =>
+                        {
+                            Some(m.message_id)
+                        }
+                        _ => None,
+                    });
+                    (msg.id(), parent_id, pos)
+                }),
+            )
+        });
+        let mut positions: Vec<usize> = collect_reply_chain_ids(root_message_id, &index.children)
             .into_iter()
+            .filter_map(|id| index.position.get(&id).copied())
             .collect();
-        raw.iter()
-            .rev()
-            .filter(|m| chain_ids.contains(&m.id()))
-            .cloned()
+        // `raw` is newest first.
+        positions.sort_unstable_by(|a, b| b.cmp(a));
+        positions
+            .into_iter()
+            .filter_map(|pos| raw.get(pos).cloned())
             .collect()
     }
 
@@ -726,22 +976,39 @@ pub(crate) struct LocalReplySummary {
     pub(crate) latest_date: i32,
 }
 
-/// Given chronological `(message_id, reply_to_message_id)` pairs, returns IDs of all
-/// messages that directly or transitively reply to `root_id`, preserving chronological order.
-fn collect_reply_chain_ids(root_id: i64, chronological_pairs: &[(i64, Option<i64>)]) -> Vec<i64> {
+/// Whether a page of history (TDLib answers from the given message on) holds anything
+/// older than `oldest_loaded` (0 = nothing loaded yet).
+fn page_has_older(oldest_loaded: i64, mut ids: impl Iterator<Item = i64>) -> bool {
+    oldest_loaded == 0 || ids.any(|id| id < oldest_loaded)
+}
+
+/// Builds the reply index from `(message_id, reply_to_message_id, position)` triples.
+fn build_reply_index(messages: impl Iterator<Item = (i64, Option<i64>, usize)>) -> ReplyIndex {
+    let mut index = ReplyIndex::default();
+    for (id, parent, pos) in messages {
+        index.position.insert(id, pos);
+        if let Some(parent) = parent {
+            index.children.entry(parent).or_default().push(id);
+        }
+    }
+    index
+}
+
+/// Ids of all messages that directly or transitively reply to `root_id` (unordered).
+fn collect_reply_chain_ids(root_id: i64, children: &HashMap<i64, Vec<i64>>) -> Vec<i64> {
     if root_id == 0 {
         return Vec::new();
     }
-    let mut in_chain = HashSet::new();
-    in_chain.insert(root_id);
+    let mut seen = HashSet::new();
+    seen.insert(root_id);
     let mut result = Vec::new();
-    for &(id, parent) in chronological_pairs {
-        if id == root_id {
-            continue;
-        }
-        if parent.is_some_and(|p| in_chain.contains(&p)) {
-            in_chain.insert(id);
-            result.push(id);
+    let mut queue = VecDeque::from([root_id]);
+    while let Some(id) = queue.pop_front() {
+        for &child in children.get(&id).into_iter().flatten() {
+            if seen.insert(child) {
+                result.push(child);
+                queue.push_back(child);
+            }
         }
     }
     result
@@ -768,8 +1035,9 @@ mod tests {
     }
 
     #[test]
-    fn reply_chain_collects_direct_and_transitive_replies_in_order() {
-        let pairs = [
+    fn reply_chain_collects_direct_and_transitive_replies() {
+        // (id, replies to); position is irrelevant here.
+        let msgs = [
             (10, None),
             (11, Some(10)),
             (12, None),
@@ -778,8 +1046,32 @@ mod tests {
             (15, Some(10)),
             (16, Some(13)),
         ];
-        assert_eq!(collect_reply_chain_ids(10, &pairs), vec![11, 13, 15, 16]);
-        assert_eq!(collect_reply_chain_ids(12, &pairs), vec![14]);
-        assert_eq!(collect_reply_chain_ids(16, &pairs), Vec::<i64>::new());
+        let index = build_reply_index(msgs.iter().enumerate().map(|(i, &(id, p))| (id, p, i)));
+        let sorted = |root| {
+            let mut ids = collect_reply_chain_ids(root, &index.children);
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(sorted(10), vec![11, 13, 15, 16]);
+        assert_eq!(sorted(12), vec![14]);
+        assert_eq!(sorted(16), Vec::<i64>::new());
+        assert_eq!(sorted(0), Vec::<i64>::new());
+        assert_eq!(index.position[&13], 3);
+    }
+
+    #[test]
+    fn a_page_of_only_the_oldest_loaded_message_has_nothing_older() {
+        assert!(page_has_older(0, std::iter::empty()));
+        assert!(page_has_older(500, [500, 400, 300].into_iter()));
+        assert!(!page_has_older(500, [500].into_iter()));
+        assert!(!page_has_older(500, std::iter::empty()));
+    }
+
+    #[test]
+    fn reply_cycles_terminate() {
+        let index = build_reply_index([(1, Some(2), 0), (2, Some(1), 1)].into_iter());
+        let mut ids = collect_reply_chain_ids(1, &index.children);
+        ids.sort_unstable();
+        assert_eq!(ids, vec![2]);
     }
 }

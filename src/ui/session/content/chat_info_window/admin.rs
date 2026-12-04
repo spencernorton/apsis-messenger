@@ -1,5 +1,35 @@
 use super::*;
 
+const AUTO_DELETE_SECONDS: [i32; 5] = [0, 86_400, 604_800, 2_592_000, 31_536_000];
+
+fn auto_delete_labels() -> Vec<String> {
+    vec![
+        gettext("Off"),
+        gettext("1 Day"),
+        gettext("1 Week"),
+        gettext("1 Month"),
+        gettext("1 Year"),
+    ]
+}
+
+fn auto_delete_preset_index(seconds: i32) -> Option<usize> {
+    AUTO_DELETE_SECONDS.iter().position(|&value| value == seconds)
+}
+
+fn auto_delete_custom_label(seconds: i32) -> String {
+    let (count, unit) = if seconds % 86_400 == 0 {
+        (seconds / 86_400, gettext("days"))
+    } else if seconds % 3_600 == 0 {
+        (seconds / 3_600, gettext("hours"))
+    } else {
+        (seconds / 60, gettext("minutes"))
+    };
+    gettext_f(
+        "Custom ({count} {unit})",
+        &[("count", &count.to_string()), ("unit", &unit)],
+    )
+}
+
 impl ChatInfoWindow {
     pub(super) fn current_user_can_admin(&self) -> bool {
         let Some(chat) = self.chat() else {
@@ -16,6 +46,15 @@ impl ChatInfoWindow {
                 tdlib::enums::ChatMemberStatus::Creator(_)
                     | tdlib::enums::ChatMemberStatus::Administrator(_)
             ),
+            _ => false,
+        }
+    }
+
+    /// Whether the current user may ban and restrict members.
+    fn can_restrict_members(&self) -> bool {
+        match self.own_member_status() {
+            Some(tdlib::enums::ChatMemberStatus::Creator(_)) => true,
+            Some(tdlib::enums::ChatMemberStatus::Administrator(a)) => a.rights.can_restrict_members,
             _ => false,
         }
     }
@@ -67,13 +106,9 @@ impl ChatInfoWindow {
         }));
         imp.info_list.append(&description_row);
 
-        let auto_delete_model = gtk::StringList::new(&[
-            "Off",
-            "1 Day (86400s)",
-            "1 Week (604800s)",
-            "1 Month (2592000s)",
-            "1 Year (31536000s)",
-        ]);
+        let auto_delete_labels = auto_delete_labels();
+        let auto_delete_refs: Vec<&str> = auto_delete_labels.iter().map(String::as_str).collect();
+        let auto_delete_model = gtk::StringList::new(&auto_delete_refs);
         let auto_delete_row = adw::ComboRow::builder()
             .title(gettext("Auto-Delete Timer"))
             .subtitle(gettext("Automatically delete new messages after this time"))
@@ -104,55 +139,93 @@ impl ChatInfoWindow {
     }
 
     pub(super) fn wire_auto_delete_row(&self, combo: &adw::ComboRow, chat: &model::Chat) {
-        const AUTO_DELETE_SECONDS: [i32; 5] = [0, 86_400, 604_800, 2_592_000, 31_536_000];
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
         let applying = Rc::new(Cell::new(false));
+        // The entry the row shows for what the server has; a failed change goes back to it.
+        let confirmed = Rc::new(Cell::new(0u32));
+        // The latest preset the user picked and whether a request is running: changes
+        // are sent one at a time so a quick revert is never lost.
+        let wanted = Rc::new(Cell::new(0u32));
+        let in_flight = Rc::new(Cell::new(false));
 
         combo.connect_notify_local(
             Some("selected"),
-            clone!(@weak self as obj, @weak combo, @strong applying => move |_, _| {
+            clone!(@weak self as obj, @weak combo, @strong applying, @strong confirmed, @strong wanted, @strong in_flight => move |_, _| {
                 if applying.get() {
                     return;
                 }
-                let Some(&seconds) = AUTO_DELETE_SECONDS.get(combo.selected() as usize) else {
+                let selected = combo.selected();
+                // Entries past the presets stand for a custom time set elsewhere.
+                if AUTO_DELETE_SECONDS.get(selected as usize).is_none() {
                     return;
-                };
-                utils::spawn(clone!(@weak obj => async move {
-                    match tdlib::functions::set_chat_message_auto_delete_time(
-                        chat_id,
-                        seconds,
-                        client_id,
-                    )
-                    .await
-                    {
-                        Ok(()) => {
-                            obj.imp()
-                                .toast_overlay
-                                .add_toast(adw::Toast::new(&gettext("Auto-delete timer updated")));
+                }
+                wanted.set(selected);
+                if in_flight.get() || selected == confirmed.get() {
+                    return;
+                }
+                in_flight.set(true);
+                utils::spawn(clone!(@weak obj, @weak combo, @strong applying, @strong confirmed, @strong wanted, @strong in_flight => async move {
+                    while wanted.get() != confirmed.get() {
+                        let choice = wanted.get();
+                        let Some(&seconds) = AUTO_DELETE_SECONDS.get(choice as usize) else {
+                            wanted.set(confirmed.get());
+                            break;
+                        };
+                        match tdlib::functions::set_chat_message_auto_delete_time(
+                            chat_id,
+                            seconds,
+                            client_id,
+                        )
+                        .await
+                        {
+                            Ok(()) => {
+                                confirmed.set(choice);
+                                obj.imp()
+                                    .toast_overlay
+                                    .add_toast(adw::Toast::new(&gettext("Auto-delete timer updated")));
+                            }
+                            Err(e) => {
+                                wanted.set(confirmed.get());
+                                obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                                    &gettext_f(
+                                        "Could not set auto-delete timer: {error}",
+                                        &[("error", &e.message)],
+                                    ),
+                                ));
+                                break;
+                            }
                         }
-                        Err(e) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(
-                                &gettext_f(
-                                    "Could not set auto-delete timer: {error}",
-                                    &[("error", &e.message)],
-                                ),
-                            ));
-                        }
+                    }
+                    in_flight.set(false);
+                    if combo.selected() != confirmed.get() {
+                        applying.set(true);
+                        combo.set_selected(confirmed.get());
+                        applying.set(false);
                     }
                 }));
             }),
         );
 
-        utils::spawn(clone!(@weak combo, @strong applying => async move {
+        utils::spawn(clone!(@weak combo, @strong applying, @strong confirmed, @strong wanted => async move {
             if let Ok(tdlib::enums::Chat::Chat(current)) =
                 tdlib::functions::get_chat(chat_id, client_id).await
             {
-                let index = AUTO_DELETE_SECONDS
-                    .iter()
-                    .position(|&value| value == current.message_auto_delete_time)
-                    .unwrap_or(0) as u32;
                 applying.set(true);
+                let index = match auto_delete_preset_index(current.message_auto_delete_time) {
+                    Some(index) => index as u32,
+                    None => {
+                        // A time the presets do not offer: show it instead of "Off".
+                        if let Some(list) = combo.model().and_downcast::<gtk::StringList>() {
+                            list.append(&auto_delete_custom_label(current.message_auto_delete_time));
+                            list.n_items() - 1
+                        } else {
+                            0
+                        }
+                    }
+                };
+                confirmed.set(index);
+                wanted.set(index);
                 combo.set_selected(index);
                 applying.set(false);
             }
@@ -199,23 +272,57 @@ impl ChatInfoWindow {
             .build();
         list.add_css_class("boxed-list");
         let entry_row = adw::EntryRow::builder()
-            .title(if is_title {
-                gettext("Title")
-            } else {
-                gettext("Description")
-            })
-            .text(current)
+            .title(gettext("Title"))
+            .text(if is_title { current.as_str() } else { "" })
             .build();
-        list.append(&entry_row);
-        form.append(&list);
+        // A description may span several lines, which a single-line row would flatten.
+        let description_view = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .accepts_tab(false)
+            .top_margin(8)
+            .bottom_margin(8)
+            .left_margin(10)
+            .right_margin(10)
+            .build();
+        description_view.buffer().set_text(if is_title { "" } else { &current });
+        let description_scroll = gtk::ScrolledWindow::builder()
+            .child(&description_view)
+            .min_content_height(120)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        description_scroll.add_css_class("card");
+        if is_title {
+            list.append(&entry_row);
+            form.append(&list);
+        } else {
+            form.append(&description_scroll);
+        }
         toolbar_view.set_content(Some(&form));
         dialog.set_content(Some(&toolbar_view));
 
+        // Only the widget of the active mode is parented in the dialog; the other one is
+        // dropped at the end of this function, so a weak reference to it never upgrades.
+        let read_value: Rc<dyn Fn() -> Option<String>> = if is_title {
+            let weak = entry_row.downgrade();
+            Rc::new(move || weak.upgrade().map(|row| row.text().trim().to_string()))
+        } else {
+            let weak = description_view.downgrade();
+            Rc::new(move || {
+                weak.upgrade().map(|view| {
+                    let buffer = view.buffer();
+                    buffer
+                        .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                        .trim()
+                        .to_string()
+                })
+            })
+        };
         save_button.connect_clicked(clone!(
             @weak self as obj,
-            @weak dialog,
-            @weak entry_row => move |_| {
-                let value = entry_row.text().trim().to_string();
+            @weak dialog => move |_| {
+                let Some(value) = read_value() else {
+                    return;
+                };
                 if is_title && value.is_empty() {
                     obj.imp()
                         .toast_overlay
@@ -255,7 +362,11 @@ impl ChatInfoWindow {
         }));
         dialog.add_controller(key_ctrl);
         dialog.present();
-        entry_row.grab_focus();
+        if is_title {
+            entry_row.grab_focus();
+        } else {
+            description_view.grab_focus();
+        }
     }
 
     pub(super) fn show_add_member_dialog(&self) {
@@ -472,6 +583,19 @@ impl ChatInfoWindow {
                 obj.show_member_permissions_dialog();
             }));
             imp.info_list.append(&permissions_row);
+
+            if is_supergroup && self.can_restrict_members() {
+                let blocked_row = adw::ActionRow::builder()
+                    .title(gettext("Banned and Restricted…"))
+                    .subtitle(gettext("Unban members or lift their restrictions"))
+                    .activatable(true)
+                    .build();
+                blocked_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+                blocked_row.connect_activated(clone!(@weak self as obj => move |_| {
+                    obj.show_blocked_members_dialog();
+                }));
+                imp.info_list.append(&blocked_row);
+            }
 
             let invites_row = adw::ActionRow::builder()
                 .title(gettext("Invite Links & QR…"))
@@ -1624,7 +1748,9 @@ impl ChatInfoWindow {
         &self,
         row: &adw::ActionRow,
         user_id: i64,
-        member_is_admin: bool,
+        name: &str,
+        actions: MemberActions,
+        target: &tdlib::enums::ChatMemberStatus,
     ) -> gtk::MenuButton {
         let button = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
@@ -1642,61 +1768,255 @@ impl ChatInfoWindow {
             .margin_start(6)
             .margin_end(6)
             .build();
+        let name = name.to_string();
 
-        let promote_button = gtk::Button::with_label(&if member_is_admin {
-            gettext("Demote to Member")
-        } else {
-            gettext("Promote to Admin")
-        });
-        promote_button.add_css_class("flat");
-        promote_button.set_halign(gtk::Align::Fill);
-        promote_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
-            popover.popdown();
-            let status = if member_is_admin {
-                tdlib::enums::ChatMemberStatus::Member(tdlib::types::ChatMemberStatusMember {
-                    member_until_date: 0,
-                })
-            } else {
-                administrator_status()
+        if actions.promote || actions.edit_rights {
+            let current_rights = match target {
+                tdlib::enums::ChatMemberStatus::Administrator(a) => Some(a.rights.clone()),
+                _ => None,
             };
-            obj.set_member_status(user_id, status, false, None);
-        }));
-        box_.append(&promote_button);
+            let rights_button = gtk::Button::with_label(&if actions.edit_rights {
+                gettext("Edit Admin Rights…")
+            } else {
+                gettext("Promote to Admin…")
+            });
+            rights_button.add_css_class("flat");
+            rights_button.set_halign(gtk::Align::Fill);
+            let rights_name = name.clone();
+            rights_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+                popover.popdown();
+                obj.show_admin_rights_dialog(user_id, &rights_name, current_rights.clone());
+            }));
+            box_.append(&rights_button);
+        }
 
-        let restrict_button = gtk::Button::with_label(&gettext("Restrict (Read-Only)"));
-        restrict_button.add_css_class("flat");
-        restrict_button.set_halign(gtk::Align::Fill);
-        restrict_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
-            popover.popdown();
-            if let Some(chat) = obj.chat().cloned() {
-                let mut permissions = chat.permissions().0.clone();
-                permissions.can_send_basic_messages = false;
-                permissions.can_pin_messages = false;
-                let status = tdlib::enums::ChatMemberStatus::Restricted(
-                    tdlib::types::ChatMemberStatusRestricted {
-                        is_member: true,
-                        restricted_until_date: 0,
-                        permissions,
-                    },
-                );
-                obj.set_member_status(user_id, status, false, None);
-            }
-        }));
-        box_.append(&restrict_button);
+        if actions.demote {
+            let demote_button = gtk::Button::with_label(&gettext("Demote to Member"));
+            demote_button.add_css_class("flat");
+            demote_button.set_halign(gtk::Align::Fill);
+            let demote_name = name.clone();
+            demote_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+                popover.popdown();
+                obj.confirm_role_change(user_id, &demote_name, true);
+            }));
+            box_.append(&demote_button);
+        }
 
-        let ban_button = gtk::Button::with_label(&gettext("Remove / Ban"));
-        ban_button.add_css_class("flat");
-        ban_button.add_css_class("error");
-        ban_button.set_halign(gtk::Align::Fill);
-        ban_button.connect_clicked(clone!(@weak self as obj, @weak popover, @weak row => move |_| {
-            popover.popdown();
-            obj.show_ban_member_dialog(user_id, &row);
-        }));
-        box_.append(&ban_button);
+        if actions.restrict {
+            let restrict_button = gtk::Button::with_label(&gettext("Restrict (Read-Only)…"));
+            restrict_button.add_css_class("flat");
+            restrict_button.set_halign(gtk::Align::Fill);
+            let restrict_name = name.clone();
+            restrict_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+                popover.popdown();
+                obj.show_restrict_member_dialog(user_id, &restrict_name);
+            }));
+            box_.append(&restrict_button);
+        }
+
+        if actions.ban {
+            let ban_button = gtk::Button::with_label(&gettext("Remove / Ban"));
+            ban_button.add_css_class("flat");
+            ban_button.add_css_class("error");
+            ban_button.set_halign(gtk::Align::Fill);
+            ban_button.connect_clicked(clone!(@weak self as obj, @weak popover, @weak row => move |_| {
+                popover.popdown();
+                obj.show_ban_member_dialog(user_id, &row);
+            }));
+            box_.append(&ban_button);
+        }
 
         popover.set_child(Some(&box_));
         button.set_popover(Some(&popover));
         button
+    }
+
+    /// Promoting hands out many rights at once, so it asks first; demoting asks too.
+    fn confirm_role_change(&self, user_id: i64, name: &str, demote: bool) {
+        let (heading, body, label) = if demote {
+            (
+                gettext("Demote to Member?"),
+                gettext_f(
+                    "{name} will lose all administrator rights.",
+                    &[("name", name)],
+                ),
+                gettext("_Demote"),
+            )
+        } else {
+            (
+                gettext("Promote to Admin?"),
+                gettext_f(
+                    "{name} will be able to change chat info, delete messages, ban and restrict members, invite users, pin messages and manage topics and video chats.",
+                    &[("name", name)],
+                ),
+                gettext("_Promote"),
+            )
+        };
+        crate::ui::helpers::show_confirm_dialog(
+            Some(self),
+            &heading,
+            &body,
+            &label,
+            demote,
+            clone!(@weak self as obj => move || {
+                let status = if demote {
+                    tdlib::enums::ChatMemberStatus::Member(tdlib::types::ChatMemberStatusMember {
+                        member_until_date: 0,
+                    })
+                } else {
+                    administrator_status()
+                };
+                obj.set_member_status(user_id, status, false, None);
+            }),
+        );
+    }
+
+    /// Chooses which rights a new or existing administrator gets.
+    fn show_admin_rights_dialog(
+        &self,
+        user_id: i64,
+        name: &str,
+        current: Option<tdlib::types::ChatAdministratorRights>,
+    ) {
+        let is_channel = matches!(
+            self.chat().map(|c| c.chat_type()),
+            Some(model::ChatType::Supergroup(ref sg)) if sg.is_channel()
+        );
+        let editing = current.is_some();
+        let base = current.unwrap_or_else(default_new_admin_rights);
+
+        let dialog = adw::Window::builder()
+            .title(if editing {
+                gettext("Admin Rights")
+            } else {
+                gettext("Promote to Admin")
+            })
+            .modal(true)
+            .transient_for(self)
+            .default_width(400)
+            .build();
+        let toolbar_view = adw::ToolbarView::new();
+        let header = adw::HeaderBar::new();
+        let save_button = gtk::Button::builder()
+            .label(gettext("_Save"))
+            .use_underline(true)
+            .build();
+        save_button.add_css_class("suggested-action");
+        header.pack_end(&save_button);
+        toolbar_view.add_top_bar(&header);
+
+        let form = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(12)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        let hint = gtk::Label::builder()
+            .label(gettext_f(
+                "Choose what {name} may do as an administrator.",
+                &[("name", name)],
+            ))
+            .wrap(true)
+            .xalign(0.0)
+            .build();
+        hint.add_css_class("dim-label");
+        form.append(&hint);
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        list.add_css_class("boxed-list");
+        let mut switches: Vec<(AdminRight, adw::SwitchRow)> = Vec::new();
+        for (right, label) in admin_right_labels(is_channel) {
+            let row = adw::SwitchRow::builder()
+                .title(label)
+                .active(admin_right(&base, right))
+                .build();
+            list.append(&row);
+            switches.push((right, row));
+        }
+        form.append(&list);
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&form)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(560)
+            .build();
+        toolbar_view.set_content(Some(&scroll));
+        dialog.set_content(Some(&toolbar_view));
+
+        save_button.connect_clicked(clone!(@weak self as obj, @weak dialog => move |_| {
+            let mut rights = base.clone();
+            for (right, row) in &switches {
+                set_admin_right(&mut rights, *right, row.is_active());
+            }
+            if !any_admin_right(&rights) {
+                obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext(
+                    "Choose at least one right, or demote the member instead",
+                )));
+                return;
+            }
+            dialog.close();
+            let status = tdlib::enums::ChatMemberStatus::Administrator(
+                tdlib::types::ChatMemberStatusAdministrator {
+                    can_be_edited: true,
+                    rights,
+                },
+            );
+            obj.set_member_status(user_id, status, false, None);
+        }));
+
+        let key_ctrl = gtk::EventControllerKey::new();
+        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                dialog.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }));
+        dialog.add_controller(key_ctrl);
+        dialog.present();
+    }
+
+    fn show_restrict_member_dialog(&self, user_id: i64, name: &str) {
+        let dialog = adw::AlertDialog::new(
+            Some(&gettext("Restrict Member?")),
+            Some(&gettext_f(
+                "{name} will be able to read the chat but not send anything.",
+                &[("name", name)],
+            )),
+        );
+        dialog.add_responses(&[
+            ("cancel", &gettext("_Cancel")),
+            ("restrict", &gettext("_Restrict")),
+        ]);
+        dialog.set_response_appearance("restrict", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let labels: Vec<String> = restriction_labels();
+        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let duration = gtk::DropDown::from_strings(&label_refs);
+        dialog.set_extra_child(Some(&duration));
+
+        utils::spawn(clone!(@weak self as obj => async move {
+            if dialog.choose_future(&obj).await != "restrict" || crate::ui::app_is_locked() {
+                return;
+            }
+            let now = glib::DateTime::now_utc()
+                .ok()
+                .and_then(|t| i32::try_from(t.to_unix()).ok())
+                .unwrap_or(0);
+            let until = restriction_until(now, duration.selected() as usize);
+            let status = tdlib::enums::ChatMemberStatus::Restricted(
+                tdlib::types::ChatMemberStatusRestricted {
+                    is_member: true,
+                    restricted_until_date: until,
+                    permissions: read_only_permissions(),
+                },
+            );
+            obj.set_member_status(user_id, status, false, None);
+        }));
     }
 
     pub(super) fn show_ban_member_dialog(&self, user_id: i64, row: &adw::ActionRow) {
@@ -1760,6 +2080,8 @@ impl ChatInfoWindow {
                             obj.imp().members_list.remove(&row);
                         }
                     }
+                    // Roles changed: list the members again so the menus match.
+                    obj.reload_members();
                     obj.imp()
                         .toast_overlay
                         .add_toast(adw::Toast::new(&gettext("Member updated")));
@@ -1774,7 +2096,506 @@ impl ChatInfoWindow {
         }));
     }
 
+    /// The current user's own rank in this group or channel.
+    pub(super) fn own_member_status(&self) -> Option<tdlib::enums::ChatMemberStatus> {
+        match self.chat()?.chat_type() {
+            model::ChatType::BasicGroup(data) => Some(data.status().0),
+            model::ChatType::Supergroup(data) => Some(data.status().0),
+            _ => None,
+        }
+    }
 
+    /// Lists banned or restricted members (supergroups) so they can be unbanned or released.
+    pub(super) fn show_blocked_members_dialog(&self) {
+        let Some(chat) = self.chat().cloned() else {
+            return;
+        };
+        let model::ChatType::Supergroup(supergroup) = chat.chat_type() else {
+            return;
+        };
+        let supergroup_id = supergroup.id();
+        let client_id = chat.session_().client_().id();
+
+        let dialog = adw::Window::builder()
+            .title(gettext("Banned and Restricted"))
+            .modal(true)
+            .transient_for(self)
+            .default_width(420)
+            .default_height(520)
+            .build();
+        let toast_overlay = adw::ToastOverlay::new();
+        let toolbar_view = adw::ToolbarView::new();
+        toolbar_view.add_top_bar(&adw::HeaderBar::new());
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(12)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        let kind_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .halign(gtk::Align::Center)
+            .build();
+        kind_row.add_css_class("linked");
+        let banned_toggle = gtk::ToggleButton::with_label(&gettext("Banned"));
+        let restricted_toggle = gtk::ToggleButton::with_label(&gettext("Restricted"));
+        restricted_toggle.set_group(Some(&banned_toggle));
+        banned_toggle.set_active(true);
+        kind_row.append(&banned_toggle);
+        kind_row.append(&restricted_toggle);
+        content.append(&kind_row);
+
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        list.add_css_class("boxed-list");
+        let more_button = gtk::Button::with_label(&gettext("Show More"));
+        more_button.add_css_class("pill");
+        more_button.set_halign(gtk::Align::Center);
+        more_button.set_visible(false);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let list_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        list_box.append(&list);
+        list_box.append(&more_button);
+        scroll.set_child(Some(&list_box));
+        content.append(&scroll);
+        toolbar_view.set_content(Some(&content));
+        toast_overlay.set_child(Some(&toolbar_view));
+        dialog.set_content(Some(&toast_overlay));
+
+        // (offset of the next page, generation to drop outdated answers)
+        let state = Rc::new(Cell::new((0i32, 0u64)));
+        let load: Rc<dyn Fn(bool)> = Rc::new(clone!(
+            @weak self as obj,
+            @weak list,
+            @weak more_button,
+            @weak toast_overlay,
+            @weak restricted_toggle,
+            @strong state => move |reset: bool| {
+                let (mut offset, mut seq) = state.get();
+                if reset {
+                    offset = 0;
+                    seq = seq.wrapping_add(1);
+                    state.set((offset, seq));
+                }
+                let restricted = restricted_toggle.is_active();
+                let filter = if restricted {
+                    tdlib::enums::SupergroupMembersFilter::Restricted(
+                        tdlib::types::SupergroupMembersFilterRestricted { query: String::new() },
+                    )
+                } else {
+                    tdlib::enums::SupergroupMembersFilter::Banned(
+                        tdlib::types::SupergroupMembersFilterBanned { query: String::new() },
+                    )
+                };
+                let state = state.clone();
+                utils::spawn(clone!(@weak obj, @weak list, @weak more_button, @weak toast_overlay => async move {
+                    let result = tdlib::functions::get_supergroup_members(
+                        supergroup_id,
+                        Some(filter),
+                        offset,
+                        MEMBER_PAGE,
+                        client_id,
+                    )
+                    .await;
+                    if state.get().1 != seq {
+                        return;
+                    }
+                    if offset == 0 {
+                        while let Some(child) = list.first_child() {
+                            list.remove(&child);
+                        }
+                    }
+                    let members = match result {
+                        Ok(tdlib::enums::ChatMembers::ChatMembers(m)) => m.members,
+                        Err(e) => {
+                            toast_overlay.add_toast(adw::Toast::new(&e.message));
+                            return;
+                        }
+                    };
+                    let fetched = members.len() as i32;
+                    state.set((offset + fetched, seq));
+                    more_button.set_visible(fetched >= MEMBER_PAGE);
+                    if offset == 0 && members.is_empty() {
+                        let empty = adw::ActionRow::builder()
+                            .title(if restricted {
+                                gettext("No restricted members")
+                            } else {
+                                gettext("No banned members")
+                            })
+                            .sensitive(false)
+                            .build();
+                        list.append(&empty);
+                        return;
+                    }
+                    let session = obj.chat().map(|c| c.session_());
+                    for member in members {
+                        let tdlib::enums::MessageSender::User(u) = &member.member_id else {
+                            continue;
+                        };
+                        let name = session
+                            .as_ref()
+                            .and_then(|s| s.try_user(u.user_id))
+                            .map(|user| strings::user_display_name(&user, true))
+                            .unwrap_or_else(|| u.user_id.to_string());
+                        let detail = blocked_member_detail(&member.status);
+                        let row = adw::ActionRow::builder()
+                            .title(utils::escape(&name))
+                            .subtitle(utils::escape(&detail))
+                            .build();
+                        let release = gtk::Button::builder()
+                            .label(if restricted {
+                                gettext("Lift Restrictions")
+                            } else {
+                                gettext("Unban")
+                            })
+                            .valign(gtk::Align::Center)
+                            .build();
+                        release.add_css_class("flat");
+                        let status = released_status(&member.status);
+                        let user_id = u.user_id;
+                        release.connect_clicked(clone!(@weak obj, @weak row, @weak list => move |button| {
+                            button.set_sensitive(false);
+                            let Some(chat) = obj.chat().cloned() else { return; };
+                            let status = status.clone();
+                            utils::spawn(clone!(@weak obj, @weak row, @weak list, @weak button => async move {
+                                let member_id = tdlib::enums::MessageSender::User(
+                                    tdlib::types::MessageSenderUser { user_id },
+                                );
+                                match tdlib::functions::set_chat_member_status(
+                                    chat.id(),
+                                    member_id,
+                                    status,
+                                    chat.session_().client_().id(),
+                                )
+                                .await
+                                {
+                                    Ok(()) => {
+                                        list.remove(&row);
+                                        obj.reload_members();
+                                    }
+                                    Err(e) => {
+                                        button.set_sensitive(true);
+                                        obj.imp().toast_overlay.add_toast(adw::Toast::new(&e.message));
+                                    }
+                                }
+                            }));
+                        }));
+                        row.add_suffix(&release);
+                        list.append(&row);
+                    }
+                }));
+            }
+        ));
+        let load_toggle = load.clone();
+        restricted_toggle.connect_toggled(move |_| load_toggle(true));
+        let load_more = load.clone();
+        more_button.connect_clicked(move |_| load_more(false));
+        load(true);
+
+        let key_ctrl = gtk::EventControllerKey::new();
+        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                dialog.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }));
+        dialog.add_controller(key_ctrl);
+        dialog.present();
+    }
+}
+
+const MEMBER_PAGE: i32 = 40;
+
+/// The administrator rights the dialog lets the user toggle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AdminRight {
+    ChangeInfo,
+    PostMessages,
+    EditMessages,
+    DeleteMessages,
+    RestrictMembers,
+    InviteUsers,
+    PinMessages,
+    ManageTopics,
+    ManageVideoChats,
+    PromoteMembers,
+    Anonymous,
+}
+
+fn admin_right_labels(is_channel: bool) -> Vec<(AdminRight, String)> {
+    use AdminRight::*;
+    let mut rows = vec![(ChangeInfo, gettext("Change Chat Info"))];
+    if is_channel {
+        rows.push((PostMessages, gettext("Post Messages")));
+        rows.push((EditMessages, gettext("Edit Messages of Others")));
+    }
+    rows.push((DeleteMessages, gettext("Delete Messages")));
+    rows.push((RestrictMembers, gettext("Ban and Restrict Members")));
+    rows.push((InviteUsers, gettext("Invite Users")));
+    if !is_channel {
+        rows.push((PinMessages, gettext("Pin Messages")));
+        rows.push((ManageTopics, gettext("Manage Topics")));
+    }
+    rows.push((ManageVideoChats, gettext("Manage Video Chats")));
+    rows.push((PromoteMembers, gettext("Add New Admins")));
+    rows.push((Anonymous, gettext("Remain Anonymous")));
+    rows
+}
+
+pub(super) fn admin_right(r: &tdlib::types::ChatAdministratorRights, right: AdminRight) -> bool {
+    use AdminRight::*;
+    match right {
+        ChangeInfo => r.can_change_info,
+        PostMessages => r.can_post_messages,
+        EditMessages => r.can_edit_messages,
+        DeleteMessages => r.can_delete_messages,
+        RestrictMembers => r.can_restrict_members,
+        InviteUsers => r.can_invite_users,
+        PinMessages => r.can_pin_messages,
+        ManageTopics => r.can_manage_topics,
+        ManageVideoChats => r.can_manage_video_chats,
+        PromoteMembers => r.can_promote_members,
+        Anonymous => r.is_anonymous,
+    }
+}
+
+pub(super) fn set_admin_right(r: &mut tdlib::types::ChatAdministratorRights, right: AdminRight, on: bool) {
+    use AdminRight::*;
+    match right {
+        ChangeInfo => r.can_change_info = on,
+        PostMessages => r.can_post_messages = on,
+        EditMessages => r.can_edit_messages = on,
+        DeleteMessages => r.can_delete_messages = on,
+        RestrictMembers => r.can_restrict_members = on,
+        InviteUsers => r.can_invite_users = on,
+        PinMessages => r.can_pin_messages = on,
+        ManageTopics => r.can_manage_topics = on,
+        ManageVideoChats => r.can_manage_video_chats = on,
+        PromoteMembers => r.can_promote_members = on,
+        Anonymous => r.is_anonymous = on,
+    }
+    // Any single right implies being allowed to manage the chat.
+    r.can_manage_chat = any_admin_right(r);
+}
+
+fn any_admin_right(r: &tdlib::types::ChatAdministratorRights) -> bool {
+    use AdminRight::*;
+    [
+        ChangeInfo, PostMessages, EditMessages, DeleteMessages, RestrictMembers, InviteUsers,
+        PinMessages, ManageTopics, ManageVideoChats, PromoteMembers,
+    ]
+    .iter()
+    .any(|right| admin_right(r, *right))
+}
+
+/// Starting point for a new admin: everyday moderation rights, nothing that hands on power.
+fn default_new_admin_rights() -> tdlib::types::ChatAdministratorRights {
+    match administrator_status() {
+        tdlib::enums::ChatMemberStatus::Administrator(a) => a.rights,
+        _ => Default::default(),
+    }
+}
+
+/// What the current user may do to one member of the chat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MemberActions {
+    pub(super) promote: bool,
+    /// Change the rights of an admin the current user may edit.
+    pub(super) edit_rights: bool,
+    pub(super) demote: bool,
+    pub(super) restrict: bool,
+    pub(super) ban: bool,
+}
+
+impl MemberActions {
+    pub(super) fn any(&self) -> bool {
+        self.promote || self.edit_rights || self.demote || self.restrict || self.ban
+    }
+}
+
+/// Gates the member menu on the current user's own rights and the member's rank.
+pub(super) fn member_actions(
+    own: &tdlib::enums::ChatMemberStatus,
+    target: &tdlib::enums::ChatMemberStatus,
+) -> MemberActions {
+    use tdlib::enums::ChatMemberStatus as S;
+    let (can_promote, can_restrict) = match own {
+        S::Creator(_) => (true, true),
+        S::Administrator(a) => (a.rights.can_promote_members, a.rights.can_restrict_members),
+        _ => (false, false),
+    };
+    match target {
+        // Nobody edits the owner.
+        S::Creator(_) => MemberActions::default(),
+        // An admin is demoted first; only whoever may edit them can do that.
+        S::Administrator(t) => MemberActions {
+            edit_rights: can_promote && t.can_be_edited,
+            demote: can_promote && t.can_be_edited,
+            ..Default::default()
+        },
+        _ => MemberActions {
+            promote: can_promote,
+            restrict: can_restrict,
+            ban: can_restrict,
+            ..Default::default()
+        },
+    }
+}
+
+/// All permissions off: the member can read but not send anything.
+pub(super) fn read_only_permissions() -> tdlib::types::ChatPermissions {
+    tdlib::types::ChatPermissions::default()
+}
+
+const RESTRICTION_SECONDS: [i32; 5] = [0, 3_600, 86_400, 604_800, 2_592_000];
+
+fn restriction_labels() -> Vec<String> {
+    vec![
+        gettext("Forever"),
+        gettext("1 hour"),
+        gettext("1 day"),
+        gettext("1 week"),
+        gettext("1 month"),
+    ]
+}
+
+/// `restricted_until_date` for a duration choice; 0 means no end.
+pub(super) fn restriction_until(now: i32, choice: usize) -> i32 {
+    match RESTRICTION_SECONDS.get(choice) {
+        Some(&seconds) if seconds > 0 => now.saturating_add(seconds),
+        _ => 0,
+    }
+}
+
+/// The status that lifts a ban or restriction: back to a member, or out when they were not in.
+pub(super) fn released_status(current: &tdlib::enums::ChatMemberStatus) -> tdlib::enums::ChatMemberStatus {
+    use tdlib::enums::ChatMemberStatus as S;
+    match current {
+        S::Restricted(r) if r.is_member => S::Member(tdlib::types::ChatMemberStatusMember {
+            member_until_date: 0,
+        }),
+        _ => S::Left,
+    }
+}
+
+fn blocked_member_detail(status: &tdlib::enums::ChatMemberStatus) -> String {
+    use tdlib::enums::ChatMemberStatus as S;
+    let until = match status {
+        S::Banned(b) => b.banned_until_date,
+        S::Restricted(r) => r.restricted_until_date,
+        _ => 0,
+    };
+    if until == 0 {
+        return gettext("Permanently");
+    }
+    glib::DateTime::from_unix_utc(until.into())
+        .and_then(|t| t.to_local())
+        .and_then(|t| t.format("%Y-%m-%d %H:%M"))
+        .map(|t| gettext_f("Until {date}", &[("date", t.as_str())]))
+        .unwrap_or_else(|_| gettext("Temporarily"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tdlib::enums::ChatMemberStatus as S;
+    use tdlib::types as T;
+
+    fn admin(can_promote: bool, can_restrict: bool, can_be_edited: bool) -> S {
+        S::Administrator(T::ChatMemberStatusAdministrator {
+            can_be_edited,
+            rights: T::ChatAdministratorRights {
+                can_promote_members: can_promote,
+                can_restrict_members: can_restrict,
+                ..Default::default()
+            },
+        })
+    }
+
+    fn member() -> S {
+        S::Member(T::ChatMemberStatusMember::default())
+    }
+
+    #[test]
+    fn actions_follow_own_rights() {
+        let own_creator = S::Creator(T::ChatMemberStatusCreator::default());
+        let all = member_actions(&own_creator, &member());
+        assert!(all.promote && all.restrict && all.ban && !all.demote);
+
+        // An admin without the promote right cannot promote, one without restrict cannot ban.
+        let a = member_actions(&admin(false, true, false), &member());
+        assert!(!a.promote && a.restrict && a.ban);
+        let b = member_actions(&admin(true, false, false), &member());
+        assert!(b.promote && !b.restrict && !b.ban);
+        assert!(!member_actions(&member(), &member()).any());
+    }
+
+    #[test]
+    fn admins_and_owner_are_protected() {
+        let own = admin(true, true, true);
+        let owner = S::Creator(T::ChatMemberStatusCreator::default());
+        assert!(!member_actions(&own, &owner).any());
+        // Another admin: only demotion, and only when the current user may edit them.
+        let editable = member_actions(&own, &admin(false, false, true));
+        assert_eq!(
+            editable,
+            MemberActions { edit_rights: true, demote: true, ..Default::default() }
+        );
+        assert!(!member_actions(&own, &admin(false, false, false)).any());
+    }
+
+    #[test]
+    fn read_only_clears_every_send_permission() {
+        let p = read_only_permissions();
+        assert!(!p.can_send_basic_messages && !p.can_send_audios && !p.can_send_documents);
+        assert!(!p.can_send_photos && !p.can_send_videos && !p.can_send_video_notes);
+        assert!(!p.can_send_voice_notes && !p.can_send_polls && !p.can_send_other_messages);
+        assert!(!p.can_add_link_previews && !p.can_pin_messages && !p.can_invite_users);
+    }
+
+    #[test]
+    fn restriction_duration_and_release() {
+        assert_eq!(restriction_until(1000, 0), 0);
+        assert_eq!(restriction_until(1000, 2), 1000 + 86_400);
+        assert_eq!(restriction_until(1000, 99), 0);
+        let restricted_in = S::Restricted(T::ChatMemberStatusRestricted {
+            is_member: true,
+            restricted_until_date: 0,
+            permissions: Default::default(),
+        });
+        assert!(matches!(released_status(&restricted_in), S::Member(_)));
+        let banned = S::Banned(T::ChatMemberStatusBanned::default());
+        assert!(matches!(released_status(&banned), S::Left));
+    }
+
+    #[test]
+    fn admin_right_toggles_round_trip() {
+        let mut r = tdlib::types::ChatAdministratorRights::default();
+        assert!(!any_admin_right(&r));
+        set_admin_right(&mut r, AdminRight::DeleteMessages, true);
+        assert!(admin_right(&r, AdminRight::DeleteMessages));
+        assert!(r.can_manage_chat);
+        set_admin_right(&mut r, AdminRight::DeleteMessages, false);
+        assert!(!any_admin_right(&r) && !r.can_manage_chat);
+        // Anonymity alone is not a right to do anything.
+        set_admin_right(&mut r, AdminRight::Anonymous, true);
+        assert!(!any_admin_right(&r));
+    }
+
+    #[test]
+    fn auto_delete_presets() {
+        assert_eq!(auto_delete_preset_index(0), Some(0));
+        assert_eq!(auto_delete_preset_index(604_800), Some(2));
+        assert_eq!(auto_delete_preset_index(12_345), None);
+    }
 }
 
 pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>) -> adw::Window {

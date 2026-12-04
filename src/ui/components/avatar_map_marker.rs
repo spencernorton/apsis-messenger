@@ -21,7 +21,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for AvatarMapMarker {
-        const NAME: &'static str = "PaplAvatarMapMarker";
+        const NAME: &'static str = "ApsisAvatarMapMarker";
         type Type = super::AvatarMapMarker;
         type ParentType = gtk::Widget;
 

@@ -110,15 +110,16 @@ impl ChatActionBar {
                         let pill = gtk::Button::with_label(&short);
                         pill.add_css_class("pill");
                         pill.set_tooltip_text(Some(&label_txt));
-                        pill.connect_clicked(clone!(@weak obj => move |_| {
+                        pill.connect_clicked(clone!(@weak obj => move |pill| {
                             let rid = res_id.clone();
                             let thread_id = obj.imp().active_thread_id.get();
                             let reply_id = obj.imp().state.get().replying();
                             let reply_to = utils::reply_to_message(reply_id);
-                            obj.clear_inline_bot_results();
-                            obj.reset();
-                            utils::spawn(async move {
-                                let _ = tdlib::functions::send_inline_query_result_message(
+                            let composer_gen = obj.imp().composer_gen.get();
+                            // One send per click; the composer stays as it is until it went out.
+                            pill.set_sensitive(false);
+                            utils::spawn(clone!(@weak obj, @weak pill => async move {
+                                let result = tdlib::functions::send_inline_query_result_message(
                                     chat_id,
                                     utils::send_topic(thread_id, &reply_to),
                                     reply_to,
@@ -129,7 +130,27 @@ impl ChatActionBar {
                                     client_id,
                                 )
                                 .await;
-                            });
+                                match result {
+                                    Ok(_) => {
+                                        // Clear only what was there at the click: text typed or a
+                                        // reply chosen while the request ran belongs to the user.
+                                        if obj.chat().map(|c| c.id()) == Some(chat_id)
+                                            && obj.imp().composer_gen.get() == composer_gen
+                                        {
+                                            obj.clear_inline_bot_results();
+                                            obj.reset();
+                                        }
+                                    }
+                                    Err(e) => {
+                                        log::warn!("Error sending an inline result: {:?}", e);
+                                        pill.set_sensitive(true);
+                                        utils::show_toast(
+                                            &obj,
+                                            gettext_f("Failed to send: {error}", &[("error", &e.message)]),
+                                        );
+                                    }
+                                }
+                            }));
                         }));
                         imp.inline_bot_results_box.append(&pill);
                     }
@@ -406,7 +427,13 @@ pub(super) fn build_create_poll_window(
         }
         let is_quiz = quiz_switch.is_active();
         let r#type = if is_quiz {
-            let idx = (correct_spin.value_as_int() - 1).clamp(0, (options.len() as i32) - 1);
+            let raw: Vec<String> = entries_submit.borrow().iter().map(|e| e.text().to_string()).collect();
+            let Some(idx) = quiz_correct_index(&raw, correct_spin.value_as_int()) else {
+                toast_overlay.add_toast(adw::Toast::new(&gettext(
+                    "The correct answer must be one of the filled-in options",
+                )));
+                return;
+            };
             tdlib::enums::InputPollType::Quiz(tdlib::types::InputPollTypeQuiz {
                 correct_option_ids: vec![idx],
                 explanation: tdlib::types::FormattedText {
@@ -1013,4 +1040,35 @@ impl ChatActionBar {
     }
 
 
+}
+
+/// Index of the quiz's correct option among the non-empty options, for the 1-based number the
+/// user picked among all option fields; `None` when that field is empty or out of range.
+fn quiz_correct_index(entries: &[String], picked: i32) -> Option<i32> {
+    let slot = usize::try_from(picked.checked_sub(1)?).ok()?;
+    if entries.get(slot)?.trim().is_empty() {
+        return None;
+    }
+    let before = entries[..slot].iter().filter(|e| !e.trim().is_empty()).count();
+    i32::try_from(before).ok()
+}
+
+#[cfg(test)]
+mod quiz_tests {
+    use super::quiz_correct_index;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn correct_index_skips_blank_fields() {
+        let e = v(&["a", "", "b", " ", "c"]);
+        assert_eq!(quiz_correct_index(&e, 1), Some(0));
+        assert_eq!(quiz_correct_index(&e, 3), Some(1));
+        assert_eq!(quiz_correct_index(&e, 5), Some(2));
+        assert_eq!(quiz_correct_index(&e, 2), None);
+        assert_eq!(quiz_correct_index(&e, 6), None);
+        assert_eq!(quiz_correct_index(&e, 0), None);
+    }
 }

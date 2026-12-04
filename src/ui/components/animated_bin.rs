@@ -17,7 +17,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for AnimatedBin {
-        const NAME: &'static str = "PaplAnimatedBin";
+        const NAME: &'static str = "ApsisAnimatedBin";
         type Type = super::AnimatedBin;
         type ParentType = gtk::Widget;
 

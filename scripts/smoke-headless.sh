@@ -3,20 +3,24 @@
 #
 # Launches apsis-messenger inside an isolated D-Bus session and Xvfb display with
 # temporary XDG directories, instantiates composite GTK/Blueprint templates
-# (including PaplChatHistory's GtkListBase:reversed list view), and verifies TDLib
+# (including ApsisChatHistory's GtkListBase:reversed list view), and verifies TDLib
 # reaches its post-parameters authorization state without panicking.
 #
 # Usage:
-#   scripts/smoke-headless.sh [--build-dir DIR] [--binary PATH]
+#   scripts/smoke-headless.sh [--build-dir DIR] [--binary PATH] [--use-runpath]
+#
+# --use-runpath: set no LD_LIBRARY_PATH, so an installed package must find its private
+# libraries through the binary's ELF RUNPATH (LD_LIBRARY_PATH would take precedence).
 set -eu
 
 PREFIX="${PREFIX:-/usr}"
 GTK_PREFIX="${GTK_PREFIX:-/usr/lib/x86_64-linux-gnu/apsis-messenger}"
 BUILD_DIR=""
 BIN=""
+USE_RUNPATH=0
 
 usage() {
-    sed -n '2,10p' "$0"
+    sed -n '2,13p' "$0"
 }
 
 while [ $# -gt 0 ]; do
@@ -27,6 +31,8 @@ while [ $# -gt 0 ]; do
         --binary)
             [ $# -ge 2 ] || { echo "--binary requires an argument" >&2; exit 2; }
             BIN="$2"; shift 2 ;;
+        --use-runpath)
+            USE_RUNPATH=1; shift ;;
         -h|--help)
             usage; exit 0 ;;
         *)
@@ -71,19 +77,34 @@ mkdir -p \
     "$TMP_DIR/runtime"
 chmod 700 "$TMP_DIR/runtime"
 
-for libdir in \
-    "$PREFIX/lib" \
-    "$PREFIX/lib/aarch64-linux-gnu" \
-    "$PREFIX/lib/x86_64-linux-gnu" \
-    "$GTK_PREFIX/lib" \
-    "$GTK_PREFIX/lib/aarch64-linux-gnu" \
-    "$GTK_PREFIX/lib/x86_64-linux-gnu"
-do
-    if [ -d "$libdir" ]; then
-        LD_LIBRARY_PATH="${libdir}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+if [ "$USE_RUNPATH" -eq 1 ]; then
+    unset LD_LIBRARY_PATH
+    if ! readelf -d "$BIN" | grep -Eq '(RUNPATH|RPATH).*apsis-messenger'; then
+        echo "ERROR: $BIN has no RUNPATH to its private library directory" >&2
+        readelf -d "$BIN" | grep -E 'RUNPATH|RPATH' >&2 || true
+        exit 1
     fi
-done
-export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+    echo "==> Library resolution (RUNPATH only):"
+    ldd "$BIN" | grep -E 'libgtk-4|libtdjson'
+    if ldd "$BIN" | grep -E 'libgtk-4|libtdjson' | grep -vq '/apsis-messenger/'; then
+        echo "ERROR: GTK or TDLib does not resolve to the private library directory" >&2
+        exit 1
+    fi
+else
+    for libdir in \
+        "$PREFIX/lib" \
+        "$PREFIX/lib/aarch64-linux-gnu" \
+        "$PREFIX/lib/x86_64-linux-gnu" \
+        "$GTK_PREFIX/lib" \
+        "$GTK_PREFIX/lib/aarch64-linux-gnu" \
+        "$GTK_PREFIX/lib/x86_64-linux-gnu"
+    do
+        if [ -d "$libdir" ]; then
+            LD_LIBRARY_PATH="${libdir}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        fi
+    done
+    export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+fi
 
 if [ -n "$BUILD_DIR" ]; then
     RES_FILE="$BUILD_DIR/data/resources/resources.gresource"

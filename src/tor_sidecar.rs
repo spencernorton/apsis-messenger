@@ -219,7 +219,7 @@ pub(crate) fn torrc_text(
 ) -> Result<String, String> {
     let mut out = String::from("# Written by Messenger on every start; edits are lost.\n");
     out.push_str(&format!("DataDirectory {}\n", torrc_quote(data_dir)?));
-    out.push_str("SocksPort 127.0.0.1:auto\n");
+    out.push_str("SocksPort 127.0.0.1:auto IsolateSOCKSAuth\n");
     out.push_str("ClientOnly 1\n");
     out.push_str("AvoidDiskWrites 1\n");
     out.push_str("Log notice stdout\n");
@@ -595,7 +595,7 @@ mod tests {
         )
         .unwrap();
         assert!(text.contains("DataDirectory \"/tmp/data dir\"\n"));
-        assert!(text.contains("SocksPort 127.0.0.1:auto\n"));
+        assert!(text.contains("SocksPort 127.0.0.1:auto IsolateSOCKSAuth\n"));
         assert!(text.contains("__OwningControllerProcess 4242\n"));
         assert!(text.contains("UseBridges 1\n"));
         assert!(text.contains("ClientTransportPlugin snowflake exec /usr/bin/snowflake-client\n"));

@@ -1,10 +1,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -14,13 +10,34 @@ use serde_json::json;
 use serde_json::Value;
 
 const MAX_CACHE_ENTRIES: usize = 500;
+/// Translation requests allowed to run at the same time.
+const MAX_CONCURRENT_TRANSLATIONS: usize = 3;
+
+/// (chat id, message id, target language, hash of the source text). The text
+/// hash keeps an edited message from showing the translation of its old text.
+type CacheKey = (i64, i64, String, u64);
+
+fn text_hash(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.trim().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn cache_key(chat_id: i64, message_id: i64, target_lang: &str, text: &str) -> CacheKey {
+    (chat_id, message_id, target_lang.to_ascii_lowercase(), text_hash(text))
+}
 
 struct AutoTranslateStore {
     enabled_chats: HashSet<i64>,
     loaded: bool,
-    cache: HashMap<(i64, i64, String), String>,
-    cache_order: VecDeque<(i64, i64, String)>,
-    inflight: HashSet<(i64, i64, String)>,
+    cache: HashMap<CacheKey, String>,
+    cache_order: VecDeque<CacheKey>,
+    inflight: HashSet<CacheKey>,
+    running: usize,
+    waiters: Vec<std::task::Waker>,
 }
 
 impl Default for AutoTranslateStore {
@@ -31,6 +48,8 @@ impl Default for AutoTranslateStore {
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             inflight: HashSet::new(),
+            running: 0,
+            waiters: Vec::new(),
         }
     }
 }
@@ -79,22 +98,9 @@ fn ensure_loaded(guard: &mut AutoTranslateStore) {
 }
 
 fn persist_enabled(chats: &HashSet<i64>) {
-    let path = config_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent);
-    }
     let payload = serialize_enabled_chats_json(chats);
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-    {
-        let _ = file.write_all(payload.as_bytes());
+    if let Err(e) = crate::utils::write_private_file_atomic(&config_path(), payload.as_bytes()) {
+        log::warn!("Failed to save auto-translate settings: {e}");
     }
 }
 
@@ -117,37 +123,124 @@ pub(crate) fn toggle_chat_auto_translate(chat_id: i64) -> bool {
     enabled
 }
 
-pub(crate) fn cached_translation(chat_id: i64, message_id: i64, target_lang: &str) -> Option<String> {
+pub(crate) fn cached_translation(
+    chat_id: i64,
+    message_id: i64,
+    target_lang: &str,
+    source_text: &str,
+) -> Option<String> {
     let guard = store().lock().unwrap_or_else(|p| p.into_inner());
     guard
         .cache
-        .get(&(chat_id, message_id, target_lang.to_ascii_lowercase()))
+        .get(&cache_key(chat_id, message_id, target_lang, source_text))
         .cloned()
 }
 
-pub(crate) fn begin_inflight(chat_id: i64, message_id: i64, target_lang: &str) -> bool {
-    let mut guard = store().lock().unwrap_or_else(|p| p.into_inner());
-    guard
-        .inflight
-        .insert((chat_id, message_id, target_lang.to_ascii_lowercase()))
+/// Marks one translation request as pending (queued or running). Dropped when
+/// the request ends or its row goes away, so a failed or abandoned request never
+/// blocks a later attempt. [`InflightGuard::slot`] waits for a free running slot.
+pub(crate) struct InflightGuard {
+    key: CacheKey,
 }
 
-pub(crate) fn finish_inflight(chat_id: i64, message_id: i64, target_lang: &str) {
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let mut guard = store().lock().unwrap_or_else(|p| p.into_inner());
+        guard.inflight.remove(&self.key);
+    }
+}
+
+/// One of the [`MAX_CONCURRENT_TRANSLATIONS`] running slots. Releasing it
+/// starts the queued requests that can now run.
+pub(crate) struct RunSlot;
+
+impl Drop for RunSlot {
+    fn drop(&mut self) {
+        let wakers = {
+            let mut guard = store().lock().unwrap_or_else(|p| p.into_inner());
+            guard.running = guard.running.saturating_sub(1);
+            std::mem::take(&mut guard.waiters)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+struct SlotFuture;
+
+impl std::future::Future for SlotFuture {
+    type Output = RunSlot;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<RunSlot> {
+        let mut guard = store().lock().unwrap_or_else(|p| p.into_inner());
+        if guard.running < MAX_CONCURRENT_TRANSLATIONS {
+            guard.running += 1;
+            std::task::Poll::Ready(RunSlot)
+        } else {
+            guard.waiters.push(cx.waker().clone());
+            std::task::Poll::Pending
+        }
+    }
+}
+
+impl InflightGuard {
+    /// Waits until fewer than [`MAX_CONCURRENT_TRANSLATIONS`] requests are
+    /// running. Excess requests queue here and start as slots free.
+    pub(crate) async fn slot(&self) -> RunSlot {
+        SlotFuture.await
+    }
+}
+
+/// Claims the right to translate this text. `None` when the same request is
+/// already pending.
+pub(crate) fn begin_inflight(
+    chat_id: i64,
+    message_id: i64,
+    target_lang: &str,
+    source_text: &str,
+) -> Option<InflightGuard> {
     let mut guard = store().lock().unwrap_or_else(|p| p.into_inner());
-    guard
-        .inflight
-        .remove(&(chat_id, message_id, target_lang.to_ascii_lowercase()));
+    let key = cache_key(chat_id, message_id, target_lang, source_text);
+    if guard.inflight.insert(key.clone()) {
+        Some(InflightGuard { key })
+    } else {
+        None
+    }
+}
+
+/// What a translation request was made for. The result may only be shown while
+/// the row still displays exactly this.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TranslationTarget {
+    pub(crate) client_id: i32,
+    pub(crate) chat_id: i64,
+    pub(crate) message_id: i64,
+    pub(crate) source_text: String,
+    pub(crate) target_lang: String,
+}
+
+impl TranslationTarget {
+    /// Whether a result requested for `self` still applies to what is shown now:
+    /// same account, chat, message, (edited?) source text and target language.
+    pub(crate) fn still_applies_to(&self, current: &TranslationTarget) -> bool {
+        self.client_id == current.client_id
+            && self.chat_id == current.chat_id
+            && self.message_id == current.message_id
+            && self.source_text.trim() == current.source_text.trim()
+            && self.target_lang.eq_ignore_ascii_case(&current.target_lang)
+    }
 }
 
 pub(crate) fn store_translation(
     chat_id: i64,
     message_id: i64,
     target_lang: &str,
+    source_text: &str,
     translated: String,
 ) {
     let mut guard = store().lock().unwrap_or_else(|p| p.into_inner());
-    let key = (chat_id, message_id, target_lang.to_ascii_lowercase());
-    guard.inflight.remove(&key);
+    let key = cache_key(chat_id, message_id, target_lang, source_text);
     if !guard.cache.contains_key(&key) {
         guard.cache_order.push_back(key.clone());
     }
@@ -201,13 +294,82 @@ mod tests {
     #[test]
     fn translation_cache_stores_and_evicts() {
         for i in 0..(MAX_CACHE_ENTRIES as i64 + 10) {
-            store_translation(999, i, "en", format!("translated {i}"));
+            store_translation(999, i, "en", "bonjour", format!("translated {i}"));
         }
-        assert!(cached_translation(999, 0, "en").is_none());
+        assert!(cached_translation(999, 0, "en", "bonjour").is_none());
         assert_eq!(
-            cached_translation(999, MAX_CACHE_ENTRIES as i64 + 5, "en"),
+            cached_translation(999, MAX_CACHE_ENTRIES as i64 + 5, "en", "bonjour"),
             Some(format!("translated {}", MAX_CACHE_ENTRIES as i64 + 5))
         );
+    }
+
+    #[test]
+    fn edited_text_does_not_reuse_old_translation() {
+        store_translation(998, 1, "en", "hola", "hello".to_string());
+        assert_eq!(cached_translation(998, 1, "EN", "hola").as_deref(), Some("hello"));
+        assert!(cached_translation(998, 1, "en", "hola amigo").is_none());
+    }
+
+    #[test]
+    fn inflight_guard_dedupes_and_releases_on_drop() {
+        let a = begin_inflight(997, 1, "en", "uno").expect("first");
+        assert!(begin_inflight(997, 1, "en", "uno").is_none());
+        drop(a);
+        assert!(begin_inflight(997, 1, "en", "uno").is_some());
+    }
+
+    #[test]
+    fn excess_requests_queue_and_start_when_slots_free() {
+        use std::future::Future;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let wakes = Arc::new(Counter(AtomicUsize::new(0)));
+        let waker = Waker::from(wakes.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        let mut slots = Vec::new();
+        for _ in 0..MAX_CONCURRENT_TRANSLATIONS {
+            let mut f = Box::pin(SlotFuture);
+            match f.as_mut().poll(&mut cx) {
+                Poll::Ready(slot) => slots.push(slot),
+                Poll::Pending => panic!("slot should be free"),
+            }
+        }
+        let mut queued = Box::pin(SlotFuture);
+        assert!(queued.as_mut().poll(&mut cx).is_pending(), "over the limit queues");
+        slots.pop();
+        assert!(wakes.0.load(Ordering::SeqCst) >= 1, "releasing a slot wakes the queue");
+        assert!(queued.as_mut().poll(&mut cx).is_ready(), "queued request starts");
+    }
+
+    #[test]
+    fn stale_translation_is_rejected() {
+        let req = TranslationTarget {
+            client_id: 1,
+            chat_id: 10,
+            message_id: 5,
+            source_text: "hola".into(),
+            target_lang: "en".into(),
+        };
+        assert!(req.still_applies_to(&req.clone()));
+        assert!(req.still_applies_to(&TranslationTarget { target_lang: "EN".into(), ..req.clone() }));
+        for other in [
+            TranslationTarget { client_id: 2, ..req.clone() },
+            TranslationTarget { chat_id: 11, ..req.clone() },
+            TranslationTarget { message_id: 6, ..req.clone() },
+            TranslationTarget { source_text: "hola amigo".into(), ..req.clone() },
+            TranslationTarget { target_lang: "de".into(), ..req.clone() },
+        ] {
+            assert!(!req.still_applies_to(&other));
+        }
     }
 
     #[test]

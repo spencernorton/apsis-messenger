@@ -42,8 +42,16 @@ appdata_file = i18n.merge_file(
   install: true,
   install_dir: datadir / 'metainfo'
 )
-# Validate Appdata
-if appstream_util.found()
+# Validate Appdata (appstreamcli from the appstream package; appstream-util as a fallback)
+if appstreamcli.found()
+  test(
+    'validate-appdata', appstreamcli,
+    args: [
+      'validate', '--no-net', '--explain', appdata_file.full_path()
+    ],
+    depends: appdata_file,
+  )
+elif appstream_util.found()
   test(
     'validate-appdata', appstream_util,
     args: [
@@ -57,6 +65,13 @@ endif
 gschema_conf = configuration_data()
 gschema_conf.set('app-id', application_id)
 gschema_conf.set('gettext-package', gettext_package)
+# A development build keeps its own settings, so it never rewrites the installed app's
+# (including the passcode verifier).
+if profile == 'Devel'
+  gschema_conf.set('schema-path', '/com/norvitech/apsis-messenger/devel/')
+else
+  gschema_conf.set('schema-path', '/com/norvitech/apsis-messenger/')
+endif
 configure_file(
   input: base_id + '.gschema.xml.in',
   output: application_id + '.gschema.xml',

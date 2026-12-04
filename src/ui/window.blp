@@ -1,7 +1,7 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplWindow : Adw.ApplicationWindow {
+template $ApsisWindow : Adw.ApplicationWindow {
   title: "Apsis Messenger";
   width-request: 360;
   height-request: 200;
@@ -20,7 +20,7 @@ template $PaplWindow : Adw.ApplicationWindow {
 
       StackPage {
         name: "unlocked";
-        child: $PaplClientManagerView client_manager_view {};
+        child: $ApsisClientManagerView client_manager_view {};
       }
 
       StackPage {

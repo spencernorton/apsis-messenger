@@ -1,3 +1,151 @@
+apsis-messenger (0.25.0) resolute; urgency=medium
+
+  * Security review of the whole application; every finding fixed.
+  * Calls use relayed connections only when a proxy, Tor or Telegram's
+    peer-to-peer setting requires it, and ask before going direct.
+  * Mini Apps: same-origin navigation, permissions denied, route re-applied
+    on change, launch data kept out of copied and opened URLs.
+  * Local speech-to-text and GIF repositories: strict local-address checks,
+    size-capped responses, HTTPS-only redirects.
+  * Passcode lock hides other windows, withdraws notifications and backs off
+    wrong attempts; new passcodes use 600000 PBKDF2 rounds.
+  * Spoiler, view-once and timed media are concealed; protected content can
+    no longer be saved or opened elsewhere.
+  * Risky downloaded file types ask before opening; deceptive links, tel:
+    and msg_url links ask first; mailto: attachments are dropped.
+  * Proxy links are tested before use; SOCKS listeners only serve the app;
+    corrupt bridge profiles are kept; the kill switch fails closed.
+  * Reply threads inside forum topics show only the replies to the message.
+  * Call window closes on hang-up or failure; busy handling; email login
+    steps; chat history, composer, folder and privacy-setting data-loss
+    fixes; many robustness fixes.
+  * New: Wayland screen sharing, bot login buttons, startgroup links,
+    actionable hashtags and commands, member paging and ban lists, folder
+    chat picker, whole-chat transcript export.
+  * Own Lottie player replaces two unlicensed dependencies; bundled crate
+    licence notices installed; RustSec updates (time, gettext-rs, image).
+  * Upstream project names removed outside the licence attribution.
+
+ -- NorviTech <apt@globalentry.systems>  Fri, 04 Dec 2026 23:00:00 +0000
+
+apsis-messenger (0.24.4) resolute; urgency=medium
+
+  * Reaction chips on messages now show the circular profile picture(s)
+    of the people who reacted (up to 3 overlapping avatars) instead of
+    only a number, hiding the redundant count for 1-3 known reactors,
+    showing overlapping avatars alongside the total for 4+ reactors, and
+    listing reactor names on hover.
+
+ -- NorviTech <apt@globalentry.systems>  Fri, 04 Dec 2026 15:16:00 +0000
+
+apsis-messenger (0.24.3) resolute; urgency=medium
+
+  * Added 8 new chat bubble styles (12 total): Ribbon Accent, Liquid
+    Droplet, Outline Ink, Machined Chamfer, Tactile Cushion, Liquid
+    Prism, Top-Notch Classic, and Open Stream, with native Cairo
+    geometry and live row layout updates.
+  * Redesigned Preferences -> Appearance into a Studio Split-Pane with
+    a pinned full-height Live Chat Preview beside categorized tabs
+    (Bubbles, Colors, Typography, Wallpaper, Profiles) so all 12 styles
+    and palettes preview live with zero scrolling back up.
+
+ -- NorviTech <apt@globalentry.systems>  Fri, 04 Dec 2026 12:52:00 +0000
+
+apsis-messenger (0.24.2) resolute; urgency=medium
+
+  * New Secret Chat, New Message and Contacts no longer close the app:
+    TDLib's answers are handled after the updates it sent before them,
+    so the contact picker never looks up a contact it has not been told
+    about yet.
+
+ -- NorviTech <apt@globalentry.systems>  Thu, 03 Dec 2026 12:40:03 +0000
+
+apsis-messenger (0.24.1) resolute; urgency=medium
+
+  * Opening a chat loads whole pages of history, at most six requests,
+    instead of two messages at a time without end while the view had no
+    size (Telegram rate-limited messages.getHistory for 40 minutes).
+  * Chats below 460 px wide are compact: call, video chat, search and
+    topics buttons move into the chat menu, the round-video button hides,
+    photo albums and bubbles scale with the window.
+
+ -- NorviTech <apt@globalentry.systems>  Wed, 02 Dec 2026 16:30:00 +0000
+
+apsis-messenger (0.24.0) resolute; urgency=medium
+
+  * Chats: Clear History, Delete Chat and Leave Group/Channel in the chat
+    list's right-click menu and the chat's menu, with Telegram's options
+    (also delete for the other person; delete for everyone for owners).
+    Leaving from the chat menu no longer aborts the app.
+  * Compose button (and Ctrl+N): New Message, New Secret Chat and New Group
+    or Channel, picking from an animated contact dialog.
+  * Bigger profile photos in chats (42 px) and the chat list (54 px).
+  * Message bubbles are lit from above with soft shadows (3D look).
+  * Telegram-style motion: new messages rise in while older ones glide up,
+    swipe to reply, the reply bar rises, chats slide in when opened, unread
+    badges pop.
+  * The window resizes from wide to phone-narrow without cutting off the
+    chat; rows re-measure on width changes; the chat list folds below
+    600 px.
+  * A message from the same sender hands over the photo and bubble tail
+    from the previous one; a confirmed sent message no longer replays its
+    entrance.
+
+ -- NorviTech <apt@globalentry.systems>  Wed, 02 Dec 2026 15:00:00 +0000
+
+apsis-messenger (0.23.3) resolute; urgency=medium
+
+  * Icon: the Apsis Messenger icon is larger on the dock. The squircle
+    filled 87.5% of the icon square against about 97-100% for neighbouring
+    apps; it now fills 97%.
+
+ -- NorviTech <apt@globalentry.systems>  Wed, 02 Dec 2026 12:00:00 +0000
+
+apsis-messenger (0.23.2) resolute; urgency=medium
+
+  * Calls: video chats log joining, Telegram's answer, media starts and
+    restarts, rejoin requests, failures and leaving. Every call writes a
+    media health line every 15 seconds (camera and video frames, microphone
+    and speaker levels), or a warning when no media runs at all.
+
+ -- NorviTech <apt@globalentry.systems>  Tue, 01 Dec 2026 18:00:00 +0000
+
+apsis-messenger (0.23.1) resolute; urgency=medium
+
+  * Calls: your camera shows as soon as you start a video call, or when you
+    switch it on before the call connects, instead of only once the other
+    side has answered and the call's media is running.
+  * Calls: the camera list offers only devices that capture video (no
+    metadata nodes); two capture nodes of one camera show their path.
+  * Calls: call states, Telegram's call errors and end reasons, signaling
+    message types, the camera used and connection changes are written to
+    the journal by default, without addresses or keys.
+
+ -- NorviTech <apt@globalentry.systems>  Tue, 01 Dec 2026 16:00:00 +0000
+
+apsis-messenger (0.23.0) resolute; urgency=medium
+
+  * Composer: typing @ in a group lists matching members above the message
+    bar (Up/Down, Enter or Tab to insert, Escape to close). A member with a
+    username is inserted as @username; one without is inserted by name and
+    sent as a mention of their account.
+
+ -- NorviTech <apt@globalentry.systems>  Tue, 01 Dec 2026 13:00:00 +0000
+
+apsis-messenger (0.22.2) resolute; urgency=medium
+
+  * Forum topics: the message bar, in-chat search and pinned message now
+    belong to the conversation column and no longer run under the side
+    topic list, which runs to the bottom of the window.
+  * Forum topics: a topic list that fails to load is retried and logged
+    instead of leaving an empty list over the whole group's history.
+  * Migration: an older pre-0.22 Messenger still signed in with the
+    copied Telegram session is asked to quit while Apsis runs (two clients
+    on one session draw AUTH_KEY_DUPLICATED), and its start-at-login entry
+    moves to Apsis.
+
+ -- NorviTech <apt@globalentry.systems>  Tue, 01 Dec 2026 12:00:00 +0000
+
 apsis-messenger (0.22.1) resolute; urgency=medium
 
   * Added strictly confined Ubuntu Snap (core26 + gnome) and Flathub Flatpak
@@ -12,7 +160,7 @@ apsis-messenger (0.22.0) resolute; urgency=medium
 
   * First public beta release of Apsis Messenger for Ubuntu 26.04 LTS.
   * Re-identified as com.norvitech.ApsisMessenger with automatic one-time
-    migration from legacy paper-plane / messenger profiles.
+    migration from legacy pre-0.22 profiles.
   * Added guided first-run Telegram API credentials setup (zero bundled keys).
   * Packaged private patched GTK 4.22.4 and TDLib 1.8.71 under FHS
     /usr/lib/x86_64-linux-gnu/apsis-messenger with ELF RUNPATH.

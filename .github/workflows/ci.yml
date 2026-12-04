@@ -1,6 +1,7 @@
 # Check and build Apsis Messenger on Ubuntu 26.04 (resolute):
-# Rust unit tests, Meson desktop/schema validation, native .deb build bundling
-# patched GTK 4.22.4 + TDLib 1.8.71 from SHA-256-pinned tarballs, and Lintian.
+# version consistency, Rust unit tests, Meson desktop/schema/AppStream validation, native .deb
+# build bundling patched GTK 4.22.4 + TDLib 1.8.71 from SHA-256-pinned tarballs, Lintian, and a
+# headless smoke test of the installed package that must find its private libraries by RUNPATH.
 # No secrets, read-only token, GitHub-owned actions pinned by full commit.
 name: CI
 on:
@@ -42,12 +43,14 @@ jobs:
             wayland-protocols zlib1g-dev \
             libegl-dev libepoxy-dev libfontconfig-dev libfribidi-dev \
             libharfbuzz-dev libjpeg-dev libpng-dev libtiff-dev libvulkan-dev \
-            sassc
+            sassc appstream dbus xauth xvfb
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Shell script checks
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh build-aux/*.sh
+      - name: Version consistency
+        run: python3 scripts/check-version.py
       - name: Build upstream libraries, run unit tests, and build .deb
         run: |
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
@@ -59,9 +62,14 @@ jobs:
           scripts/build-deb.sh "$GITHUB_WORKSPACE/dist"
           PKG_CONFIG_PATH="$WORK_DIR/tdlib-prefix/lib/pkgconfig:$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu/pkgconfig" \
           LD_LIBRARY_PATH="$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu:$WORK_DIR/tdlib-prefix/lib" \
-          cargo test --quiet
+          RUST_MIN_STACK=8388608 \
+          cargo test --locked --quiet
       - name: Lintian
         run: lintian --fail-on error,warning dist/deb/*.deb
+      - name: Install the package and smoke-test it through its RUNPATH
+        run: |
+          apt-get install -y -qq --no-install-recommends ./dist/deb/*.deb
+          scripts/smoke-headless.sh --binary /usr/bin/apsis-messenger --use-runpath
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: apsis-messenger-debian-candidate

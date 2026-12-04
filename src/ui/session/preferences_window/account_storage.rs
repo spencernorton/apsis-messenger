@@ -75,8 +75,6 @@ impl PreferencesWindow {
         )));
     }
 
-    // --- #62 Passcode Lock Management ---
-
 }
 
 impl PreferencesWindow {
@@ -150,7 +148,97 @@ impl PreferencesWindow {
         }
     }
 
-    // --- Chat Folders CRUD Manager (docs/scope.md item 6) ---
+    pub(super) async fn remove_profile_photo(&self) {
+        let (Some(cid), Some(sess)) = (self.client_id(), self.session_model()) else {
+            return;
+        };
+        let me_id = sess.me_().id();
+        let photo_id = match tdlib::functions::get_user_profile_photos(me_id, 0, 1, cid).await {
+            Ok(tdlib::enums::ChatPhotos::ChatPhotos(p)) => p.photos.first().map(|ph| ph.id),
+            Err(e) => {
+                self.add_toast(adw::Toast::new(&e.message));
+                return;
+            }
+        };
+        let Some(photo_id) = photo_id else {
+            self.add_toast(adw::Toast::new(&gettext("You have no profile photo")));
+            return;
+        };
+        if !self
+            .confirm_action(
+                &gettext("Remove Profile Photo?"),
+                &gettext("Your current profile photo will be removed."),
+                &gettext("_Remove"),
+            )
+            .await
+        {
+            return;
+        }
+        match tdlib::functions::delete_profile_photo(photo_id, cid).await {
+            Ok(()) => self.add_toast(adw::Toast::new(&gettext("Removed profile photo"))),
+            Err(e) => self.add_toast(adw::Toast::new(&e.message)),
+        }
+    }
+
+    /// Validates, availability-checks and saves the username typed into the profile row.
+    pub(super) async fn apply_username(&self) {
+        let (Some(cid), Some(sess)) = (self.client_id(), self.session_model()) else {
+            return;
+        };
+        let uname = self
+            .imp()
+            .profile_username_row
+            .text()
+            .trim()
+            .trim_start_matches('@')
+            .to_string();
+        let current = sess.me_().username();
+        if uname == current {
+            return;
+        }
+        if uname.is_empty() {
+            if !self
+                .confirm_action(
+                    &gettext("Remove Username?"),
+                    &gettext("People will no longer be able to find you by @username."),
+                    &gettext("_Remove"),
+                )
+                .await
+            {
+                self.imp().profile_username_row.set_text(&current);
+                return;
+            }
+        } else if let Err(problem) = validate_username(&uname) {
+            self.add_toast(adw::Toast::new(&problem.message()));
+            return;
+        } else {
+            match tdlib::functions::check_chat_username(sess.me_().id(), uname.clone(), cid).await {
+                Ok(tdlib::enums::CheckChatUsernameResult::Ok) => {}
+                Ok(tdlib::enums::CheckChatUsernameResult::UsernameInvalid) => {
+                    self.add_toast(adw::Toast::new(&gettext("This username is not valid")));
+                    return;
+                }
+                Ok(tdlib::enums::CheckChatUsernameResult::UsernameOccupied) => {
+                    self.add_toast(adw::Toast::new(&gettext("This username is already taken")));
+                    return;
+                }
+                Ok(_) => {
+                    self.add_toast(adw::Toast::new(&gettext("This username cannot be used")));
+                    return;
+                }
+                Err(e) => {
+                    self.add_toast(adw::Toast::new(&e.message));
+                    return;
+                }
+            }
+        }
+        match tdlib::functions::set_username(uname, cid).await {
+            Ok(_) => self.add_toast(adw::Toast::new(&gettext("Updated Telegram username"))),
+            Err(e) => self.add_toast(adw::Toast::new(&e.message)),
+        }
+    }
+
+    // --- Chat folders manager ---
     pub(super) fn refresh_folders_list(&self) {
         let list = &*self.imp().folders_list;
         while let Some(c) = list.first_child() {
@@ -194,9 +282,24 @@ impl PreferencesWindow {
                 .build();
             del_btn.add_css_class("flat");
             del_btn.add_css_class("error");
+            let folder_title = chat_list.title();
             del_btn.connect_clicked(clone!(@weak self as obj => move |_| {
-                let Some(cid) = obj.client_id() else { return; };
+                let folder_title = folder_title.clone();
                 utils::spawn(clone!(@weak obj => async move {
+                    if !obj
+                        .confirm_action(
+                            &gettext("Delete Folder?"),
+                            &gettext_f(
+                                "The folder “{name}” will be deleted. Its chats are not deleted.",
+                                &[("name", &folder_title)],
+                            ),
+                            &gettext("_Delete"),
+                        )
+                        .await
+                    {
+                        return;
+                    }
+                    let Some(cid) = obj.client_id() else { return; };
                     match tdlib::functions::delete_chat_folder(fid, vec![], cid).await {
                         Ok(_) => {
                             glib::timeout_future(std::time::Duration::from_millis(250)).await;
@@ -284,10 +387,25 @@ impl PreferencesWindow {
                             .valign(gtk::Align::Center)
                             .build();
                         purge_btn.add_css_class("flat");
+                        let chat_title = title.clone();
                         purge_btn.connect_clicked(clone!(@weak self as obj => move |_| {
-                            let Some(cid) = obj.client_id() else { return; };
+                            let chat_title = chat_title.clone();
                             utils::spawn(clone!(@weak obj => async move {
-                                let _ = tdlib::functions::optimize_storage(
+                                if !obj
+                                    .confirm_action(
+                                        &gettext("Clear Cached Media?"),
+                                        &gettext_f(
+                                            "Cached files of “{chat}” are removed from this device. They can be downloaded again.",
+                                            &[("chat", &chat_title)],
+                                        ),
+                                        &gettext("_Clear"),
+                                    )
+                                    .await
+                                {
+                                    return;
+                                }
+                                let Some(cid) = obj.client_id() else { return; };
+                                match tdlib::functions::optimize_storage(
                                     0, 0, 0, 0,
                                     Vec::new(),
                                     vec![chat_id],
@@ -295,9 +413,16 @@ impl PreferencesWindow {
                                     false,
                                     10,
                                     cid,
-                                ).await;
-                                obj.calculate_cache_size().await;
-                                obj.add_toast(adw::Toast::new(&gettext("Cleared chat media cache")));
+                                ).await {
+                                    Ok(_) => {
+                                        obj.calculate_cache_size().await;
+                                        obj.add_toast(adw::Toast::new(&gettext("Cleared chat media cache")));
+                                    }
+                                    Err(e) => {
+                                        log::warn!("optimizeStorage for chat {chat_id} failed: {}", e.message);
+                                        obj.add_toast(adw::Toast::new(&e.message));
+                                    }
+                                }
                             }));
                         }));
                         row.add_suffix(&purge_btn);
@@ -311,10 +436,30 @@ impl PreferencesWindow {
         }
     }
 
+    /// Asks for confirmation of a destructive action; true when the user confirmed.
+    pub(super) async fn confirm_action(&self, heading: &str, body: &str, label: &str) -> bool {
+        let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+        dialog.add_responses(&[("cancel", &gettext("_Cancel")), ("confirm", label)]);
+        dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        dialog.choose_future(self).await == "confirm" && !crate::ui::app_is_locked()
+    }
+
     pub(super) async fn clear_cache(&self) {
         let Some(client_id) = self.client_id() else {
             return;
         };
+        if !self
+            .confirm_action(
+                &gettext("Clear Cache?"),
+                &gettext("Cached media and files are removed from this device. They can be downloaded again."),
+                &gettext("_Clear Cache"),
+            )
+            .await
+        {
+            return;
+        }
         match tdlib::functions::optimize_storage(
             0,
             0,
@@ -338,11 +483,212 @@ impl PreferencesWindow {
             }
             Err(e) => {
                 log::warn!("Error optimizing the storage: {e:?}");
+                self.add_toast(adw::Toast::new(&e.message));
             }
         }
     }
 
 }
+#[derive(Debug, PartialEq)]
+pub(super) enum UsernameProblem {
+    Length,
+    Start,
+    Characters,
+    Underscores,
+}
+
+impl UsernameProblem {
+    fn message(&self) -> String {
+        match self {
+            Self::Length => gettext("A username must be 5 to 32 characters long"),
+            Self::Start => gettext("A username must start with a letter"),
+            Self::Characters => gettext("Use only letters, digits and underscores"),
+            Self::Underscores => gettext("A username cannot end with or repeat underscores"),
+        }
+    }
+}
+
+/// Local username rules; the server check (`checkChatUsername`) stays authoritative.
+pub(super) fn validate_username(name: &str) -> Result<(), UsernameProblem> {
+    let len = name.chars().count();
+    if !(5..=32).contains(&len) {
+        return Err(UsernameProblem::Length);
+    }
+    if !name.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return Err(UsernameProblem::Start);
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(UsernameProblem::Characters);
+    }
+    if name.ends_with('_') || name.contains("__") {
+        return Err(UsernameProblem::Underscores);
+    }
+    Ok(())
+}
+
+/// Index into the folder icon combo (entry 0 is "Automatic", i.e. no icon chosen).
+fn folder_icon_selection(icon: Option<&str>) -> u32 {
+    match icon {
+        None => 0,
+        Some(name) => FOLDER_ICONS
+            .iter()
+            .position(|&n| n == name)
+            .map_or(0, |pos| pos as u32 + 1),
+    }
+}
+
+/// The icon to save for a combo index; `None` keeps TDLib's default icon for the folder.
+fn folder_icon_for_selection(selected: u32) -> Option<String> {
+    (selected as usize)
+        .checked_sub(1)
+        .and_then(|i| FOLDER_ICONS.get(i))
+        .map(|name| (*name).to_string())
+}
+
+/// A chat can be pinned, always included or always excluded, never two of those at once.
+fn assign_chat_set(
+    target: &mut Vec<i64>,
+    others: [&mut Vec<i64>; 2],
+    chosen: Vec<i64>,
+) {
+    for set in others {
+        set.retain(|id| !chosen.contains(id));
+    }
+    *target = chosen;
+}
+
+/// Fields of a chat folder the editor dialog does not expose as plain widgets.
+#[derive(Clone, Default)]
+struct FolderDraft {
+    pinned: Vec<i64>,
+    included: Vec<i64>,
+    excluded: Vec<i64>,
+    shareable: bool,
+    color_id: i32,
+    name: tdlib::types::ChatFolderName,
+    /// An existing folder is only editable once its current state was loaded.
+    loaded: bool,
+}
+
+async fn chat_title(client_id: i32, chat_id: i64) -> String {
+    match tdlib::functions::get_chat(chat_id, client_id).await {
+        Ok(tdlib::enums::Chat::Chat(c)) => c.title,
+        Err(_) => format!("Chat {chat_id}"),
+    }
+}
+
+/// Lets the user choose chats (checkbox list with search) and reports the new selection.
+fn pick_folder_chats(
+    parent: &adw::Window,
+    client_id: i32,
+    title: &str,
+    initial: Vec<i64>,
+    on_done: Rc<dyn Fn(Vec<i64>)>,
+) {
+    let dialog = adw::Window::builder()
+        .title(title)
+        .modal(true)
+        .transient_for(parent)
+        .default_width(380)
+        .default_height(520)
+        .build();
+    let tv = adw::ToolbarView::new();
+    let hb = adw::HeaderBar::new();
+    let done_btn = gtk::Button::builder()
+        .label(gettext("_Done"))
+        .use_underline(true)
+        .build();
+    done_btn.add_css_class("suggested-action");
+    hb.pack_end(&done_btn);
+    tv.add_top_bar(&hb);
+
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text(gettext("Search chats"))
+        .margin_top(8)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    list.add_css_class("boxed-list");
+    let sc = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .margin_top(8)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .child(&list)
+        .build();
+    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    vbox.append(&search);
+    vbox.append(&sc);
+    tv.set_content(Some(&vbox));
+    dialog.set_content(Some(&tv));
+
+    let selected = Rc::new(std::cell::RefCell::new(initial.clone()));
+    let rows: Rc<std::cell::RefCell<Vec<(adw::ActionRow, String)>>> =
+        Rc::new(std::cell::RefCell::new(Vec::new()));
+
+    search.connect_search_changed(clone!(@weak list, @strong rows => move |entry| {
+        let q = entry.text().to_lowercase();
+        for (row, title) in rows.borrow().iter() {
+            row.set_visible(q.is_empty() || title.to_lowercase().contains(&q));
+        }
+        let _ = &list;
+    }));
+
+    done_btn.connect_clicked(clone!(@weak dialog, @strong selected, @strong on_done => move |_| {
+        on_done(selected.borrow().clone());
+        dialog.close();
+    }));
+
+    utils::spawn(clone!(@weak list, @strong selected, @strong rows => async move {
+        let mut ids: Vec<i64> = Vec::new();
+        for chat_list in [tdlib::enums::ChatList::Main, tdlib::enums::ChatList::Archive] {
+            if let Ok(tdlib::enums::Chats::Chats(c)) =
+                tdlib::functions::get_chats(Some(chat_list), 500, client_id).await
+            {
+                for id in c.chat_ids {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        // Already chosen chats stay selectable even when they are not in the loaded lists.
+        for id in &initial {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        for id in ids {
+            let title = chat_title(client_id, id).await;
+            let check = gtk::CheckButton::builder()
+                .active(selected.borrow().contains(&id))
+                .valign(gtk::Align::Center)
+                .build();
+            let row = adw::ActionRow::builder()
+                .title(utils::escape(&title))
+                .activatable_widget(&check)
+                .build();
+            row.add_prefix(&check);
+            check.connect_toggled(clone!(@strong selected => move |c| {
+                let mut sel = selected.borrow_mut();
+                sel.retain(|x| *x != id);
+                if c.is_active() {
+                    sel.push(id);
+                }
+            }));
+            rows.borrow_mut().push((row.clone(), title));
+            list.append(&row);
+        }
+    }));
+
+    dialog.present();
+}
+
 pub(crate) fn show_folder_editor_dialog(
     parent: Option<&gtk::Window>,
     client_id: i32,
@@ -369,6 +715,7 @@ pub(crate) fn show_folder_editor_dialog(
     let save_btn = gtk::Button::builder()
         .label(gettext("_Save"))
         .use_underline(true)
+        .sensitive(existing_folder_id.is_none())
         .build();
     save_btn.add_css_class("suggested-action");
     hb.pack_end(&save_btn);
@@ -395,11 +742,15 @@ pub(crate) fn show_folder_editor_dialog(
     let title_row = adw::EntryRow::builder()
         .title(gettext("Folder Name (max 12 chars)"))
         .build();
-    let icon_list = gtk::StringList::new(FOLDER_ICONS);
+    let icon_labels: Vec<String> = std::iter::once(gettext("Automatic"))
+        .chain(FOLDER_ICONS.iter().map(|n| (*n).to_string()))
+        .collect();
+    let icon_label_refs: Vec<&str> = icon_labels.iter().map(String::as_str).collect();
+    let icon_list = gtk::StringList::new(&icon_label_refs);
     let icon_row = adw::ComboRow::builder()
         .title(gettext("Folder Icon"))
         .model(&icon_list)
-        .selected(7) // "Custom"
+        .selected(folder_icon_selection(Some("Custom")))
         .build();
     group_meta.append(&title_row);
     group_meta.append(&icon_row);
@@ -444,20 +795,94 @@ pub(crate) fn show_folder_editor_dialog(
     }
     vbox.append(&group_exc);
 
+    // Fields kept as loaded unless the user changes them (color -1 = none, as for a new folder).
+    let draft = Rc::new(std::cell::RefCell::new(FolderDraft {
+        color_id: -1,
+        loaded: existing_folder_id.is_none(),
+        ..Default::default()
+    }));
+
+    // Specific chats: pinned, always included, always excluded.
+    let group_chats = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    group_chats.add_css_class("boxed-list");
+    let chat_rows: [(adw::ActionRow, &'static str); 3] = [
+        (adw::ActionRow::builder().build(), "pinned"),
+        (adw::ActionRow::builder().build(), "included"),
+        (adw::ActionRow::builder().build(), "excluded"),
+    ];
+    // The rows own their Choose buttons, whose callbacks own this closure: it must only
+    // reference the rows weakly or closing the editor would leave the whole cycle alive.
+    let weak_rows: Vec<(glib::WeakRef<adw::ActionRow>, &'static str)> = chat_rows
+        .iter()
+        .map(|(row, kind)| (row.downgrade(), *kind))
+        .collect();
+    let refresh_chat_rows = Rc::new(clone!(@strong draft => move || {
+        let d = draft.borrow();
+        for (row, kind) in &weak_rows {
+            let Some(row) = row.upgrade() else {
+                continue;
+            };
+            let (title, n) = match *kind {
+                "pinned" => (gettext("Pinned Chats"), d.pinned.len()),
+                "included" => (gettext("Always Included Chats"), d.included.len()),
+                _ => (gettext("Always Excluded Chats"), d.excluded.len()),
+            };
+            row.set_title(&title);
+            row.set_subtitle(&gettext_f("{count} chats", &[("count", &n.to_string())]));
+        }
+    }));
+    refresh_chat_rows();
+    for (row, kind) in chat_rows.iter() {
+        let choose = gtk::Button::builder()
+            .label(gettext("Choose…"))
+            .valign(gtk::Align::Center)
+            .build();
+        choose.add_css_class("flat");
+        let kind = *kind;
+        choose.connect_clicked(clone!(
+            @weak dialog,
+            @strong draft,
+            @strong refresh_chat_rows => move |_| {
+                if !draft.borrow().loaded {
+                    return;
+                }
+                let (title, initial) = {
+                    let d = draft.borrow();
+                    match kind {
+                        "pinned" => (gettext("Pinned Chats"), d.pinned.clone()),
+                        "included" => (gettext("Always Included Chats"), d.included.clone()),
+                        _ => (gettext("Always Excluded Chats"), d.excluded.clone()),
+                    }
+                };
+                let on_done: Rc<dyn Fn(Vec<i64>)> = Rc::new(clone!(
+                    @strong draft,
+                    @strong refresh_chat_rows => move |chosen: Vec<i64>| {
+                        {
+                            let mut guard = draft.borrow_mut();
+                            let d = &mut *guard;
+                            match kind {
+                                "pinned" => assign_chat_set(&mut d.pinned, [&mut d.included, &mut d.excluded], chosen),
+                                "included" => assign_chat_set(&mut d.included, [&mut d.pinned, &mut d.excluded], chosen),
+                                _ => assign_chat_set(&mut d.excluded, [&mut d.pinned, &mut d.included], chosen),
+                            }
+                        }
+                        refresh_chat_rows();
+                    }
+                ));
+                pick_folder_chats(&dialog, client_id, &title, initial, on_done);
+            }
+        ));
+        row.add_suffix(&choose);
+        group_chats.append(row);
+    }
+    vbox.append(&group_chats);
+
     sc.set_child(Some(&vbox));
     tv.set_content(Some(&sc));
     toast_overlay.set_child(Some(&tv));
     dialog.set_content(Some(&toast_overlay));
-
-    // Fields the dialog does not edit, kept as loaded (color -1 = none, as for a new folder).
-    let preserved_ids = Rc::new(std::cell::RefCell::new((
-        Vec::<i64>::new(),
-        Vec::<i64>::new(),
-        Vec::<i64>::new(),
-        false,
-        -1,
-        tdlib::types::ChatFolderName::default(),
-    )));
 
     if let Some(fid) = existing_folder_id {
         let title_row_c = title_row.clone();
@@ -470,33 +895,42 @@ pub(crate) fn show_folder_editor_dialog(
         let sw_muted_c = sw_muted.clone();
         let sw_read_c = sw_read.clone();
         let sw_archived_c = sw_archived.clone();
-        let preserved_c = preserved_ids.clone();
+        let draft_c = draft.clone();
+        let save_c = save_btn.clone();
+        let toast_c = toast_overlay.clone();
+        let refresh_c = refresh_chat_rows.clone();
         utils::spawn(async move {
-            if let Ok(tdlib::enums::ChatFolder::ChatFolder(f)) =
-                tdlib::functions::get_chat_folder(fid, client_id).await
-            {
-                title_row_c.set_text(&f.name.text.text);
-                if let Some(icon) = f.icon {
-                    if let Some(pos) = FOLDER_ICONS.iter().position(|&n| n == icon.name) {
-                        icon_row_c.set_selected(pos as u32);
-                    }
+            match tdlib::functions::get_chat_folder(fid, client_id).await {
+                Ok(tdlib::enums::ChatFolder::ChatFolder(f)) => {
+                    title_row_c.set_text(&f.name.text.text);
+                    icon_row_c.set_selected(folder_icon_selection(
+                        f.icon.as_ref().map(|i| i.name.as_str()),
+                    ));
+                    sw_contacts_c.set_active(f.include_contacts);
+                    sw_non_contacts_c.set_active(f.include_non_contacts);
+                    sw_groups_c.set_active(f.include_groups);
+                    sw_channels_c.set_active(f.include_channels);
+                    sw_bots_c.set_active(f.include_bots);
+                    sw_muted_c.set_active(f.exclude_muted);
+                    sw_read_c.set_active(f.exclude_read);
+                    sw_archived_c.set_active(f.exclude_archived);
+                    draft_c.replace(FolderDraft {
+                        pinned: f.pinned_chat_ids,
+                        included: f.included_chat_ids,
+                        excluded: f.excluded_chat_ids,
+                        shareable: f.is_shareable,
+                        color_id: f.color_id,
+                        name: f.name,
+                        loaded: true,
+                    });
+                    refresh_c();
+                    save_c.set_sensitive(true);
                 }
-                sw_contacts_c.set_active(f.include_contacts);
-                sw_non_contacts_c.set_active(f.include_non_contacts);
-                sw_groups_c.set_active(f.include_groups);
-                sw_channels_c.set_active(f.include_channels);
-                sw_bots_c.set_active(f.include_bots);
-                sw_muted_c.set_active(f.exclude_muted);
-                sw_read_c.set_active(f.exclude_read);
-                sw_archived_c.set_active(f.exclude_archived);
-                preserved_c.replace((
-                    f.pinned_chat_ids,
-                    f.included_chat_ids,
-                    f.excluded_chat_ids,
-                    f.is_shareable,
-                    f.color_id,
-                    f.name,
-                ));
+                Err(e) => {
+                    // Saving without the current state would wipe the folder's chats.
+                    log::warn!("getChatFolder {fid} failed: {}", e.message);
+                    toast_c.add_toast(adw::Toast::new(&gettext("Could not load this folder")));
+                }
             }
         });
     }
@@ -514,18 +948,25 @@ pub(crate) fn show_folder_editor_dialog(
         @weak sw_muted,
         @weak sw_read,
         @weak sw_archived => move |_| {
+            if !draft.borrow().loaded {
+                return;
+            }
             let title: String = title_row.text().trim().chars().take(12).collect();
             if title.is_empty() {
                 toast_overlay.add_toast(adw::Toast::new(&gettext("Enter a folder name")));
                 return;
             }
-            let icon_name = FOLDER_ICONS
-                .get(icon_row.selected() as usize)
-                .copied()
-                .unwrap_or("Custom")
-                .to_string();
-            let (pinned_chat_ids, included_chat_ids, excluded_chat_ids, is_shareable, color_id, name) =
-                preserved_ids.borrow().clone();
+            let icon = folder_icon_for_selection(icon_row.selected())
+                .map(|name| tdlib::types::ChatFolderIcon { name });
+            let FolderDraft {
+                pinned: pinned_chat_ids,
+                included: included_chat_ids,
+                excluded: excluded_chat_ids,
+                shareable: is_shareable,
+                color_id,
+                name,
+                ..
+            } = draft.borrow().clone();
             // An unchanged title keeps its custom emoji; a new one is plain text.
             let name = if name.text.text == title {
                 name
@@ -542,7 +983,7 @@ pub(crate) fn show_folder_editor_dialog(
             let folder = tdlib::types::ChatFolder {
                 name,
                 color_id,
-                icon: Some(tdlib::types::ChatFolderIcon { name: icon_name }),
+                icon,
                 is_shareable,
                 pinned_chat_ids,
                 included_chat_ids,
@@ -562,6 +1003,7 @@ pub(crate) fn show_folder_editor_dialog(
                 && !folder.include_groups
                 && !folder.include_channels
                 && folder.included_chat_ids.is_empty()
+                && folder.pinned_chat_ids.is_empty()
             {
                 toast_overlay.add_toast(adw::Toast::new(&gettext("Enable at least one included chat type")));
                 return;
@@ -599,3 +1041,39 @@ pub(crate) fn show_folder_editor_dialog(
     dialog.present();
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn username_rules() {
+        assert_eq!(validate_username("abcde"), Ok(()));
+        assert_eq!(validate_username("abc"), Err(UsernameProblem::Length));
+        assert_eq!(validate_username("1abcde"), Err(UsernameProblem::Start));
+        assert_eq!(validate_username("ab-cde"), Err(UsernameProblem::Characters));
+        assert_eq!(validate_username("abcde_"), Err(UsernameProblem::Underscores));
+        assert_eq!(validate_username("ab__cde"), Err(UsernameProblem::Underscores));
+    }
+
+    #[test]
+    fn folder_icon_none_round_trips() {
+        assert_eq!(folder_icon_selection(None), 0);
+        assert_eq!(folder_icon_for_selection(0), None);
+        let custom = folder_icon_selection(Some("Custom"));
+        assert_eq!(folder_icon_for_selection(custom).as_deref(), Some("Custom"));
+        // An icon this build does not list is treated as automatic, never as a wrong icon.
+        assert_eq!(folder_icon_selection(Some("Unknown")), 0);
+        assert_eq!(folder_icon_for_selection(9999), None);
+    }
+
+    #[test]
+    fn chat_can_only_be_in_one_folder_set() {
+        let mut pinned = vec![1, 2];
+        let mut included = vec![3, 4];
+        let mut excluded = vec![5];
+        assign_chat_set(&mut included, [&mut pinned, &mut excluded], vec![2, 5, 9]);
+        assert_eq!(included, vec![2, 5, 9]);
+        assert_eq!(pinned, vec![1]);
+        assert!(excluded.is_empty());
+    }
+}

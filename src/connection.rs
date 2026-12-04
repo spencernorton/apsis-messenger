@@ -35,6 +35,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::proxy_bridge;
+use crate::proxy_links::percent_decode;
 use crate::proxy_bridge::BridgeProfile;
 use crate::proxy_bridge::BridgeTransport;
 use crate::proxy_manager;
@@ -335,23 +336,6 @@ impl TorBridge {
     }
 }
 
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(val) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
-                out.push(val);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 pub(crate) fn tor_installed() -> bool {
     tor_sidecar::find_tor_binary().is_some()
@@ -707,22 +691,39 @@ async fn set_gate(client_id: i32, gated: bool) {
                 "Could not set the network type for client {client_id}: {}",
                 e.message
             );
-            // Unknown now: the next reconcile sends it again, and one is due
-            // soon (only for an account that is still known).
+            // Unknown now: send it again until it lands (only for an account
+            // that is still known).
             let known = CLIENTS.with(|c| {
                 c.borrow_mut()
                     .get_mut(&client_id)
                     .map(|s| s.gated = None)
                     .is_some()
             });
-            if !known {
-                return;
+            if known {
+                schedule_reconcile_retry(client_id);
             }
-            glib::timeout_add_local_once(Duration::from_secs(3), move || {
-                utils::spawn(async move { reconcile(client_id).await });
-            });
         }
     }
+}
+
+thread_local! {
+    /// Accounts with a retry already waiting, so failures cannot multiply timers.
+    static RETRY_PENDING: RefCell<std::collections::HashSet<i32>> =
+        RefCell::new(std::collections::HashSet::new());
+}
+
+/// Runs [`reconcile`] again in a few seconds, once per account at a time, for as
+/// long as the account is known.
+fn schedule_reconcile_retry(client_id: i32) {
+    if !RETRY_PENDING.with(|p| p.borrow_mut().insert(client_id)) {
+        return;
+    }
+    glib::timeout_add_local_once(Duration::from_secs(3), move || {
+        RETRY_PENDING.with(|p| p.borrow_mut().remove(&client_id));
+        if CLIENTS.with(|c| c.borrow().contains_key(&client_id)) {
+            utils::spawn(async move { reconcile(client_id).await });
+        }
+    });
 }
 
 /// Sent together with TDLib's parameters (same main-loop turn), so a client
@@ -742,6 +743,11 @@ pub(crate) async fn gate_with_parameters(client_id: i32) {
 /// route.
 pub(crate) async fn on_client_starting(client_id: i32) {
     watch_settings();
+    // Register the account first: a gate request that fails is retried only for
+    // accounts that are registered.
+    CLIENTS.with(|c| {
+        c.borrow_mut().entry(client_id).or_default();
+    });
     if kill_switch_enabled() {
         close_network(client_id).await;
     }
@@ -760,6 +766,13 @@ pub(crate) async fn reconcile(client_id: i32) {
     )
     .await
     else {
+        // The route is unknown. With Never connect directly on, fail closed (keep
+        // TDLib offline) rather than leave it free to connect, and ask again soon.
+        if kill_switch_enabled() {
+            set_gate(client_id, true).await;
+        }
+        drop(turn);
+        schedule_reconcile_retry(client_id);
         return;
     };
     let active = active_id(&data.proxies);
@@ -1040,6 +1053,12 @@ async fn ping_td(proxy: Option<tdlib::types::Proxy>, client_id: i32) -> Ping {
 }
 
 async fn probe_bridge(profile: &BridgeProfile) -> Ping {
+    // A TCP probe is a direct connection to the bridge server: never make one while
+    // Never connect directly is on, or while Messenger's own Tor is the route.
+    if kill_switch_enabled() || proxy_bridge::active_bridge_handle().is_some_and(|b| b.managed_tor)
+    {
+        return Ping::Blocked;
+    }
     let Ok(transport) = proxy_bridge::parse_bridge_uri(&profile.uri) else {
         return Ping::Unreachable;
     };
@@ -1212,6 +1231,14 @@ pub(crate) enum InstallView {
 
 /// The order failover tries: saved connections that answered, fastest first,
 /// then Tor (when installed); never Direct, never the current route.
+/// Whether failover may move to `candidate`. A route that is encrypted (Tor or a bridge)
+/// never falls back to a plain proxy on its own: that would quietly weaken the user's
+/// choice. A plain proxy may still fail over to anything saved.
+pub(crate) fn failover_allowed(active: &EntryId, candidate: &Entry) -> bool {
+    let from_encrypted = matches!(active, EntryId::Tor | EntryId::Bridge(_));
+    !(from_encrypted && matches!(candidate.source, EntrySource::Proxy(_)))
+}
+
 pub(crate) fn failover_order(
     entries: &[Entry],
     active: &EntryId,
@@ -1266,7 +1293,10 @@ async fn failover(client_id: i32) {
         .unwrap_or_else(|| gettext("The connection"));
 
     let mut pings = HashMap::new();
-    for entry in entries.iter().filter(|e| e.is_saved() && e.id != active) {
+    for entry in entries
+        .iter()
+        .filter(|e| e.is_saved() && e.id != active && failover_allowed(&active, e))
+    {
         pings.insert(
             entry.id.clone(),
             ping(entry, &data.proxies, client_id).await,
@@ -1780,6 +1810,19 @@ mod tests {
         let from_tor = failover_order(&entries, &EntryId::Tor, &pings, true);
         assert!(!from_tor.contains(&EntryId::Tor));
         assert!(!from_tor.contains(&EntryId::Direct));
+    }
+
+    #[test]
+    fn an_encrypted_route_never_fails_over_to_a_plain_proxy() {
+        let td = vec![
+            added(1, "192.0.2.1", true, "", socks("", "")),
+            added(2, "192.0.2.2", false, "", socks("", "")),
+        ];
+        let entries = collect_entries(&td, &[]);
+        let plain = entries.iter().find(|e| e.id == EntryId::Proxy(2)).unwrap();
+        assert!(failover_allowed(&EntryId::Proxy(1), plain));
+        assert!(!failover_allowed(&EntryId::Tor, plain));
+        assert!(!failover_allowed(&EntryId::Bridge("b".into()), plain));
     }
 
     #[test]

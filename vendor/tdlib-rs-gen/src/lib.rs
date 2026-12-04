@@ -54,3 +54,32 @@ pub fn generate_rust_code(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tdlib_rs_parser::parse_tl_file;
+
+    /// A response that cannot be decoded must come back as an `Err`, never abort the app.
+    #[test]
+    fn generated_functions_never_unwrap_a_response() {
+        let tl = "\
+            error code:int32 message:string = Error;\n\
+            user id:int53 = User;\n\
+            ---functions---\n\
+            getMe = User;\n\
+            close = Ok;\n";
+        let definitions = parse_tl_file(tl.to_string())
+            .collect::<Result<Vec<_>, _>>()
+            .expect("the definitions parse");
+        let mut out = Vec::new();
+        generate_rust_code(&mut out, &definitions, false).expect("generation succeeds");
+        let code = String::from_utf8(out).expect("generated code is utf-8");
+
+        let functions = &code[code.find("pub mod functions").expect("a functions module")..];
+        assert!(functions.contains("pub async fn get_me"));
+        assert!(!functions.contains("unwrap()"), "{functions}");
+        assert!(functions.contains("Failed to decode the response"));
+        assert!(functions.contains("Failed to decode the error response"));
+    }
+}

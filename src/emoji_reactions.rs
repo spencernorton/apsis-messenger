@@ -60,6 +60,12 @@ pub(crate) fn cached_emoji_reaction(
     })
 }
 
+/// True for TDLib's "not found" style answers (as opposed to transport errors,
+/// flood waits or server failures, which say nothing about the emoji).
+fn is_definitive_miss(error: &tdlib::types::Error) -> bool {
+    matches!(error.code, 400 | 404)
+}
+
 /// Fetches (and caches) Telegram's official `EmojiReaction` Lottie animations.
 pub(crate) async fn fetch_emoji_reaction(
     client_id: i32,
@@ -73,21 +79,27 @@ pub(crate) async fn fetch_emoji_reaction(
         return hit;
     }
 
-    let mut fetched = tdlib::functions::get_emoji_reaction(emoji.to_string(), client_id)
-        .await
-        .ok()
-        .map(|tdlib::enums::EmojiReaction::EmojiReaction(rx)| rx);
-
-    if fetched.is_none() && stripped != emoji {
-        fetched = tdlib::functions::get_emoji_reaction(stripped.clone(), client_id)
-            .await
-            .ok()
-            .map(|tdlib::enums::EmojiReaction::EmojiReaction(rx)| rx);
+    // Only an authoritative "no such reaction" answer may be remembered as a
+    // miss; transport errors, flood waits and server errors are retried later.
+    let mut definitive_miss = true;
+    let mut fetched = None;
+    match tdlib::functions::get_emoji_reaction(emoji.to_string(), client_id).await {
+        Ok(tdlib::enums::EmojiReaction::EmojiReaction(rx)) => fetched = Some(rx),
+        Err(e) => definitive_miss &= is_definitive_miss(&e),
     }
 
-    REACTION_CACHE.with_borrow_mut(|map| {
-        map.insert((client_id, stripped), fetched.clone());
-    });
+    if fetched.is_none() && stripped != emoji {
+        match tdlib::functions::get_emoji_reaction(stripped.clone(), client_id).await {
+            Ok(tdlib::enums::EmojiReaction::EmojiReaction(rx)) => fetched = Some(rx),
+            Err(e) => definitive_miss &= is_definitive_miss(&e),
+        }
+    }
+
+    if fetched.is_some() || definitive_miss {
+        REACTION_CACHE.with_borrow_mut(|map| {
+            map.insert((client_id, stripped), fetched.clone());
+        });
+    }
     fetched
 }
 
@@ -104,21 +116,25 @@ pub(crate) async fn fetch_animated_emoji_sticker(
         return hit;
     }
 
-    let mut sticker = tdlib::functions::get_animated_emoji(emoji.to_string(), client_id)
-        .await
-        .ok()
-        .and_then(|tdlib::enums::AnimatedEmoji::AnimatedEmoji(ae)| ae.sticker);
-
-    if sticker.is_none() && stripped != emoji {
-        sticker = tdlib::functions::get_animated_emoji(stripped.clone(), client_id)
-            .await
-            .ok()
-            .and_then(|tdlib::enums::AnimatedEmoji::AnimatedEmoji(ae)| ae.sticker);
+    let mut definitive_miss = true;
+    let mut sticker = None;
+    match tdlib::functions::get_animated_emoji(emoji.to_string(), client_id).await {
+        Ok(tdlib::enums::AnimatedEmoji::AnimatedEmoji(ae)) => sticker = ae.sticker,
+        Err(e) => definitive_miss &= is_definitive_miss(&e),
     }
 
-    ANIMATED_EMOJI_CACHE.with_borrow_mut(|map| {
-        map.insert((client_id, stripped), sticker.clone());
-    });
+    if sticker.is_none() && stripped != emoji {
+        match tdlib::functions::get_animated_emoji(stripped.clone(), client_id).await {
+            Ok(tdlib::enums::AnimatedEmoji::AnimatedEmoji(ae)) => sticker = ae.sticker,
+            Err(e) => definitive_miss &= is_definitive_miss(&e),
+        }
+    }
+
+    if sticker.is_some() || definitive_miss {
+        ANIMATED_EMOJI_CACHE.with_borrow_mut(|map| {
+            map.insert((client_id, stripped), sticker.clone());
+        });
+    }
     sticker
 }
 
@@ -131,15 +147,16 @@ pub(crate) async fn fetch_custom_reaction_around(
     let stickers = if let Some(list) = cached {
         list
     } else {
-        let fetched = tdlib::functions::get_custom_emoji_reaction_animations(client_id)
-            .await
-            .ok()
-            .map(|tdlib::enums::Stickers::Stickers(s)| s.stickers)
-            .unwrap_or_default();
-        CUSTOM_REACTION_EFFECTS.with_borrow_mut(|map| {
-            map.insert(client_id, fetched.clone());
-        });
-        fetched
+        match tdlib::functions::get_custom_emoji_reaction_animations(client_id).await {
+            Ok(tdlib::enums::Stickers::Stickers(s)) => {
+                CUSTOM_REACTION_EFFECTS.with_borrow_mut(|map| {
+                    map.insert(client_id, s.stickers.clone());
+                });
+                s.stickers
+            }
+            // Not cached: a transport error must not hide the effects forever.
+            Err(_) => Vec::new(),
+        }
     };
     if stickers.is_empty() {
         return None;

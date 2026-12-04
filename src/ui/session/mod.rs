@@ -1,5 +1,6 @@
 mod call_window;
 mod chat_art;
+pub(crate) mod chat_actions;
 mod contacts_window;
 mod content;
 mod preferences_window;
@@ -30,6 +31,7 @@ pub(crate) use self::contacts_window::Row as ContactRow;
 pub(crate) use self::content::can_forward_to_chat;
 pub(crate) use self::content::Background;
 pub(crate) use self::content::ChatActionBar;
+pub(crate) use self::content::MentionCandidate;
 pub(crate) use self::content::ChatHistory;
 pub(crate) use self::content::ChatHistoryRow;
 pub(crate) use self::content::ChatInfoWindow;
@@ -48,6 +50,8 @@ pub(crate) use self::content::MessageAudio;
 pub(crate) use self::content::MessageBase;
 pub(crate) use self::content::MessageBaseExt;
 pub(crate) use self::content::MessageBaseImpl;
+pub(crate) use self::content::draw_chamfer_surface;
+pub(crate) use self::content::draw_prism_specular_rim;
 pub(crate) use self::content::MessageBubble;
 pub(crate) use self::content::MessageDocument;
 pub(crate) use self::content::MessageDocumentStatusIndicator;
@@ -95,7 +99,7 @@ mod imp {
     #[template(resource = "/com/norvitech/apsis-messenger/ui/session/mod.ui")]
     pub(crate) struct Session {
         pub(super) model: glib::WeakRef<model::ClientStateSession>,
-        pub(super) settings: OnceCell<utils::PaperPlaneSettings>,
+        pub(super) settings: OnceCell<utils::ApsisSettings>,
         pub(super) call_window: RefCell<glib::WeakRef<ui::CallWindow>>,
         #[template_child]
         pub(super) call_banner_revealer: TemplateChild<gtk::Revealer>,
@@ -169,14 +173,24 @@ mod imp {
                 },
             );
             klass.install_action("session.show-contacts", None, move |widget, _, _| {
-                let parent = widget.root().and_then(|r| r.downcast().ok());
-                let contacts = ui::ContactsWindow::new(parent.as_ref(), widget.clone());
+                let contacts = ui::ContactsWindow::new(widget.clone());
 
                 contacts.connect_contact_activated(clone!(@weak widget => move |_, user_id| {
                     widget.select_chat(user_id);
                 }));
 
-                contacts.present();
+                contacts.present(widget);
+            });
+            klass.add_binding_action(
+                gdk::Key::n,
+                gdk::ModifierType::CONTROL_MASK,
+                "session.new-message",
+            );
+            klass.install_action("session.new-message", None, move |widget, _, _| {
+                chat_actions::pick_contact_and_open(widget, false);
+            });
+            klass.install_action("session.new-secret-chat", None, move |widget, _, _| {
+                chat_actions::pick_contact_and_open(widget, true);
             });
             klass.install_action("session.show-stories", None, move |widget, _, _| {
                 if let Some(model) = widget.model() {
@@ -271,7 +285,7 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
 
-            let settings = utils::PaperPlaneSettings::default();
+            let settings = utils::ApsisSettings::default();
             obj.apply_sidebar_width(utils::setting_int("sidebar-width", 320));
             if utils::has_setting_key(&settings, "sidebar-width") {
                 settings.connect_changed(
@@ -340,7 +354,7 @@ impl Session {
     }
 
     pub(crate) fn toggle_ghost_mode(&self) {
-        let settings = utils::PaperPlaneSettings::default();
+        let settings = utils::ApsisSettings::default();
         if utils::has_setting_key(&settings, "ghost-mode") {
             let next = !settings.boolean("ghost-mode");
             let _ = settings.set_boolean("ghost-mode", next);
@@ -392,11 +406,23 @@ impl Session {
         imp.call_banner_revealer.set_reveal_child(true);
 
         let existing = imp.call_window.borrow().upgrade();
+        // Another call (1-on-1 or group) is running in a window: this incoming
+        // one is turned away instead of taking the window over.
+        let window_busy = existing
+            .as_ref()
+            .is_some_and(|cw| cw.is_in_use() && cw.active_call_id() != Some(call.id));
+        if window_busy
+            && !call.is_outgoing
+            && matches!(call.state, tdlib::enums::CallState::Pending(_))
+        {
+            self.discard_active_call();
+            return;
+        }
         let already_showing = existing
             .as_ref()
             .is_some_and(|cw| cw.active_call_id() == Some(call.id));
         if !already_showing
-            && existing.is_none()
+            && existing.as_ref().map_or(true, |cw| !cw.is_in_use())
             && !call.is_outgoing
             && matches!(
                 call.state,
@@ -418,7 +444,7 @@ impl Session {
         let Some(model) = self.model() else {
             return;
         };
-        if let Some(existing) = self.imp().call_window.borrow().upgrade() {
+        if let Some(existing) = self.imp().call_window.borrow().upgrade().filter(|cw| cw.is_in_use()) {
             existing.present();
             return;
         }
@@ -428,7 +454,7 @@ impl Session {
     }
 
     fn open_active_call_window(&self) {
-        if let Some(existing) = self.imp().call_window.borrow().upgrade() {
+        if let Some(existing) = self.imp().call_window.borrow().upgrade().filter(|cw| cw.is_in_use()) {
             existing.present();
             return;
         }
@@ -447,8 +473,9 @@ impl Session {
         let Some(model) = self.model() else {
             return;
         };
+        // One call at a time: a running call's window is shown instead.
         if let Some(existing) = self.imp().call_window.borrow().upgrade() {
-            if existing.active_group_call_id().is_some() {
+            if existing.is_in_use() {
                 existing.present();
                 return;
             }
@@ -705,6 +732,15 @@ impl Session {
         self.select_chat_and_message(id, 0);
     }
 
+    /// Closes the open chat when it is `id` (it is being deleted or left).
+    pub(crate) fn unselect_chat_if(&self, id: ChatId) {
+        let sidebar = &self.imp().sidebar;
+        if sidebar.selected_chat().is_some_and(|c| c.id() == id) {
+            sidebar.set_selected_chat(Option::<model::Chat>::None);
+            self.imp().split_view.set_show_content(false);
+        }
+    }
+
     pub(crate) fn select_chat_and_message(&self, id: ChatId, message_id: i64) {
         let Some(model) = self.model() else {
             return;
@@ -734,6 +770,20 @@ impl Session {
 
     pub(crate) fn handle_paste_action(&self) {
         self.imp().content.handle_paste_action();
+    }
+
+    /// Global search with `query` prefilled (hashtag and cashtag links).
+    pub(crate) fn begin_chats_search_for(&self, query: &str) {
+        let imp = self.imp();
+        imp.split_view.set_show_content(false);
+        imp.sidebar.begin_chats_search_for(query);
+    }
+
+    /// Inserts a bot command (or other link text) into the open chat's composer.
+    pub(crate) fn insert_composer_text(&self, text: &str) {
+        if self.imp().content.chat().is_some() {
+            self.imp().content.insert_composer_text(text);
+        }
     }
 
     pub(crate) fn begin_chats_search(&self) {
@@ -814,7 +864,7 @@ impl Session {
                     domain,
                     post,
                     start,
-                    to_group,
+                    add,
                 }) => {
                     if let Some(post) = post {
                         let https = format!("https://t.me/{domain}/{post}");
@@ -822,7 +872,7 @@ impl Session {
                             return;
                         }
                     }
-                    self.open_username(&domain, start.as_deref(), to_group, client_id)
+                    self.open_username(&domain, start.as_deref(), add, client_id)
                         .await;
                 }
                 Some(TgLink::Phone(phone)) => self.open_phone_number(&phone, client_id).await,
@@ -855,8 +905,23 @@ impl Session {
                     {
                         Box::pin(self.resolve_uri(&inner, from_message)).await;
                     } else {
-                        self.clipboard().set_text(&inner);
-                        utils::show_toast(self, gettext("Link copied to clipboard"));
+                        // The text comes from a link anyone can send: show it and ask
+                        // before it replaces what is on the clipboard.
+                        let preview: String = inner.chars().take(300).collect();
+                        let confirmed = self
+                            .confirm(
+                                &gettext("Copy this text?"),
+                                &gettext_f(
+                                    "A link asks to copy this text to the clipboard:\n\n{text}",
+                                    &[("text", &preview)],
+                                ),
+                                &gettext("_Copy"),
+                            )
+                            .await;
+                        if confirmed {
+                            self.clipboard().set_text(&inner);
+                            utils::show_toast(self, gettext("Link copied to clipboard"));
+                        }
                     }
                 }
                 Some(TgLink::Unsupported) => {
@@ -947,11 +1012,11 @@ impl Session {
         let query = path_and_query
             .split_once('?')
             .map_or("", |(_, query)| query);
-        let (start, to_group) = bot_start(&parse_query_params(query));
+        let (start, add) = bot_start(&parse_query_params(query));
         self.open_username(
             first.trim_start_matches('@'),
             start.as_deref(),
-            to_group,
+            add,
             client_id,
         )
         .await;
@@ -962,27 +1027,236 @@ impl Session {
         &self,
         username: &str,
         start: Option<&str>,
-        to_group: bool,
+        add: Option<BotAdd>,
         client_id: i32,
     ) {
         let Some(chat) = self.open_public_username(username, client_id).await else {
             return;
         };
-        if start.is_none() && !to_group {
+        if start.is_none() && add.is_none() {
             return;
         }
         let Some(bot) = self.bot_user(&chat, client_id).await else {
             return;
         };
-        match start {
-            Some(start) => {
+        match (add, start) {
+            (Some(add), _) => self.offer_bot_add(&bot, username, add, client_id).await,
+            (None, Some(start)) => {
                 self.offer_bot_start(chat.id, &bot, username, start, client_id)
                     .await
             }
-            None => utils::show_toast(
+            (None, None) => {}
+        }
+    }
+
+    /// A yes/no question; true when the user confirms.
+    async fn confirm(&self, heading: &str, body: &str, confirm_label: &str) -> bool {
+        let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return false;
+        };
+        let dialog = adw::MessageDialog::builder()
+            .transient_for(&window)
+            .heading(heading)
+            .body(body)
+            .build();
+        dialog.add_responses(&[("cancel", &gettext("_Cancel")), ("confirm", confirm_label)]);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("confirm", adw::ResponseAppearance::Suggested);
+        dialog.choose_future().await == "confirm" && !crate::ui::app_is_locked()
+    }
+
+    /// Groups (or channels) in the main chat list where the user may add bots.
+    async fn bot_add_candidates(&self, channel: bool, client_id: i32) -> Vec<(i64, String)> {
+        let Ok(tdlib::enums::Chats::Chats(chats)) =
+            tdlib::functions::get_chats(Some(tdlib::enums::ChatList::Main), 300, client_id).await
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for chat_id in chats.chat_ids {
+            let Ok(tdlib::enums::Chat::Chat(chat)) =
+                tdlib::functions::get_chat(chat_id, client_id).await
+            else {
+                continue;
+            };
+            let status = match &chat.r#type {
+                tdlib::enums::ChatType::BasicGroup(bg) if !channel => {
+                    match tdlib::functions::get_basic_group(bg.basic_group_id, client_id).await {
+                        Ok(tdlib::enums::BasicGroup::BasicGroup(group)) if group.is_active => {
+                            group.status
+                        }
+                        _ => continue,
+                    }
+                }
+                tdlib::enums::ChatType::Supergroup(sg) if sg.is_channel == channel => {
+                    match tdlib::functions::get_supergroup(sg.supergroup_id, client_id).await {
+                        Ok(tdlib::enums::Supergroup::Supergroup(group)) => group.status,
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            if can_add_bots(&status, chat.permissions.can_invite_users, channel) {
+                out.push((chat.id, chat.title.clone()));
+            }
+        }
+        out
+    }
+
+    /// TDLib's internalLinkTypeBotStartInGroup / internalLinkTypeBotAddToChannel: the user
+    /// picks a group or channel where they may add bots, confirms, and the bot is added.
+    async fn offer_bot_add(
+        &self,
+        bot: &tdlib::types::User,
+        username: &str,
+        add: BotAdd,
+        client_id: i32,
+    ) {
+        let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let candidates = self.bot_add_candidates(add.channel, client_id).await;
+        if candidates.is_empty() {
+            utils::show_toast(
                 self,
-                gettext("Adding a bot to a group from a link is not supported yet"),
+                if add.channel {
+                    gettext("You have no channel where you can add a bot")
+                } else {
+                    gettext("You have no group where you can add a bot")
+                },
+            );
+            return;
+        }
+        let heading = if add.channel {
+            gettext_f("Add @{bot} to a channel?", &[("bot", username)])
+        } else {
+            gettext_f("Add @{bot} to a group?", &[("bot", username)])
+        };
+        // The rights the link asks for, shown in full before anything is granted.
+        let requested = match (&add.admin, add.channel) {
+            (Some(names), _) => Some(parse_admin_rights(names)),
+            (None, true) => Some(tdlib::types::ChatAdministratorRights {
+                can_manage_chat: true,
+                ..Default::default()
+            }),
+            (None, false) => None,
+        };
+        let rights_list = requested
+            .as_ref()
+            .map(|r| describe_admin_rights(r).join("\n"))
+            .unwrap_or_default();
+        let body = match (&requested, add.channel) {
+            (Some(_), true) => gettext_f(
+                "Choose the channel. The bot becomes an administrator with these rights:\n{rights}\nRights it already has are kept.",
+                &[("rights", &rights_list)],
             ),
+            (Some(_), false) => gettext_f(
+                "Choose the group. The bot can read the messages it is allowed to see there, and becomes an administrator with these rights:\n{rights}\nRights it already has are kept.",
+                &[("rights", &rights_list)],
+            ),
+            (None, _) => gettext("Choose the group. The bot can read the messages it is allowed to see there."),
+        };
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["boxed-list"])
+            .build();
+        for (_, title) in &candidates {
+            list.append(&adw::ActionRow::builder().title(utils::escape(title)).build());
+        }
+        if let Some(first) = list.row_at_index(0) {
+            list.select_row(Some(&first));
+        }
+        let scrolled = gtk::ScrolledWindow::builder()
+            .min_content_height(120)
+            .max_content_height(280)
+            .propagate_natural_height(true)
+            .child(&list)
+            .build();
+        let dialog = adw::MessageDialog::builder()
+            .transient_for(&window)
+            .heading(heading)
+            .body(body)
+            .extra_child(&scrolled)
+            .build();
+        dialog.add_responses(&[
+            ("cancel", &gettext("_Cancel")),
+            (
+                "add",
+                &if requested.is_some() {
+                    gettext("_Add Bot as Administrator")
+                } else {
+                    gettext("_Add Bot")
+                },
+            ),
+        ]);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+        if dialog.choose_future().await != "add" {
+            return;
+        }
+        let Some((chat_id, _)) = list
+            .selected_row()
+            .and_then(|row| candidates.get(row.index().max(0) as usize))
+        else {
+            return;
+        };
+        let chat_id = *chat_id;
+        // Exactly the rights that were shown in the dialog.
+        let rights = requested;
+        let result: Result<(), String> = async {
+            if add.channel {
+                let rights = rights.unwrap_or(tdlib::types::ChatAdministratorRights {
+                    can_manage_chat: true,
+                    ..Default::default()
+                });
+                promote_bot(chat_id, bot.id, rights, client_id).await
+            } else {
+                match add.parameter.as_deref() {
+                    Some(parameter) => {
+                        tdlib::functions::send_bot_start_message(
+                            bot.id,
+                            chat_id,
+                            parameter.to_string(),
+                            client_id,
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.message)?;
+                    }
+                    None => {
+                        let tdlib::enums::FailedToAddMembers::FailedToAddMembers(failed) =
+                            tdlib::functions::add_chat_member(chat_id, bot.id, 0, client_id)
+                                .await
+                                .map_err(|e| e.message)?;
+                        if !failed.failed_to_add_members.is_empty() {
+                            return Err(gettext("The bot could not be added to this group"));
+                        }
+                    }
+                }
+                match rights {
+                    Some(rights) => promote_bot(chat_id, bot.id, rights, client_id).await,
+                    None => Ok(()),
+                }
+            }
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                self.select_chat(chat_id);
+                utils::show_toast(
+                    self,
+                    gettext_f("@{bot} was added", &[("bot", username)]),
+                );
+            }
+            Err(error) => {
+                log::warn!("Adding a bot from a link failed: {error}");
+                utils::show_toast(
+                    self,
+                    gettext_f("Could not add the bot: {error}", &[("error", &error)]),
+                );
+            }
         }
     }
 
@@ -1197,8 +1471,8 @@ enum TgLink {
         domain: String,
         post: Option<String>,
         start: Option<String>,
-        /// `startgroup=` or `startchannel=`: add the bot to a chat (not handled yet).
-        to_group: bool,
+        /// `startgroup=` or `startchannel=`: add the bot to a chat.
+        add: Option<BotAdd>,
     },
     /// `resolve?phone=`, digits only.
     Phone(String),
@@ -1237,14 +1511,14 @@ fn parse_tg_link(uri: &str) -> Option<TgLink> {
     let link = match action.trim_end_matches('/').to_ascii_lowercase().as_str() {
         "resolve" => match param("domain") {
             Some(domain) => {
-                let (start, to_group) = bot_start(&params);
+                let (start, add) = bot_start(&params);
                 TgLink::Resolve {
                     domain: Some(domain.trim_start_matches('@'))
                         .filter(|domain| !domain.is_empty())?
                         .to_string(),
                     post: param("post").map(str::to_string),
                     start,
-                    to_group,
+                    add,
                 }
             }
             None => TgLink::Phone(phone_digits(param("phone")?)?.to_string()),
@@ -1261,15 +1535,172 @@ fn parse_tg_link(uri: &str) -> Option<TgLink> {
     Some(link)
 }
 
-/// The start payload and the add-to-group flag of a bot link's query.
-fn bot_start(params: &std::collections::HashMap<String, String>) -> (Option<String>, bool) {
-    let start = params
-        .get("start")
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let to_group = params.contains_key("startgroup") || params.contains_key("startchannel");
-    (start, to_group)
+/// A bot link that asks to add the bot to a group or channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BotAdd {
+    /// `startchannel=` (the bot becomes an administrator) rather than `startgroup=`.
+    channel: bool,
+    /// The link's start payload, sent with /start once the bot joined a group.
+    parameter: Option<String>,
+    /// `admin=`: the rights the bot asks for, as `+`/`,`-separated names.
+    admin: Option<String>,
+}
+
+/// The start payload and the add-to-chat request of a bot link's query.
+fn bot_start(params: &std::collections::HashMap<String, String>) -> (Option<String>, Option<BotAdd>) {
+    let non_empty = |value: &String| Some(value.trim().to_string()).filter(|v| !v.is_empty());
+    let start = params.get("start").and_then(non_empty);
+    let admin = params.get("admin").and_then(non_empty);
+    let add = if let Some(value) = params.get("startchannel") {
+        Some(BotAdd { channel: true, parameter: non_empty(value), admin })
+    } else {
+        params
+            .get("startgroup")
+            .map(|value| BotAdd { channel: false, parameter: non_empty(value), admin })
+    };
+    (start, add)
+}
+
+/// Administrator rights named in a link's `admin=` parameter; unknown names are ignored.
+fn parse_admin_rights(names: &str) -> tdlib::types::ChatAdministratorRights {
+    let mut rights = tdlib::types::ChatAdministratorRights::default();
+    for name in names.split(['+', ',', ' ']).map(str::trim) {
+        match name {
+            "manage_chat" => rights.can_manage_chat = true,
+            "change_info" => rights.can_change_info = true,
+            "post_messages" => rights.can_post_messages = true,
+            "edit_messages" => rights.can_edit_messages = true,
+            "delete_messages" => rights.can_delete_messages = true,
+            "invite_users" => rights.can_invite_users = true,
+            "restrict_members" => rights.can_restrict_members = true,
+            "pin_messages" => rights.can_pin_messages = true,
+            "manage_topics" => rights.can_manage_topics = true,
+            "promote_members" => rights.can_promote_members = true,
+            "manage_video_chats" => rights.can_manage_video_chats = true,
+            "post_stories" => rights.can_post_stories = true,
+            "edit_stories" => rights.can_edit_stories = true,
+            "delete_stories" => rights.can_delete_stories = true,
+            "anonymous" => rights.is_anonymous = true,
+            _ => {}
+        }
+    }
+    // Any privilege implies the basic one.
+    rights.can_manage_chat = true;
+    rights
+}
+
+/// Human-readable names of the rights that are set, for the confirmation dialog.
+fn describe_admin_rights(rights: &tdlib::types::ChatAdministratorRights) -> Vec<String> {
+    let all = [
+        (rights.can_manage_chat, gettext("Manage the chat")),
+        (rights.can_change_info, gettext("Change chat info")),
+        (rights.can_post_messages, gettext("Post messages")),
+        (rights.can_edit_messages, gettext("Edit messages of others")),
+        (rights.can_delete_messages, gettext("Delete messages")),
+        (rights.can_invite_users, gettext("Invite users")),
+        (rights.can_restrict_members, gettext("Restrict and ban members")),
+        (rights.can_pin_messages, gettext("Pin messages")),
+        (rights.can_manage_topics, gettext("Manage topics")),
+        (rights.can_promote_members, gettext("Add new administrators")),
+        (rights.can_manage_video_chats, gettext("Manage video chats")),
+        (rights.can_post_stories, gettext("Post stories")),
+        (rights.can_edit_stories, gettext("Edit stories of others")),
+        (rights.can_delete_stories, gettext("Delete stories")),
+        (rights.can_manage_direct_messages, gettext("Manage direct messages")),
+        (rights.can_manage_tags, gettext("Manage tags")),
+        (rights.can_send_welcome_messages, gettext("Send welcome messages")),
+        (rights.is_anonymous, gettext("Remain anonymous")),
+    ];
+    all.into_iter().filter(|(set, _)| *set).map(|(_, name)| name).collect()
+}
+
+/// The union of two sets of administrator rights: nothing already granted is removed.
+fn merge_admin_rights(
+    existing: &tdlib::types::ChatAdministratorRights,
+    requested: &tdlib::types::ChatAdministratorRights,
+) -> tdlib::types::ChatAdministratorRights {
+    let (a, b) = (existing, requested);
+    tdlib::types::ChatAdministratorRights {
+        can_manage_chat: a.can_manage_chat || b.can_manage_chat,
+        can_change_info: a.can_change_info || b.can_change_info,
+        can_post_messages: a.can_post_messages || b.can_post_messages,
+        can_edit_messages: a.can_edit_messages || b.can_edit_messages,
+        can_delete_messages: a.can_delete_messages || b.can_delete_messages,
+        can_invite_users: a.can_invite_users || b.can_invite_users,
+        can_restrict_members: a.can_restrict_members || b.can_restrict_members,
+        can_pin_messages: a.can_pin_messages || b.can_pin_messages,
+        can_manage_topics: a.can_manage_topics || b.can_manage_topics,
+        can_promote_members: a.can_promote_members || b.can_promote_members,
+        can_manage_video_chats: a.can_manage_video_chats || b.can_manage_video_chats,
+        can_post_stories: a.can_post_stories || b.can_post_stories,
+        can_edit_stories: a.can_edit_stories || b.can_edit_stories,
+        can_delete_stories: a.can_delete_stories || b.can_delete_stories,
+        can_manage_direct_messages: a.can_manage_direct_messages || b.can_manage_direct_messages,
+        can_manage_tags: a.can_manage_tags || b.can_manage_tags,
+        can_send_welcome_messages: a.can_send_welcome_messages || b.can_send_welcome_messages,
+        is_anonymous: a.is_anonymous || b.is_anonymous,
+    }
+}
+
+/// Whether the user may add a bot to a chat with this membership status.
+fn can_add_bots(
+    status: &tdlib::enums::ChatMemberStatus,
+    members_can_invite: bool,
+    channel: bool,
+) -> bool {
+    use tdlib::enums::ChatMemberStatus::*;
+    match status {
+        Creator(_) => true,
+        Administrator(admin) if channel => admin.rights.can_promote_members,
+        Administrator(admin) => admin.rights.can_invite_users || admin.rights.can_promote_members,
+        Member(_) if !channel => members_can_invite,
+        Restricted(r) if !channel => r.is_member && r.permissions.can_invite_users,
+        _ => false,
+    }
+}
+
+async fn promote_bot(
+    chat_id: i64,
+    bot_id: i64,
+    rights: tdlib::types::ChatAdministratorRights,
+    client_id: i32,
+) -> Result<(), String> {
+    let member = || tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser { user_id: bot_id });
+    // Keep whatever the bot already has: the new rights are added to the
+    // current ones, never swapped in. A bot that is not a member yet has none.
+    let rights = match tdlib::functions::get_chat_member(chat_id, member(), client_id).await {
+        Ok(tdlib::enums::ChatMember::ChatMember(info)) => match info.status {
+            tdlib::enums::ChatMemberStatus::Administrator(admin) => {
+                if !admin.can_be_edited {
+                    return Err(gettext("You cannot change this bot's administrator rights"));
+                }
+                merge_admin_rights(&admin.rights, &rights)
+            }
+            tdlib::enums::ChatMemberStatus::Creator(_) => {
+                return Err(gettext("You cannot change this bot's administrator rights"));
+            }
+            _ => rights,
+        },
+        // Telegram answers "not a participant" for a bot that is not in the chat yet, so it
+        // has no rights to keep. Any other failure leaves its rights unknown: adding them
+        // now could drop rights it already has.
+        Err(e) if e.code == 400 && e.message.contains("PARTICIPANT") => rights,
+        Err(e) => {
+            log::warn!("Could not read a bot's current rights: {}", e.message);
+            return Err(gettext("Could not check the bot's current rights. Try again."));
+        }
+    };
+    tdlib::functions::set_chat_member_status(
+        chat_id,
+        member(),
+        tdlib::enums::ChatMemberStatus::Administrator(tdlib::types::ChatMemberStatusAdministrator {
+            can_be_edited: true,
+            rights,
+        }),
+        client_id,
+    )
+    .await
+    .map_err(|e| e.message)
 }
 
 /// A phone number in a link, `+` optional, digits only.
@@ -1332,15 +1763,58 @@ fn hex_val(b: u8) -> Option<u8> {
 mod tests {
     use super::{
         bot_start, link_without_fragment, parse_query_params, parse_tg_link, phone_digits,
-        private_channel_chat_id, TgLink,
+        private_channel_chat_id, BotAdd, TgLink,
     };
 
-    fn resolve(domain: &str, start: Option<&str>, to_group: bool) -> Option<TgLink> {
+    #[test]
+    fn merging_admin_rights_never_removes_any() {
+        let existing = tdlib::types::ChatAdministratorRights {
+            can_post_messages: true,
+            can_delete_messages: true,
+            can_manage_chat: true,
+            ..Default::default()
+        };
+        let requested = super::parse_admin_rights("post_messages");
+        let merged = super::merge_admin_rights(&existing, &requested);
+        assert!(merged.can_delete_messages && merged.can_post_messages && merged.can_manage_chat);
+        let none = super::merge_admin_rights(&existing, &Default::default());
+        assert_eq!(none, existing);
+        let more = super::merge_admin_rights(&existing, &super::parse_admin_rights("pin_messages"));
+        assert!(more.can_pin_messages && more.can_delete_messages);
+    }
+
+    #[test]
+    fn requested_admin_rights_are_described() {
+        let rights = super::parse_admin_rights("delete_messages+promote_members");
+        let names = super::describe_admin_rights(&rights);
+        assert_eq!(names.len(), 3, "delete, promote and the implied manage-chat right: {names:?}");
+        assert!(super::describe_admin_rights(&Default::default()).is_empty());
+    }
+
+    #[test]
+    fn admin_rights_and_eligibility() {
+        let rights = super::parse_admin_rights("post_messages+edit_messages,bogus");
+        assert!(rights.can_post_messages && rights.can_edit_messages && rights.can_manage_chat);
+        assert!(!rights.can_delete_messages);
+
+        use tdlib::enums::ChatMemberStatus as S;
+        let creator = S::Creator(Default::default());
+        assert!(super::can_add_bots(&creator, false, true));
+        assert!(super::can_add_bots(&S::Member(Default::default()), true, false));
+        assert!(!super::can_add_bots(&S::Member(Default::default()), true, true));
+        assert!(!super::can_add_bots(&S::Left, true, false));
+        let mut admin = tdlib::types::ChatMemberStatusAdministrator::default();
+        admin.rights.can_invite_users = true;
+        assert!(super::can_add_bots(&S::Administrator(admin.clone()), false, false));
+        assert!(!super::can_add_bots(&S::Administrator(admin), false, true));
+    }
+
+    fn resolve(domain: &str, start: Option<&str>, add: Option<BotAdd>) -> Option<TgLink> {
         Some(TgLink::Resolve {
             domain: domain.to_string(),
             post: None,
             start: start.map(str::to_string),
-            to_group,
+            add,
         })
     }
 
@@ -1362,7 +1836,7 @@ mod tests {
     fn drops_the_fragment() {
         assert_eq!(
             parse_tg_link("tg://resolve?domain=norvi#section"),
-            resolve("norvi", None, false)
+            resolve("norvi", None, None)
         );
         assert_eq!(
             link_without_fragment("https://t.me/norvi#section"),
@@ -1382,11 +1856,15 @@ mod tests {
         );
         assert_eq!(
             parse_tg_link("TG://Resolve?domain=@Qa_Bot&start=ref-42"),
-            resolve("Qa_Bot", Some("ref-42"), false)
+            resolve("Qa_Bot", Some("ref-42"), None)
         );
         assert_eq!(
             parse_tg_link("tg:resolve?domain=qa_bot&startgroup=x"),
-            resolve("qa_bot", None, true)
+            resolve(
+                "qa_bot",
+                None,
+                Some(BotAdd { channel: false, parameter: Some("x".to_string()), admin: None })
+            )
         );
         assert_eq!(
             parse_tg_link("tg://privatepost?channel=123&post=7"),
@@ -1403,7 +1881,7 @@ mod tests {
         // Parameter names are not case-sensitive, as in Telegram Desktop.
         assert_eq!(
             parse_tg_link("tg://resolve?Domain=norvi&START=x"),
-            resolve("norvi", Some("x"), false)
+            resolve("norvi", Some("x"), None)
         );
     }
 
@@ -1417,10 +1895,20 @@ mod tests {
         }
         assert_eq!(
             bot_start(&parse_query_params("start=ref-42&x=1")),
-            (Some("ref-42".to_string()), false)
+            (Some("ref-42".to_string()), None)
         );
-        assert_eq!(bot_start(&parse_query_params("startchannel")), (None, true));
-        assert_eq!(bot_start(&parse_query_params("start=%20")), (None, false));
+        assert_eq!(
+            bot_start(&parse_query_params("startchannel&admin=post_messages+edit_messages")),
+            (
+                None,
+                Some(BotAdd {
+                    channel: true,
+                    parameter: None,
+                    admin: Some("post_messages+edit_messages".to_string())
+                })
+            )
+        );
+        assert_eq!(bot_start(&parse_query_params("start=%20")), (None, None));
     }
 
     #[test]

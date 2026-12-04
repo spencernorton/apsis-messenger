@@ -1,15 +1,15 @@
 using Gtk 4.0;
 using Gdk 4.0;
 
-template $PaplMessageLocation : $PaplMessageBase {
+template $ApsisMessageLocation : $ApsisMessageBase {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
+  $ApsisMessageBubble message_bubble {
     styles ["location"]
 
     prefix: Overlay {
 
-      $PaplMap map {
+      $ApsisMap map {
         GestureClick {
           pressed => $on_map_gesture_click_pressed() swapped;
         }
@@ -62,7 +62,7 @@ template $PaplMessageLocation : $PaplMessageBase {
         ]
       }
 
-      $PaplCircularProgressBar progress_bar {
+      $ApsisCircularProgressBar progress_bar {
         width-request: 22;
         border-thickness: 12;
       }

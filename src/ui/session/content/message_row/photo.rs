@@ -1,6 +1,8 @@
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
+use gettextrs::gettext;
 use glib::clone;
 use glib::closure;
 use gtk::gdk;
@@ -11,7 +13,6 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::model;
-use crate::types::MessageId;
 use crate::ui;
 use crate::ui::MessageBaseExt;
 use crate::utils;
@@ -25,6 +26,11 @@ mod imp {
         pub(super) binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
         pub(super) message: glib::WeakRef<model::Message>,
+        /// Bumped whenever the shown photo changes, so a late download or decode of the photo
+        /// this (recycled) row showed before is dropped.
+        pub(super) load_seq: Cell<u64>,
+        /// The user tapped a spoiler open; reset when the row is bound to another message.
+        pub(super) revealed: Cell<bool>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -33,7 +39,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessagePhoto {
-        const NAME: &'static str = "PaplMessagePhoto";
+        const NAME: &'static str = "ApsisMessagePhoto";
         type Type = super::MessagePhoto;
         type ParentType = ui::MessageBase;
 
@@ -86,6 +92,17 @@ mod imp {
             click.connect_released(clone!(@weak obj => move |gesture, n_press, _, _| {
                 if n_press == 1 {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
+                    // A spoiler first unveils in place; everything else opens the viewer.
+                    if obj.imp().picture.has_css_class("concealed")
+                        && obj.imp().message.upgrade().and_then(|m| utils::media_concealment(&m))
+                            == Some(utils::MediaConcealment::Spoiler)
+                    {
+                        obj.imp().revealed.set(true);
+                        if let Some(message) = obj.imp().message.upgrade() {
+                            obj.update_photo(&message);
+                        }
+                        return;
+                    }
                     if let (Some(window), Some(message)) = (
                         obj.root().and_downcast::<gtk::Window>(),
                         obj.imp().message.upgrade(),
@@ -128,6 +145,7 @@ impl ui::MessageBaseExt for MessagePhoto {
         }
 
         imp.message.set(Some(message));
+        imp.revealed.set(false);
 
         imp.message_bubble.update_from_message(message, false);
 
@@ -158,8 +176,11 @@ impl ui::MessageBaseExt for MessagePhoto {
 }
 
 impl MessagePhoto {
-    fn message_id(&self) -> Option<MessageId> {
-        self.imp().message.upgrade().map(|message| message.id())
+    fn next_seq(&self) -> u64 {
+        let imp = self.imp();
+        let next = imp.load_seq.get().wrapping_add(1);
+        imp.load_seq.set(next);
+        next
     }
 
     fn update_photo(&self, message: &model::Message) {
@@ -168,6 +189,7 @@ impl MessagePhoto {
                 return;
             }
             let imp = self.imp();
+            let seq = self.next_seq();
             // Choose a crisp photo size for desktop viewing: prefer "y" (up to 1280px)
             // at 1× scale so tall text-heavy phone screenshots stay legible inline,
             // and "w" / largest on HiDPI displays.
@@ -201,40 +223,54 @@ impl MessagePhoto {
                 photo_size.height,
             );
 
+            let minithumbnail = data.photo.minithumbnail.and_then(|m| {
+                gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(&m.data))).ok()
+            });
+
+            // Spoiler, view-once and timed photos are never downloaded or shown in the clear
+            // in the history: a blurred minithumbnail stands in until the user opens them.
+            let concealment = match utils::media_concealment(message) {
+                Some(utils::MediaConcealment::Spoiler) if imp.revealed.get() => None,
+                other => other,
+            };
+            if let Some(concealment) = concealment {
+                imp.picture.set_paintable(minithumbnail.as_ref());
+                imp.picture.set_concealed(Some(&match concealment {
+                    utils::MediaConcealment::Spoiler => gettext("Spoiler — tap to reveal"),
+                    utils::MediaConcealment::SelfDestruct => gettext("Tap to view"),
+                }));
+                return;
+            }
+            imp.picture.set_concealed(None);
+
             if photo_size.photo.local.is_downloading_completed
                 && !photo_size.photo.local.path.is_empty()
                 && std::path::Path::new(&photo_size.photo.local.path).exists()
             {
-                self.load_photo(photo_size.photo.local.path);
+                self.load_photo(photo_size.photo.local.path, seq);
             } else {
-                imp.picture.set_paintable(
-                    data.photo
-                        .minithumbnail
-                        .and_then(|m| {
-                            gdk::Texture::from_bytes(&glib::Bytes::from_owned(glib::base64_decode(
-                                &m.data,
-                            )))
-                            .ok()
-                        })
-                        .as_ref(),
-                );
+                imp.picture.set_paintable(minithumbnail.as_ref());
 
+                // A spoiler the user opened is theirs to see even over the size limit.
                 let expected = photo_size.photo.size.max(photo_size.photo.expected_size);
-                if utils::should_auto_download_photo(expected) {
+                if imp.revealed.get() || utils::should_auto_download_photo(expected) {
                     let file_id = photo_size.photo.id;
                     let session = message.chat_().session_();
                     utils::spawn(clone!(@weak self as obj, @weak session => async move {
-                        obj.download_photo(file_id, &session).await;
+                        obj.download_photo(file_id, &session, seq).await;
                     }));
                 }
             }
         }
     }
 
-    async fn download_photo(&self, file_id: i32, session: &model::ClientStateSession) {
+    async fn download_photo(&self, file_id: i32, session: &model::ClientStateSession, seq: u64) {
         match session.download_file(file_id).await {
             Ok(file) => {
-                self.load_photo(file.local.path);
+                // The row may show another photo by now (list recycling).
+                if self.imp().load_seq.get() == seq {
+                    self.load_photo(file.local.path, seq);
+                }
             }
             Err(e) => {
                 log::warn!("Failed to download a photo: {e:?}");
@@ -242,32 +278,28 @@ impl MessagePhoto {
         }
     }
 
-    fn load_photo(&self, path: String) {
-        if let Some(message_id) = self.message_id() {
-            utils::spawn(clone!(@weak self as obj => async move {
-                let Ok(result) = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
-                    .await
-                else {
-                    log::warn!("Photo decode worker panicked");
-                    return;
-                };
+    fn load_photo(&self, path: String, seq: u64) {
+        utils::spawn(clone!(@weak self as obj => async move {
+            let Ok(result) = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                .await
+            else {
+                log::warn!("Photo decode worker panicked");
+                return;
+            };
 
-                // Check if the current message id is the same as the one at
-                // the time of the request. It may be changed because of the
-                // ListView recycling while decoding the image. It may also
-                // that the message has been already removed from the history
-                // and the WeakRef is None (after successful sent)
-                if obj.message_id().filter(|id| *id == message_id).is_some() {
-                    match result {
-                        Ok(texture) => {
-                            obj.imp().picture.set_paintable(Some(&texture));
-                        }
-                        Err(e) => {
-                            log::warn!("Error decoding a photo: {e:?}");
-                        }
-                    }
+            // The row may have been recycled for another message while decoding, or the
+            // message may be gone from the history.
+            if obj.imp().load_seq.get() != seq {
+                return;
+            }
+            match result {
+                Ok(texture) => {
+                    obj.imp().picture.set_paintable(Some(&texture));
                 }
-            }));
-        }
+                Err(e) => {
+                    log::warn!("Error decoding a photo: {e:?}");
+                }
+            }
+        }));
     }
 }

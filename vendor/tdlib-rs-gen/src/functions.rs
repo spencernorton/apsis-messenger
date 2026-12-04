@@ -109,7 +109,7 @@ fn write_function<W: Write>(
     writeln!(file, "        if response[\"@type\"] == \"error\" {{")?;
     writeln!(
         file,
-        "            return Err(serde_json::from_value(response).unwrap())"
+        "            return Err(serde_json::from_value(response).unwrap_or_else(|e| crate::types::Error {{ code: -1, message: format!(\"Failed to decode the error response: {{e}}\") }}));"
     )?;
     writeln!(file, "        }}")?;
 
@@ -118,7 +118,7 @@ fn write_function<W: Write>(
     } else {
         writeln!(
             file,
-            "        Ok(serde_json::from_value(response).unwrap())"
+            "        serde_json::from_value(response).map_err(|e| crate::types::Error {{ code: -1, message: format!(\"Failed to decode the response: {{e}}\") }})"
         )?;
     }
 

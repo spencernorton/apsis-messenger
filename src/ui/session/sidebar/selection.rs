@@ -24,7 +24,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Selection {
-        const NAME: &'static str = "PaplSidebarSelection";
+        const NAME: &'static str = "ApsisSidebarSelection";
         type Type = super::Selection;
         type Interfaces = (gio::ListModel, gtk::SelectionModel);
     }

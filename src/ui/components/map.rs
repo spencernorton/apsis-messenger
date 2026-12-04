@@ -43,7 +43,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Map {
-        const NAME: &'static str = "PaplMap";
+        const NAME: &'static str = "ApsisMap";
         type Type = super::Map;
         type ParentType = gtk::Widget;
 

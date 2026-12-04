@@ -24,7 +24,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SectionRow {
-        const NAME: &'static str = "PaplSidebarSearchSectionRow";
+        const NAME: &'static str = "ApsisSidebarSearchSectionRow";
         type Type = super::SectionRow;
         type ParentType = gtk::Widget;
 

@@ -30,6 +30,8 @@ mod imp {
         pub(super) filter: OnceCell<gtk::CustomFilter>,
         pub(super) filter_model: OnceCell<gtk::FilterListModel>,
         pub(super) forwarding: Cell<bool>,
+        pub(super) store: OnceCell<gio::ListStore>,
+        pub(super) contact_search_seq: Cell<u64>,
         #[template_child]
         pub(super) search_entry: TemplateChild<gtk::SearchEntry>,
         #[template_child]
@@ -38,7 +40,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ForwardWindow {
-        const NAME: &'static str = "PaplForwardWindow";
+        const NAME: &'static str = "ApsisForwardWindow";
         type Type = super::ForwardWindow;
         type ParentType = adw::Window;
 
@@ -74,7 +76,7 @@ mod imp {
                 row.set_margin_bottom(6);
 
                 let avatar = ui::Avatar::new();
-                avatar.set_size(36);
+                avatar.set_size(40);
 
                 let label = gtk::Label::new(None);
                 label.set_hexpand(true);
@@ -133,6 +135,7 @@ mod imp {
                     if let Some(filter) = obj.imp().filter.get() {
                         filter.changed(gtk::FilterChange::Different);
                     }
+                    obj.search_more_targets();
                 }));
 
             self.search_entry
@@ -216,15 +219,62 @@ impl ForwardWindow {
             title.to_lowercase().contains(&q)
         });
 
-        let filter_model = gtk::FilterListModel::new(Some(store), Some(filter.clone()));
+        let filter_model = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
         let selection = gtk::NoSelection::new(Some(filter_model.clone()));
         imp.list_view.set_model(Some(&selection));
         let _ = imp.filter.set(filter);
         let _ = imp.filter_model.set(filter_model);
+        let _ = imp.store.set(store);
 
         imp.search_entry.grab_focus();
 
         obj
+    }
+
+    /// Adds contacts matching the search that have no chat in the lists yet (they get a private
+    /// chat on demand), so a message can be forwarded to anyone in the address book.
+    fn search_more_targets(&self) {
+        let imp = self.imp();
+        let seq = imp.contact_search_seq.get().wrapping_add(1);
+        imp.contact_search_seq.set(seq);
+        let query = imp.search_entry.text().trim().to_string();
+        if query.chars().count() < 2 {
+            return;
+        }
+        let (Some(session), Some(store)) = (imp.session.upgrade(), imp.store.get().cloned()) else {
+            return;
+        };
+        utils::spawn(clone!(@weak self as obj => async move {
+            let found = tdlib::functions::search_contacts(query, 20, session.client_().id()).await;
+            if obj.imp().contact_search_seq.get() != seq {
+                return;
+            }
+            let Ok(tdlib::enums::Users::Users(users)) = found else {
+                return;
+            };
+            for user_id in users.user_ids {
+                let known = (0..store.n_items()).any(|i| {
+                    store
+                        .item(i)
+                        .and_downcast::<model::Chat>()
+                        .is_some_and(|c| c.id() == user_id)
+                });
+                if known {
+                    continue;
+                }
+                match session.fetch_chat(user_id).await {
+                    Ok(chat) => {
+                        if obj.imp().contact_search_seq.get() != seq {
+                            return;
+                        }
+                        if can_forward_to_chat(&chat) {
+                            store.append(&chat);
+                        }
+                    }
+                    Err(e) => log::warn!("No chat for contact {user_id}: {e:?}"),
+                }
+            }
+        }));
     }
 
     fn forward_to(&self, target_chat: &model::Chat) {
@@ -268,14 +318,20 @@ impl ForwardWindow {
                 Ok(tdlib::enums::Messages::Messages(data))
                     if data.messages.iter().any(Option::is_some) =>
                 {
+                    let sent = data.messages.iter().filter(|m| m.is_some()).count();
                     if let Some(ref win) = parent_win {
                         if let Some(app_win) = win.downcast_ref::<ui::Window>() {
                             if let Some(session_widget) = find_session_widget(app_win.upcast_ref()) {
                                 session_widget.select_chat(target_chat_id);
                             }
                         }
-                        let toast_msg = if count > 1 {
-                            format!("{count} messages forwarded")
+                        let toast_msg = if sent < count {
+                            gettext_f(
+                                "Only {sent} of {total} messages could be forwarded",
+                                &[("sent", &sent.to_string()), ("total", &count.to_string())],
+                            )
+                        } else if count > 1 {
+                            gettext_f("{count} messages forwarded", &[("count", &count.to_string())])
                         } else {
                             gettext("Message forwarded")
                         };

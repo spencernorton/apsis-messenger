@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use file_status::FileStatus;
+use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
 use gtk::gio;
@@ -47,7 +48,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageDocument {
-        const NAME: &'static str = "PaplMessageDocument";
+        const NAME: &'static str = "ApsisMessageDocument";
         type Type = super::MessageDocument;
         type ParentType = ui::MessageBase;
 
@@ -134,6 +135,15 @@ impl ui::MessageBaseExt for MessageDocument {
 }
 
 impl MessageDocument {
+    /// The id of the document file this row shows now.
+    fn shown_file_id(&self) -> Option<i32> {
+        let message = self.imp().message.upgrade()?;
+        match message.content().0 {
+            tdlib::enums::MessageContent::MessageDocument(data) => Some(data.document.document.id),
+            _ => None,
+        }
+    }
+
     fn update_document(&self, message: &model::Message) {
         if let tdlib::enums::MessageContent::MessageDocument(data) = message.content().0 {
             let imp = self.imp();
@@ -183,10 +193,19 @@ impl MessageDocument {
             FileStatus::CanBeDownloaded => {
                 // Download file
                 click.connect_released(clone!(@weak self as obj, @weak session => move |click, _, _, _| {
-                    // TODO: Fix bug mentioned here
-                    // https://github.com/paper-plane-developers/paper-plane/pull/372#discussion_r968841370
+                    let message = obj.imp().message.upgrade().map(|message| message.downgrade());
                     session.download_file_with_updates(file_id, clone!(@weak obj, @weak session => move |file| {
-                        obj.update_status(file, session);
+                        // TDLib sends no content update for a finished download: keep the
+                        // finished file on the message, or a later bind offers it again.
+                        if file.local.is_downloading_completed {
+                            if let Some(message) = message.as_ref().and_then(|m| m.upgrade()) {
+                                message.update_document_file(&file);
+                            }
+                        }
+                        // A recycled row may show another message by now.
+                        if obj.shown_file_id() == Some(file.id) {
+                            obj.update_status(file, session);
+                        }
                     }));
 
                     let imp = obj.imp();
@@ -205,15 +224,24 @@ impl MessageDocument {
                 if imp.file_thumbnail_picture.paintable().is_some() || imp.file_thumbnail_picture.file().is_some() {
                     imp.status_indicator.set_visible(false);
                 }
-                let gio_file = gio::File::for_path(&file.local.path);
-                click.connect_released(move |_, _, _, _| {
-                    if let Err(err) = gio::AppInfo::launch_default_for_uri(
-                        &gio_file.uri(),
-                        gio::AppLaunchContext::NONE,
-                    ) {
-                        log::error!("Error: {}", err);
-                    }
-                })
+                let path = file.local.path.clone();
+                click.connect_released(clone!(@weak self as obj => move |_, _, _, _| {
+                    // Protected content may be downloaded for viewing but never handed to
+                    // another app; the permission is asked for afresh on every open.
+                    let path = path.clone();
+                    utils::spawn(clone!(@weak obj => async move {
+                        let message = obj.imp().message.upgrade();
+                        let allowed = match message {
+                            Some(m) => utils::media_may_leave_app_now(&m).await,
+                            None => false,
+                        };
+                        if allowed {
+                            utils::open_local_file(&obj, &path);
+                        } else {
+                            utils::show_toast(&obj, gettext("This content is protected and cannot be opened outside the app"));
+                        }
+                    }));
+                }))
             }
         };
 

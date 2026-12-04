@@ -1,743 +1,927 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplPreferencesWindow : Adw.PreferencesWindow {
-  default-width: 760;
-  default-height: 760;
+template $ApsisPreferencesWindow : Adw.Window {
+  default-width: 1020;
+  default-height: 750;
+  width-request: 460;
+  height-request: 540;
+  title: _("Preferences");
 
-  Adw.PreferencesPage {
-    name: "general";
-    title: _("General");
-    icon-name: "preferences-desktop-appearance-symbolic";
-
-    Adw.PreferencesGroup {
-      title: _("Appearance and NorviOS Surface");
-
-      Adw.ActionRow {
-        title: _("Follow System Colors");
-        activatable-widget: follow_system_colors_switch;
-
-        Switch follow_system_colors_switch {
-          valign: center;
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Dark Theme");
-        activatable-widget: dark_theme_switch;
-
-        Switch dark_theme_switch {
-          valign: center;
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("NorviOS Glass Chrome");
-        subtitle: _("Single-node 0.72 window translucency on header and sidebar chrome");
-        activatable-widget: norvi_glass_switch;
-
-        Switch norvi_glass_switch {
-          valign: center;
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Opaque Reading Canvas");
-        subtitle: _("Clean opaque chat canvas instead of animated gradient shader");
-        activatable-widget: opaque_canvas_switch;
-
-        Switch opaque_canvas_switch {
-          valign: center;
-        }
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Layout and Workspace");
-
-      Adw.ActionRow {
-        title: _("Full-Width Fluid Chat Layout");
-        subtitle: _("Spread message bubbles across the full window width (disable for centered reading width)");
-        activatable-widget: wide_layout_switch;
-
-        Switch wide_layout_switch {
-          valign: center;
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Sidebar Width (px)");
-        subtitle: _("Maximum chat list width when expanded");
-
-        SpinButton sidebar_width_spin {
-          valign: center;
-          numeric: true;
-          adjustment: Adjustment {
-            lower: 260;
-            upper: 480;
-            step-increment: 10;
-            page-increment: 40;
-            value: 320;
-          };
-        }
-      }
-
-      Adw.ComboRow forum_topics_layout_row {
-        title: _("Forum Topics");
-        subtitle: _("Where a group's topics are listed. Off shows the whole group as one conversation.");
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Desktop and Translation");
-
-      Adw.ActionRow {
-        title: _("Keep Running in Background");
-        subtitle: _("Receive notifications after closing the window");
-        activatable-widget: run_in_background_switch;
-
-        Switch run_in_background_switch {
-          valign: center;
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Launch at Login");
-        subtitle: _("Start Messenger hidden when you sign in");
-        activatable-widget: autostart_switch;
-
-        Switch autostart_switch {
-          valign: center;
-        }
-      }
-
-      Adw.EntryRow translate_lang_row {
-        title: _("Translation Target Language (ISO code, e.g. en)");
-        show-apply-button: true;
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Behavior and Notifications");
-
-      Adw.SwitchRow send_ctrl_enter_row {
-        title: _("Send with Ctrl+Enter");
-        subtitle: _("Enter inserts a newline instead of sending");
-      }
-
-      Adw.ComboRow notification_sound_row {
-        title: _("Notification Sound");
-        subtitle: _("Saved Telegram notification sounds");
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Voice and Video Calls");
-      description: _("Devices used for Telegram voice and video calls");
-
-      Adw.EntryRow call_audio_input_row {
-        title: _("Microphone Device (empty = system default)");
-        show-apply-button: true;
-      }
-
-      Adw.EntryRow call_audio_output_row {
-        title: _("Speaker Device (empty = system default)");
-        show-apply-button: true;
-      }
-
-      Adw.EntryRow call_video_device_row {
-        title: _("Camera Device (e.g. /dev/video0)");
-        show-apply-button: true;
-      }
-
-      Adw.SwitchRow call_record_row {
-        title: _("Auto-record calls to private local .ogg");
-        subtitle: _("Save call audio as Ogg/Opus in your private recordings folder");
-      }
-
-      Adw.SwitchRow call_aec_row {
-        title: _("Echo Cancellation (AEC3)");
-        subtitle: _("Filter loudspeaker echo with webrtcdsp + webrtcechoprobe");
-      }
-
-      Adw.SwitchRow call_ns_row {
-        title: _("Voice Noise Suppression");
-        subtitle: _("Suppress fan and room background noise during calls");
-      }
-
-      Adw.SwitchRow call_agc_row {
-        title: _("Automatic Gain Control (AGC)");
-        subtitle: _("Normalize voice loudness automatically");
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Media Auto-Download and Bandwidth");
-      description: _("Control inline media auto-downloading and sync TDLib network presets");
-
-      Adw.ActionRow {
-        title: _("Automatic Media Download");
-        subtitle: _("Auto-download inline photos and GIFs up to the size limits below");
-        activatable-widget: auto_download_switch;
-
-        Switch auto_download_switch {
-          valign: center;
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Max Photo Auto-Download (MB)");
-
-        SpinButton max_photo_mb_spin {
-          valign: center;
-          numeric: true;
-          adjustment: Adjustment {
-            lower: 1;
-            upper: 50;
-            step-increment: 1;
-            page-increment: 5;
-            value: 10;
-          };
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Max GIF / Video Auto-Download (MB)");
-
-        SpinButton max_video_mb_spin {
-          valign: center;
-          numeric: true;
-          adjustment: Adjustment {
-            lower: 1;
-            upper: 200;
-            step-increment: 5;
-            page-increment: 20;
-            value: 50;
-          };
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Max Document / Audio Auto-Download (MB)");
-
-        SpinButton max_file_mb_spin {
-          valign: center;
-          numeric: true;
-          adjustment: Adjustment {
-            lower: 1;
-            upper: 200;
-            step-increment: 5;
-            page-increment: 20;
-            value: 5;
-          };
-        }
-      }
-
-      FlowBox {
-        selection-mode: none;
-        max-children-per-line: 3;
-        column-spacing: 8;
-        row-spacing: 8;
-        halign: center;
-        margin-top: 10;
-
-        Button {
-          styles ["pill"]
-          label: _("Low / Metered");
-          action-name: "preferences.preset-low";
-        }
-
-        Button {
-          styles ["pill"]
-          label: _("Balanced");
-          action-name: "preferences.preset-medium";
-        }
-
-        Button {
-          styles ["pill"]
-          label: _("High / Wi-Fi");
-          action-name: "preferences.preset-high";
-        }
-      }
-
-      Adw.ActionRow {
-        title: _("Custom GIF Repositories…");
-        subtitle: _("Add self-hosted JSON feeds, local GIF folders, Tenor, or GIPHY");
-        action-name: "preferences.manage-gif-repos";
-      }
-
-      Adw.SwitchRow autoplay_videos_row {
-        title: _("Autoplay Videos");
-        subtitle: _("Play videos in chats muted, without opening them");
-      }
-
-      Adw.SwitchRow hw_video_decode_row {
-        title: _("Hardware-Accelerated Video Decoding");
-        subtitle: _("Decode videos on the GPU; applies to videos opened after changing");
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Storage and Per-Chat Cache");
-
-      Adw.ActionRow {
-        title: _("Total Local Cache Size");
-
-        Label cache_size_label {
-          styles ["dim-label", "numeric"]
-        }
-      }
-
-      ListBox storage_chats_list {
-        styles ["boxed-list"]
-        selection-mode: none;
-        margin-top: 8;
-      }
-
-      Button {
-        styles ["pill"]
-
-        label: _("Clear All Cache");
-        action-name: "preferences.clear-cache";
-        halign: center;
-        margin-top: 14;
-      }
+  Adw.Breakpoint {
+    condition ("max-width: 900sp")
+    setters {
+      appearance_split_box.orientation: vertical;
+      appearance_preview_pane.width-request: -1;
+      appearance_preview_pane.vexpand: false;
+      view_switcher.policy: narrow;
     }
   }
 
-  Adw.PreferencesPage {
-    name: "appearance";
-    title: _("Appearance");
-    icon-name: "preferences-desktop-wallpaper-symbolic";
+  content: Adw.ToastOverlay toast_overlay {
+    Adw.NavigationView navigation_view {
+      Adw.NavigationPage {
+        title: _("Preferences");
 
-    Adw.PreferencesGroup {
-      Box appearance_preview_host {
-        orientation: vertical;
-      }
-    }
+        Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            title-widget: Adw.ViewSwitcher view_switcher {
+              stack: pages_stack;
+              policy: wide;
+            };
+          }
 
-    Adw.PreferencesGroup {
-      title: _("Bubble Theme");
-      description: _("Select a paired Dark and Light palette to preview it live above");
+          content: Adw.ViewStack pages_stack {
+            hhomogeneous: false;
+            vhomogeneous: false;
+            Adw.ViewStackPage {
+              name: "general";
+              title: _("General");
+              icon-name: "preferences-desktop-appearance-symbolic";
 
-      Grid bubble_theme_grid {
-        column-spacing: 8;
-        row-spacing: 8;
-        column-homogeneous: true;
-      }
-    }
+              child: Adw.PreferencesPage {
+                Adw.PreferencesGroup {
+                  title: _("Layout and Workspace");
 
-    Adw.PreferencesGroup {
-      title: _("Chat Bubbles");
+                  Adw.ActionRow {
+                    title: _("Full-Width Fluid Chat Layout");
+                    subtitle: _("Spread message bubbles across the full window width (disable for centered reading width)");
+                    activatable-widget: wide_layout_switch;
 
-      Adw.ComboRow bubble_theme_row {
-        title: _("Bubble Theme Preset");
-      }
+                    Switch wide_layout_switch {
+                      valign: center;
+                    }
+                  }
 
-      Adw.ActionRow outgoing_color_row {
-        title: _("Outgoing Bubble Color");
-        subtitle: _("Used when the bubble theme is set to Custom");
+                  Adw.ActionRow {
+                    title: _("Sidebar Width (px)");
+                    subtitle: _("Maximum chat list width when expanded");
 
-        ColorDialogButton outgoing_color_button {
-          valign: center;
-        }
-      }
+                    SpinButton sidebar_width_spin {
+                      valign: center;
+                      numeric: true;
+                      adjustment: Adjustment {
+                        lower: 260;
+                        upper: 480;
+                        step-increment: 10;
+                        page-increment: 40;
+                        value: 320;
+                      };
+                    }
+                  }
 
-      Adw.ActionRow incoming_color_row {
-        title: _("Incoming Bubble Color");
-        subtitle: _("Used when the bubble theme is set to Custom");
+                  Adw.ComboRow forum_topics_layout_row {
+                    title: _("Forum Topics");
+                    subtitle: _("Where a group's topics are listed. Off shows the whole group as one conversation.");
+                  }
+                }
 
-        ColorDialogButton incoming_color_button {
-          valign: center;
-        }
-      }
+                Adw.PreferencesGroup {
+                  title: _("Desktop and Translation");
 
-      Adw.ComboRow bubble_style_row {
-        title: _("Bubble Style");
-        subtitle: _("Shape and surface treatment");
-      }
+                  Adw.ActionRow {
+                    title: _("Keep Running in Background");
+                    subtitle: _("Receive notifications after closing the window");
+                    activatable-widget: run_in_background_switch;
 
-      Adw.ComboRow bubble_animation_row {
-        title: _("Bubble Animations");
-        subtitle: _("Motion for new messages and reaction pops");
-      }
+                    Switch run_in_background_switch {
+                      valign: center;
+                    }
+                  }
 
-      Adw.SpinRow bubble_radius_row {
-        title: _("Bubble Corner Radius (px)");
+                  Adw.ActionRow {
+                    title: _("Launch at Login");
+                    subtitle: _("Start Apsis Messenger hidden when you sign in");
+                    activatable-widget: autostart_switch;
 
-        adjustment: Adjustment {
-          lower: 6;
-          upper: 22;
-          step-increment: 1;
-          page-increment: 4;
-          value: 16;
-        };
-      }
-    }
+                    Switch autostart_switch {
+                      valign: center;
+                    }
+                  }
 
-    Adw.PreferencesGroup {
-      title: _("Accent Color");
-      description: _("Buttons, highlights, links and active controls update instantly");
+                  Adw.EntryRow translate_lang_row {
+                    title: _("Translation Target Language (ISO code, e.g. en)");
+                    show-apply-button: true;
+                  }
+                }
 
-      Adw.ComboRow accent_preset_row {
-        title: _("Accent Preset");
-      }
+                Adw.PreferencesGroup {
+                  title: _("Behavior and Notifications");
 
-      Box accent_swatches_box {
-        orientation: horizontal;
-        spacing: 6;
-        halign: center;
-        margin-top: 8;
-      }
+                  Adw.SwitchRow send_ctrl_enter_row {
+                    title: _("Send with Ctrl+Enter");
+                    subtitle: _("Enter inserts a newline instead of sending");
+                  }
 
-      Adw.ActionRow {
-        title: _("Custom Accent Color");
-        subtitle: _("Used when the preset is set to Custom");
+                  Adw.ComboRow notification_sound_row {
+                    title: _("Notification Sound");
+                    subtitle: _("Saved Telegram notification sounds");
+                  }
+                }
 
-        ColorDialogButton accent_color_button {
-          valign: center;
-        }
-      }
-    }
+                Adw.PreferencesGroup {
+                  title: _("Voice and Video Calls");
+                  description: _("Devices used for Telegram voice and video calls");
 
-    Adw.PreferencesGroup {
-      title: _("Typography and Density");
-      description: _("Crisp OpenType typography and unhinted metrics for 1× and 4K displays");
+                  Adw.EntryRow call_audio_input_row {
+                    title: _("Microphone Device (empty = system default)");
+                    show-apply-button: true;
+                  }
 
-      Adw.ComboRow message_font_family_row {
-        title: _("Message Font");
-      }
+                  Adw.EntryRow call_audio_output_row {
+                    title: _("Speaker Device (empty = system default)");
+                    show-apply-button: true;
+                  }
 
-      Adw.ComboRow font_rendering_mode_row {
-        title: _("Text Rendering");
-        subtitle: _("Crisp Unhinted removes jagged pixel-snapped spacing on 1× screens");
-      }
+                  Adw.EntryRow call_video_device_row {
+                    title: _("Camera Device (e.g. /dev/video0)");
+                    show-apply-button: true;
+                  }
 
-      Adw.SpinRow message_font_size_row {
-        title: _("Message Font Size (px)");
+                  Adw.SwitchRow call_record_row {
+                    title: _("Auto-record calls to private local .ogg");
+                    subtitle: _("Save call audio as Ogg/Opus in your private recordings folder");
+                  }
 
-        adjustment: Adjustment {
-          lower: 11;
-          upper: 22;
-          step-increment: 1;
-          page-increment: 3;
-          value: 15;
-        };
-      }
+                  Adw.SwitchRow call_aec_row {
+                    title: _("Echo Cancellation (AEC3)");
+                    subtitle: _("Filter loudspeaker echo with webrtcdsp + webrtcechoprobe");
+                  }
 
-      Box typography_specimen_host {
-        orientation: vertical;
-        margin-top: 8;
-        margin-bottom: 8;
-      }
+                  Adw.SwitchRow call_ns_row {
+                    title: _("Voice Noise Suppression");
+                    subtitle: _("Suppress fan and room background noise during calls");
+                  }
 
-      Adw.ComboRow chat_list_density_row {
-        title: _("Chat List Density");
-      }
-    }
+                  Adw.SwitchRow call_agc_row {
+                    title: _("Automatic Gain Control (AGC)");
+                    subtitle: _("Normalize voice loudness automatically");
+                  }
+                }
 
-    Adw.PreferencesGroup {
-      title: _("Chat Wallpaper");
-      description: _("Local images, gradients and Telegram cloud wallpapers behind messages");
+                Adw.PreferencesGroup {
+                  title: _("Media Auto-Download and Bandwidth");
+                  description: _("Control inline media auto-downloading and sync TDLib network presets");
 
-      Adw.ComboRow wallpaper_mode_row {
-        title: _("Wallpaper Mode");
-      }
+                  Adw.ActionRow {
+                    title: _("Automatic Media Download");
+                    subtitle: _("Auto-download inline photos and GIFs up to the size limits below");
+                    activatable-widget: auto_download_switch;
 
-      Adw.ActionRow wallpaper_path_row {
-        title: _("Current Wallpaper Image");
-        subtitle: _("None selected");
-      }
+                    Switch auto_download_switch {
+                      valign: center;
+                    }
+                  }
 
-      Adw.SpinRow wallpaper_dim_row {
-        title: _("Wallpaper Dimming (%)");
-        subtitle: _("Dark overlay that keeps messages legible over wallpapers");
+                  Adw.ActionRow {
+                    title: _("Max Photo Auto-Download (MB)");
 
-        adjustment: Adjustment {
-          lower: 0;
-          upper: 85;
-          step-increment: 5;
-          page-increment: 10;
-          value: 25;
-        };
-      }
+                    SpinButton max_photo_mb_spin {
+                      valign: center;
+                      numeric: true;
+                      adjustment: Adjustment {
+                        lower: 1;
+                        upper: 50;
+                        step-increment: 1;
+                        page-increment: 5;
+                        value: 10;
+                      };
+                    }
+                  }
 
-      Adw.SwitchRow wallpaper_blur_row {
-        title: _("Wallpaper Blur");
-        subtitle: _("Soften custom wallpaper images behind chat bubbles");
-      }
+                  Adw.ActionRow {
+                    title: _("Max GIF / Video Auto-Download (MB)");
 
-      FlowBox gradient_presets_box {
-        selection-mode: none;
-        max-children-per-line: 3;
-        column-spacing: 8;
-        row-spacing: 8;
-        halign: center;
-        margin-top: 8;
-      }
+                    SpinButton max_video_mb_spin {
+                      valign: center;
+                      numeric: true;
+                      adjustment: Adjustment {
+                        lower: 1;
+                        upper: 200;
+                        step-increment: 5;
+                        page-increment: 20;
+                        value: 50;
+                      };
+                    }
+                  }
 
-      FlowBox {
-        selection-mode: none;
-        max-children-per-line: 2;
-        column-spacing: 8;
-        row-spacing: 8;
-        halign: center;
-        margin-top: 12;
+                  Adw.ActionRow {
+                    title: _("Max Document / Audio Auto-Download (MB)");
 
-        Button {
-          styles ["pill", "suggested-action"]
-          label: _("Choose Local Image…");
-          action-name: "preferences.choose-wallpaper-image";
-        }
+                    SpinButton max_file_mb_spin {
+                      valign: center;
+                      numeric: true;
+                      adjustment: Adjustment {
+                        lower: 1;
+                        upper: 200;
+                        step-increment: 5;
+                        page-increment: 20;
+                        value: 5;
+                      };
+                    }
+                  }
 
-        Button {
-          styles ["pill"]
-          label: _("Browse Telegram Cloud Wallpapers…");
-          action-name: "preferences.browse-cloud-wallpapers";
-        }
-      }
-    }
+                  FlowBox {
+                    selection-mode: none;
+                    max-children-per-line: 3;
+                    column-spacing: 8;
+                    row-spacing: 8;
+                    halign: center;
+                    margin-top: 10;
 
-    Adw.PreferencesGroup {
-      title: _("Theme Profiles");
-      description: _("Share your full appearance setup as a portable JSON file");
+                    Button {
+                      styles ["pill"]
+                      label: _("Low / Metered");
+                      action-name: "preferences.preset-low";
+                    }
 
-      FlowBox {
-        selection-mode: none;
-        max-children-per-line: 2;
-        column-spacing: 8;
-        row-spacing: 8;
-        halign: center;
-        margin-top: 10;
+                    Button {
+                      styles ["pill"]
+                      label: _("Balanced");
+                      action-name: "preferences.preset-medium";
+                    }
 
-        Button {
-          styles ["pill", "suggested-action"]
-          label: _("Export Theme JSON…");
-          action-name: "preferences.export-theme";
-        }
+                    Button {
+                      styles ["pill"]
+                      label: _("High / Wi-Fi");
+                      action-name: "preferences.preset-high";
+                    }
+                  }
 
-        Button {
-          styles ["pill"]
-          label: _("Import Theme JSON…");
-          action-name: "preferences.import-theme";
-        }
+                  Adw.ActionRow {
+                    title: _("Custom GIF Repositories…");
+                    subtitle: _("Add self-hosted JSON feeds, local GIF folders, Tenor, or GIPHY");
+                    action-name: "preferences.manage-gif-repos";
+                  }
 
-        Button {
-          styles ["pill", "destructive-action"]
-          label: _("Reset Theme Defaults");
-          action-name: "preferences.reset-theme";
-        }
-      }
-    }
-  }
+                  Adw.SwitchRow autoplay_videos_row {
+                    title: _("Autoplay Videos");
+                    subtitle: _("Play videos in chats muted, without opening them");
+                  }
 
-  Adw.PreferencesPage {
-    name: "privacy";
-    title: _("Privacy");
-    icon-name: "network-vpn-symbolic";
+                  Adw.SwitchRow hw_video_decode_row {
+                    title: _("Hardware-Accelerated Video Decoding");
+                    subtitle: _("Decode videos on the GPU; applies to videos opened after changing");
+                  }
+                }
 
-    Adw.PreferencesGroup {
-      title: _("Connection");
-      description: _("How Messenger reaches Telegram, Mini Apps and GIF search");
+                Adw.PreferencesGroup {
+                  title: _("Storage and Per-Chat Cache");
 
-      Adw.ActionRow connection_summary_row {
-        title: _("Direct");
-        activatable: true;
+                  Adw.ActionRow {
+                    title: _("Total Local Cache Size");
 
-        [prefix]
-        Image connection_summary_icon {
-          icon-name: "network-wired-symbolic";
-        }
+                    Label cache_size_label {
+                      styles ["dim-label", "numeric"]
+                    }
+                  }
 
-        [suffix]
-        Image {
-          icon-name: "go-next-symbolic";
-        }
-      }
+                  ListBox storage_chats_list {
+                    styles ["boxed-list"]
+                    selection-mode: none;
+                    margin-top: 8;
+                  }
 
-      Adw.SwitchRow proxy_kill_switch_row {
-        title: _("Never connect directly");
-        subtitle: _("Stay offline instead of using your own IP address");
-      }
-    }
+                  Button {
+                    styles ["pill"]
 
-    Adw.PreferencesGroup {
-      title: _("Privacy and Anti-Telemetry");
+                    label: _("Clear All Cache");
+                    action-name: "preferences.clear-cache";
+                    halign: center;
+                    margin-top: 14;
+                  }
+                }
+              };
+            }
 
-      Adw.ActionRow {
-        title: _("Block Channel Sponsored Ads");
-        subtitle: _("Strip Telegram injected channel ads automatically");
-        activatable-widget: block_ads_switch;
+            Adw.ViewStackPage {
+              name: "appearance";
+              title: _("Appearance");
+              icon-name: "preferences-desktop-wallpaper-symbolic";
 
-        Switch block_ads_switch {
-          valign: center;
-        }
-      }
+              child: Box appearance_split_box {
+                orientation: horizontal;
+                hexpand: true;
+                vexpand: true;
 
-      Adw.ActionRow {
-        title: _("Ghost Privacy Mode");
-        subtitle: _("Hide automatic read receipts, typing, story views, and online status");
-        activatable-widget: ghost_mode_switch;
+                // Left pane: Pinned Live Chat Preview (never scrolls away)
+                Box appearance_preview_pane {
+                  orientation: vertical;
+                  width-request: 384;
+                  hexpand: false;
+                  vexpand: true;
+                  styles ["appearance-studio-preview-pane"]
 
-        Switch ghost_mode_switch {
-          valign: center;
-        }
-      }
+                  Box appearance_preview_host {
+                    orientation: vertical;
+                    hexpand: true;
+                    vexpand: true;
+                  }
+                }
 
-      Adw.ActionRow {
-        title: _("Auto-Offline on Inactivity");
-        subtitle: _("Set Telegram status offline after 30 seconds of mouse and keyboard idle");
-        activatable-widget: auto_offline_switch;
+                // Right pane: Categorized sub-tabs + independently scrolling controls
+                Box appearance_controls_pane {
+                  orientation: vertical;
+                  hexpand: true;
+                  vexpand: true;
+                  styles ["appearance-studio-controls-pane"]
 
-        Switch auto_offline_switch {
-          valign: center;
-        }
-      }
-    }
+                  Box appearance_subtabs_bar {
+                    orientation: horizontal;
+                    spacing: 4;
+                    styles ["appearance-subtabs-bar"]
 
-    Adw.PreferencesGroup {
-      title: _("App Passcode Lock");
-      description: _("Protect local session with PBKDF2-SHA256 lock screen and notification redaction");
+                    ToggleButton subtab_bubbles_btn {
+                      label: _("Bubbles (12)");
+                      active: true;
+                      styles ["flat", "appearance-subtab-btn"]
+                    }
 
-      Adw.ActionRow passcode_status_row {
-        title: _("Local Passcode Status");
-      }
+                    ToggleButton subtab_colors_btn {
+                      label: _("Colors");
+                      group: subtab_bubbles_btn;
+                      styles ["flat", "appearance-subtab-btn"]
+                    }
 
-      Adw.ActionRow {
-        title: _("Auto-Lock After Idle (minutes, 0 = manual Ctrl+L)");
+                    ToggleButton subtab_typography_btn {
+                      label: _("Typography");
+                      group: subtab_bubbles_btn;
+                      styles ["flat", "appearance-subtab-btn"]
+                    }
 
-        SpinButton auto_lock_spin {
-          valign: center;
-          numeric: true;
-          adjustment: Adjustment {
-            lower: 0;
-            upper: 120;
-            step-increment: 1;
-            page-increment: 5;
-            value: 0;
+                    ToggleButton subtab_wallpaper_btn {
+                      label: _("Wallpaper");
+                      group: subtab_bubbles_btn;
+                      styles ["flat", "appearance-subtab-btn"]
+                    }
+
+                    ToggleButton subtab_profiles_btn {
+                      label: _("Profiles");
+                      group: subtab_bubbles_btn;
+                      styles ["flat", "appearance-subtab-btn"]
+                    }
+                  }
+
+                  ScrolledWindow {
+                    hscrollbar-policy: never;
+                    hexpand: true;
+                    vexpand: true;
+
+                    Stack appearance_stack {
+                      transition-type: crossfade;
+                      transition-duration: 130;
+                      vhomogeneous: false;
+                      hhomogeneous: false;
+
+                      StackPage {
+                        name: "bubbles";
+
+                        child: Box {
+                          orientation: vertical;
+                          spacing: 14;
+                          styles ["appearance-subpage"]
+
+                          Adw.PreferencesGroup {
+                            title: _("Bubble Style");
+                            description: _("Choose from all 12 styles — previews live beside this picker");
+
+                            Grid bubble_style_grid {
+                              column-spacing: 8;
+                              row-spacing: 8;
+                              column-homogeneous: true;
+                            }
+                          }
+
+                          Adw.PreferencesGroup {
+                            title: _("Shape and Motion");
+
+                            Adw.SpinRow bubble_radius_row {
+                              title: _("Bubble Corner Radius (px)");
+
+                              adjustment: Adjustment {
+                                lower: 6;
+                                upper: 22;
+                                step-increment: 1;
+                                page-increment: 4;
+                                value: 16;
+                              };
+                            }
+
+                            Adw.ComboRow bubble_animation_row {
+                              title: _("Bubble Animations");
+                              subtitle: _("Motion for new messages and reaction pops");
+                            }
+                          }
+                        };
+                      }
+
+                      StackPage {
+                        name: "colors";
+
+                        child: Box {
+                          orientation: vertical;
+                          spacing: 14;
+                          styles ["appearance-subpage"]
+
+                          Adw.PreferencesGroup {
+                            title: _("Theme Mode and Surface");
+
+                            Adw.ActionRow {
+                              title: _("Dark Theme");
+                              activatable-widget: dark_theme_switch;
+
+                              Switch dark_theme_switch {
+                                valign: center;
+                              }
+                            }
+
+                            Adw.ActionRow {
+                              title: _("Follow System Colors");
+                              activatable-widget: follow_system_colors_switch;
+
+                              Switch follow_system_colors_switch {
+                                valign: center;
+                              }
+                            }
+
+                            Adw.ActionRow {
+                              title: _("NorviOS Glass Chrome");
+                              subtitle: _("Single-node 0.72 window translucency on header and sidebar chrome");
+                              activatable-widget: norvi_glass_switch;
+
+                              Switch norvi_glass_switch {
+                                valign: center;
+                              }
+                            }
+                          }
+
+                          Adw.PreferencesGroup {
+                            title: _("Bubble Theme");
+                            description: _("Paired Dark and Light palettes — updates live on the left");
+
+                            Grid bubble_theme_grid {
+                              column-spacing: 8;
+                              row-spacing: 8;
+                              column-homogeneous: true;
+                            }
+                          }
+
+                          Adw.PreferencesGroup custom_colors_group {
+                            title: _("Custom Bubble Colors");
+
+                            Adw.ActionRow outgoing_color_row {
+                              title: _("Outgoing Bubble Color");
+                              subtitle: _("Used when the bubble theme is set to Custom");
+
+                              ColorDialogButton outgoing_color_button {
+                                valign: center;
+                              }
+                            }
+
+                            Adw.ActionRow incoming_color_row {
+                              title: _("Incoming Bubble Color");
+                              subtitle: _("Used when the bubble theme is set to Custom");
+
+                              ColorDialogButton incoming_color_button {
+                                valign: center;
+                              }
+                            }
+                          }
+
+                          Adw.PreferencesGroup {
+                            title: _("Accent Color");
+                            description: _("Buttons, highlights, links and active controls update instantly");
+
+                            Box accent_swatches_box {
+                              orientation: horizontal;
+                              spacing: 6;
+                              halign: center;
+                              margin-bottom: 10;
+                            }
+
+                            Adw.ComboRow accent_preset_row {
+                              title: _("Accent Preset");
+                            }
+
+                            Adw.ActionRow {
+                              title: _("Custom Accent Color");
+                              subtitle: _("Used when the preset is set to Custom");
+
+                              ColorDialogButton accent_color_button {
+                                valign: center;
+                              }
+                            }
+                          }
+                        };
+                      }
+
+                      StackPage {
+                        name: "typography";
+
+                        child: Box {
+                          orientation: vertical;
+                          spacing: 14;
+                          styles ["appearance-subpage"]
+
+                          Adw.PreferencesGroup {
+                            title: _("Typography and Density");
+                            description: _("Crisp OpenType typography and unhinted metrics for 1× and 4K displays");
+
+                            Adw.ComboRow message_font_family_row {
+                              title: _("Message Font");
+                            }
+
+                            Adw.ComboRow font_rendering_mode_row {
+                              title: _("Text Rendering");
+                              subtitle: _("Crisp Unhinted removes jagged pixel-snapped spacing on 1× screens");
+                            }
+
+                            Adw.SpinRow message_font_size_row {
+                              title: _("Message Font Size (px)");
+
+                              adjustment: Adjustment {
+                                lower: 11;
+                                upper: 22;
+                                step-increment: 1;
+                                page-increment: 3;
+                                value: 15;
+                              };
+                            }
+
+                            Box typography_specimen_host {
+                              orientation: vertical;
+                              margin-top: 8;
+                              margin-bottom: 8;
+                            }
+
+                            Adw.ComboRow chat_list_density_row {
+                              title: _("Chat List Density");
+                            }
+                          }
+                        };
+                      }
+
+                      StackPage {
+                        name: "wallpaper";
+
+                        child: Box {
+                          orientation: vertical;
+                          spacing: 14;
+                          styles ["appearance-subpage"]
+
+                          Adw.PreferencesGroup {
+                            title: _("Chat Wallpaper");
+                            description: _("Local images, gradients and Telegram cloud wallpapers behind messages");
+
+                            Adw.ActionRow {
+                              title: _("Opaque Reading Canvas");
+                              subtitle: _("Clean opaque chat canvas instead of animated gradient shader");
+                              activatable-widget: opaque_canvas_switch;
+
+                              Switch opaque_canvas_switch {
+                                valign: center;
+                              }
+                            }
+
+                            Adw.ComboRow wallpaper_mode_row {
+                              title: _("Wallpaper Mode");
+                            }
+
+                            Adw.ActionRow wallpaper_path_row {
+                              title: _("Current Wallpaper Image");
+                              subtitle: _("None selected");
+                            }
+
+                            Adw.SpinRow wallpaper_dim_row {
+                              title: _("Wallpaper Dimming (%)");
+                              subtitle: _("Dark overlay that keeps messages legible over wallpapers");
+
+                              adjustment: Adjustment {
+                                lower: 0;
+                                upper: 85;
+                                step-increment: 5;
+                                page-increment: 10;
+                                value: 25;
+                              };
+                            }
+
+                            Adw.SwitchRow wallpaper_blur_row {
+                              title: _("Wallpaper Blur");
+                              subtitle: _("Soften custom wallpaper images behind chat bubbles");
+                            }
+
+                            FlowBox gradient_presets_box {
+                              selection-mode: none;
+                              max-children-per-line: 3;
+                              column-spacing: 8;
+                              row-spacing: 8;
+                              halign: center;
+                              margin-top: 10;
+                            }
+
+                            FlowBox {
+                              selection-mode: none;
+                              max-children-per-line: 2;
+                              column-spacing: 8;
+                              row-spacing: 8;
+                              halign: center;
+                              margin-top: 12;
+
+                              Button {
+                                styles ["pill", "suggested-action"]
+                                label: _("Choose Local Image…");
+                                action-name: "preferences.choose-wallpaper-image";
+                              }
+
+                              Button {
+                                styles ["pill"]
+                                label: _("Browse Telegram Cloud Wallpapers…");
+                                action-name: "preferences.browse-cloud-wallpapers";
+                              }
+                            }
+                          }
+                        };
+                      }
+
+                      StackPage {
+                        name: "profiles";
+
+                        child: Box {
+                          orientation: vertical;
+                          spacing: 14;
+                          styles ["appearance-subpage"]
+
+                          Adw.PreferencesGroup {
+                            title: _("Theme Profiles");
+                            description: _("Share your full appearance setup as a portable JSON file");
+
+                            FlowBox {
+                              selection-mode: none;
+                              max-children-per-line: 2;
+                              column-spacing: 8;
+                              row-spacing: 8;
+                              halign: center;
+                              margin-top: 10;
+
+                              Button {
+                                styles ["pill", "suggested-action"]
+                                label: _("Export Theme JSON…");
+                                action-name: "preferences.export-theme";
+                              }
+
+                              Button {
+                                styles ["pill"]
+                                label: _("Import Theme JSON…");
+                                action-name: "preferences.import-theme";
+                              }
+
+                              Button {
+                                styles ["pill", "destructive-action"]
+                                label: _("Reset Theme Defaults");
+                                action-name: "preferences.reset-theme";
+                              }
+                            }
+                          }
+                        };
+                      }
+                    }
+                  }
+                }
+              };
+            }
+
+            Adw.ViewStackPage {
+              name: "privacy";
+              title: _("Privacy");
+              icon-name: "network-vpn-symbolic";
+
+              child: Adw.PreferencesPage {
+                Adw.PreferencesGroup {
+                  title: _("Connection");
+                  description: _("How Apsis Messenger reaches Telegram, Mini Apps and GIF search");
+
+                  Adw.ActionRow connection_summary_row {
+                    title: _("Direct");
+                    activatable: true;
+
+                    [prefix]
+                    Image connection_summary_icon {
+                      icon-name: "network-wired-symbolic";
+                    }
+
+                    [suffix]
+                    Image {
+                      icon-name: "go-next-symbolic";
+                    }
+                  }
+
+                  Adw.SwitchRow proxy_kill_switch_row {
+                    title: _("Never connect directly");
+                    subtitle: _("Stay offline instead of using your own IP address");
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Privacy and Anti-Telemetry");
+
+                  Adw.ActionRow {
+                    title: _("Block Channel Sponsored Ads");
+                    subtitle: _("Strip Telegram injected channel ads automatically");
+                    activatable-widget: block_ads_switch;
+
+                    Switch block_ads_switch {
+                      valign: center;
+                    }
+                  }
+
+                  Adw.ActionRow {
+                    title: _("Ghost Privacy Mode");
+                    subtitle: _("Hide automatic read receipts, typing, story views, and online status");
+                    activatable-widget: ghost_mode_switch;
+
+                    Switch ghost_mode_switch {
+                      valign: center;
+                    }
+                  }
+
+                  Adw.ActionRow {
+                    title: _("Auto-Offline on Inactivity");
+                    subtitle: _("Set Telegram status offline after 30 seconds of mouse and keyboard idle");
+                    activatable-widget: auto_offline_switch;
+
+                    Switch auto_offline_switch {
+                      valign: center;
+                    }
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("App Passcode Lock");
+                  description: _("Protect local session with PBKDF2-SHA256 lock screen and notification redaction");
+
+                  Adw.ActionRow passcode_status_row {
+                    title: _("Local Passcode Status");
+                  }
+
+                  Adw.ActionRow {
+                    title: _("Auto-Lock After Idle (minutes, 0 = manual Ctrl+L)");
+
+                    SpinButton auto_lock_spin {
+                      valign: center;
+                      numeric: true;
+                      adjustment: Adjustment {
+                        lower: 0;
+                        upper: 120;
+                        step-increment: 1;
+                        page-increment: 5;
+                        value: 0;
+                      };
+                    }
+                  }
+
+                  Box {
+                    orientation: horizontal;
+                    spacing: 8;
+                    halign: center;
+                    margin-top: 10;
+
+                    Button {
+                      styles ["pill", "suggested-action"]
+                      label: _("Set / Change Passcode…");
+                      action-name: "preferences.set-passcode";
+                    }
+
+                    Button remove_passcode_button {
+                      styles ["pill", "destructive-action"]
+                      label: _("Remove Passcode");
+                      action-name: "preferences.remove-passcode";
+                    }
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Telegram Cloud Privacy Rules");
+                  description: _("Configure who can see your status, phone number, photo, bio, calls, and invites");
+
+                  ListBox privacy_rules_list {
+                    styles ["boxed-list"]
+                    selection-mode: none;
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Active Devices and Sessions");
+                  description: _("Review logged-in Telegram devices and terminate unfamiliar sessions");
+
+                  ListBox active_sessions_list {
+                    styles ["boxed-list"]
+                    selection-mode: none;
+                  }
+
+                  Button terminate_other_sessions_button {
+                    styles ["pill", "destructive-action"]
+                    halign: center;
+                    margin-top: 12;
+                    sensitive: false;
+                    label: _("Terminate All Other Sessions…");
+                    action-name: "preferences.terminate-other-sessions";
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Local GPU Speech-to-Text (Parakeet and Whisper)");
+                  description: _("Private voice and video-note transcription on localhost with zero cloud upload");
+
+                  Adw.EntryRow asr_url_row {
+                    title: _("Local ASR Endpoint URL");
+                    show-apply-button: true;
+                  }
+
+                  Adw.EntryRow asr_lang_row {
+                    title: _("Speech Language Override (empty = auto, en = Parakeet)");
+                    show-apply-button: true;
+                  }
+                }
+              };
+            }
+
+            Adw.ViewStackPage {
+              name: "account";
+              title: _("Account");
+              icon-name: "avatar-default-symbolic";
+
+              child: Adw.PreferencesPage {
+                Adw.PreferencesGroup {
+                  title: _("Telegram Profile");
+                  description: _("Edit your display name, public @username, bio, and profile photo");
+
+                  Adw.EntryRow profile_first_name_row {
+                    title: _("First Name");
+                  }
+
+                  Adw.EntryRow profile_last_name_row {
+                    title: _("Last Name");
+                  }
+
+                  Adw.EntryRow profile_username_row {
+                    title: _("Username (without @)");
+                    show-apply-button: true;
+                  }
+
+                  Adw.EntryRow profile_bio_row {
+                    title: _("Bio");
+                    show-apply-button: true;
+                  }
+
+                  Box {
+                    orientation: horizontal;
+                    spacing: 8;
+                    halign: center;
+                    margin-top: 10;
+
+                    Button {
+                      styles ["pill", "suggested-action"]
+                      label: _("Save Name");
+                      action-name: "preferences.save-profile-name";
+                    }
+
+                    Button {
+                      styles ["pill"]
+                      label: _("Change Profile Photo…");
+                      action-name: "preferences.change-profile-photo";
+                    }
+
+                    Button {
+                      styles ["pill"]
+                      label: _("Remove Profile Photo");
+                      action-name: "preferences.remove-profile-photo";
+                    }
+                  }
+                }
+
+                Adw.PreferencesGroup {
+                  title: _("Chat Folders and Filters");
+                  description: _("Create, edit, and organize custom chat folder tabs in the sidebar");
+
+                  ListBox folders_list {
+                    styles ["boxed-list"]
+                    selection-mode: none;
+                  }
+
+                  Button {
+                    styles ["pill", "suggested-action"]
+                    halign: center;
+                    margin-top: 12;
+                    label: _("Create Chat Folder…");
+                    action-name: "preferences.create-folder";
+                  }
+                }
+              };
+            }
           };
         }
       }
-
-      Box {
-        orientation: horizontal;
-        spacing: 8;
-        halign: center;
-        margin-top: 10;
-
-        Button {
-          styles ["pill", "suggested-action"]
-          label: _("Set / Change Passcode…");
-          action-name: "preferences.set-passcode";
-        }
-
-        Button remove_passcode_button {
-          styles ["pill", "destructive-action"]
-          label: _("Remove Passcode");
-          action-name: "preferences.remove-passcode";
-        }
-      }
     }
-
-    Adw.PreferencesGroup {
-      title: _("Telegram Cloud Privacy Rules");
-      description: _("Configure who can see your status, phone number, photo, bio, calls, and invites");
-
-      ListBox privacy_rules_list {
-        styles ["boxed-list"]
-        selection-mode: none;
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Active Devices and Sessions");
-      description: _("Review logged-in Telegram devices and terminate unfamiliar sessions");
-
-      ListBox active_sessions_list {
-        styles ["boxed-list"]
-        selection-mode: none;
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Local GPU Speech-to-Text (Parakeet and Whisper)");
-      description: _("Private voice and video-note transcription on localhost with zero cloud upload");
-
-      Adw.EntryRow asr_url_row {
-        title: _("Local ASR Endpoint URL");
-        show-apply-button: true;
-      }
-
-      Adw.EntryRow asr_lang_row {
-        title: _("Speech Language Override (empty = auto, en = Parakeet)");
-        show-apply-button: true;
-      }
-    }
-  }
-
-  Adw.PreferencesPage {
-    name: "account";
-    title: _("Account");
-    icon-name: "avatar-default-symbolic";
-
-    Adw.PreferencesGroup {
-      title: _("Telegram Profile");
-      description: _("Edit your display name, public @username, bio, and profile photo");
-
-      Adw.EntryRow profile_first_name_row {
-        title: _("First Name");
-      }
-
-      Adw.EntryRow profile_last_name_row {
-        title: _("Last Name");
-      }
-
-      Adw.EntryRow profile_username_row {
-        title: _("Username (without @)");
-        show-apply-button: true;
-      }
-
-      Adw.EntryRow profile_bio_row {
-        title: _("Bio");
-        show-apply-button: true;
-      }
-
-      Box {
-        orientation: horizontal;
-        spacing: 8;
-        halign: center;
-        margin-top: 10;
-
-        Button {
-          styles ["pill", "suggested-action"]
-          label: _("Save Name");
-          action-name: "preferences.save-profile-name";
-        }
-
-        Button {
-          styles ["pill"]
-          label: _("Change Profile Photo…");
-          action-name: "preferences.change-profile-photo";
-        }
-      }
-    }
-
-    Adw.PreferencesGroup {
-      title: _("Chat Folders and Filters");
-      description: _("Create, edit, and organize custom chat folder tabs in the sidebar");
-
-      ListBox folders_list {
-        styles ["boxed-list"]
-        selection-mode: none;
-      }
-
-      Button {
-        styles ["pill", "suggested-action"]
-        halign: center;
-        margin-top: 12;
-        label: _("Create Chat Folder…");
-        action-name: "preferences.create-folder";
-      }
-    }
-  }
+  };
 }

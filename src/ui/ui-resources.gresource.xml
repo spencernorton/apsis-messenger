@@ -17,11 +17,14 @@
     <file compressed="true" preprocess="xml-stripblanks">components/phone_number_input.ui</file>
 
     <file compressed="true" preprocess="xml-stripblanks">login/code.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">login/email_address.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">login/email_code.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/other_device.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/password.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/phone_number.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">login/registration.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">login/unsupported.ui</file>
 
     <file compressed="true" preprocess="xml-stripblanks">session/contacts_window/mod.ui</file>
     <file compressed="true" preprocess="xml-stripblanks">session/contacts_window/row.ui</file>

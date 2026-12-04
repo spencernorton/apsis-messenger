@@ -27,10 +27,11 @@ Third-party components and licences:
    Copyright: Lonami Exo, Marco Melorio, Federico Bruzzone
    Licence: MIT OR Apache-2.0
 
-4. origami (v0.8.1) and gtk-rlottie (v0.8.1)
-   Source: https://github.com/paper-plane-developers/origami
-           https://github.com/paper-plane-developers/gtk-rlottie-rs
-   Paper Plane companion GTK4 crates by the Paper Plane contributors.
+4. rlottie crate (v0.5) and librlottie
+   Source: https://github.com/msrd0/rlottie-rs (Rust bindings, MIT licence)
+           https://github.com/Samsung/rlottie (system library librlottie)
+   Lottie/TGS sticker rendering uses the rlottie crate and the system
+   librlottie; the widget around it is original to this project.
 
 5. Map tiles and location data
    Map data by OpenStreetMap and contributors, licensed under the

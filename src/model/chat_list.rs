@@ -16,6 +16,14 @@ use crate::model;
 use crate::types::ChatId;
 use crate::utils;
 
+/// The sort key of a chat in a list: the order negated so that iteration is descending,
+/// then the chat id, so that two chats with the same order never replace each other.
+type ChatListKey = (i64, ChatId);
+
+fn chat_list_key(order: i64, chat_id: ChatId) -> ChatListKey {
+    (order.saturating_neg(), chat_id)
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, glib::Enum)]
 #[enum_type(name = "ChatListType")]
 pub(crate) enum ChatListType {
@@ -42,8 +50,8 @@ mod imp {
     #[derive(Debug, Properties, Default)]
     #[properties(wrapper_type = super::ChatList)]
     pub(crate) struct ChatList {
-        // order -> item
-        pub(super) list: RefCell<BTreeMap<i64, model::ChatListItem>>,
+        // (inverted order, chat id) -> item
+        pub(super) list: RefCell<BTreeMap<ChatListKey, model::ChatListItem>>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -191,7 +199,7 @@ impl ChatList {
 
     fn insert_item(
         &self,
-        mut list: RefMut<BTreeMap<i64, model::ChatListItem>>,
+        mut list: RefMut<BTreeMap<ChatListKey, model::ChatListItem>>,
         item: model::ChatListItem,
         order: i64,
     ) {
@@ -199,9 +207,9 @@ impl ChatList {
             return;
         };
 
-        // Invert the sign to have a descending order; guard against rare colliding keys
-        let key = -order;
-        let replaced = list.insert(key, item).is_some();
+        let replaced = list
+            .insert(chat_list_key(order, client_id), item)
+            .is_some();
 
         let Some((position, _)) = find_chat_item_position(&list, client_id) else {
             return;
@@ -232,11 +240,34 @@ impl ChatList {
 }
 
 fn find_chat_item_position(
-    list: &RefMut<BTreeMap<i64, model::ChatListItem>>,
+    list: &BTreeMap<ChatListKey, model::ChatListItem>,
     chat_id: ChatId,
-) -> Option<(usize, i64)> {
+) -> Option<(usize, ChatListKey)> {
     list.iter()
         .enumerate()
         .find(|(_, (_, item))| item.chat().map(|c| c.id()) == Some(chat_id))
         .map(|(pos, (order, _))| (pos, *order))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn equal_orders_do_not_collide() {
+        let mut map = BTreeMap::new();
+        map.insert(chat_list_key(10, 1), "a");
+        map.insert(chat_list_key(10, 2), "b");
+        map.insert(chat_list_key(20, 3), "c");
+        assert_eq!(map.len(), 3);
+        // Highest order first.
+        assert_eq!(map.values().copied().collect::<Vec<_>>(), vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn extreme_orders_do_not_overflow() {
+        assert_eq!(chat_list_key(i64::MIN, 1).0, i64::MAX);
+    }
 }

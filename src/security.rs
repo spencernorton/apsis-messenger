@@ -4,7 +4,11 @@ use gtk::gio::prelude::SettingsExt;
 
 use crate::utils;
 
-const PBKDF2_ITERATIONS: u32 = 100_000;
+/// Iteration count for newly created passcode records. The count is stored in the
+/// record, so older records (100 000 rounds) keep verifying.
+const PBKDF2_ITERATIONS: u32 = 600_000;
+#[cfg(test)]
+const LEGACY_PBKDF2_ITERATIONS: u32 = 100_000;
 
 const K256: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -17,11 +21,13 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+const SHA256_IV: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
+    let mut h = SHA256_IV;
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
     let mut padded = Vec::with_capacity(((data.len() + 9 + 63) / 64) * 64);
@@ -33,6 +39,15 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     for chunk in padded.chunks_exact(64) {
+        sha256_compress(&mut h, chunk);
+    }
+
+    sha256_state_bytes(&h)
+}
+
+/// One SHA-256 compression of a 64-byte block into `h`.
+fn sha256_compress(h: &mut [u32; 8], chunk: &[u8]) {
+    {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -83,12 +98,30 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
         h[6] = h[6].wrapping_add(g);
         h[7] = h[7].wrapping_add(hh);
     }
+}
 
+fn sha256_state_bytes(h: &[u32; 8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     for (idx, word) in h.iter().enumerate() {
         out[idx * 4..idx * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     out
+}
+
+/// HMAC-SHA256 of a 32-byte message from the key's precomputed inner and outer states:
+/// two compressions instead of four.
+fn hmac_sha256_32(inner: &[u32; 8], outer: &[u32; 8], message: &[u8; 32]) -> [u8; 32] {
+    // The 32 bytes follow one 64-byte pad block: 96 bytes, 768 bits.
+    let mut block = [0u8; 64];
+    block[..32].copy_from_slice(message);
+    block[32] = 0x80;
+    block[56..].copy_from_slice(&768u64.to_be_bytes());
+    let mut h = *inner;
+    sha256_compress(&mut h, &block);
+    block[..32].copy_from_slice(&sha256_state_bytes(&h));
+    let mut h = *outer;
+    sha256_compress(&mut h, &block);
+    sha256_state_bytes(&h)
 }
 
 /// FIPS 180-4 SHA-1 (used for SIP002 Shadowsocks HKDF-SHA1 and Telegram Layer 46+ key_hash).
@@ -300,10 +333,27 @@ pub(crate) fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) 
     salt_block.extend_from_slice(salt);
     salt_block.extend_from_slice(&1u32.to_be_bytes());
 
+    // The key's pad blocks are hashed once; each further iteration is two compressions.
+    let mut k_block = [0u8; 64];
+    if password.len() > 64 {
+        k_block[..32].copy_from_slice(&sha256(password));
+    } else {
+        k_block[..password.len()].copy_from_slice(password);
+    }
+    let (mut inner, mut outer) = (SHA256_IV, SHA256_IV);
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= k_block[i];
+        opad[i] ^= k_block[i];
+    }
+    sha256_compress(&mut inner, &ipad);
+    sha256_compress(&mut outer, &opad);
+
     let mut u = hmac_sha256(password, &salt_block);
     let mut t = u;
     for _ in 1..iters {
-        u = hmac_sha256(password, &u);
+        u = hmac_sha256_32(&inner, &outer, &u);
         for j in 0..32 {
             t[j] ^= u[j];
         }
@@ -352,28 +402,22 @@ pub(crate) fn random_hex(num_bytes: usize) -> Result<String, String> {
     Ok(hex_encode(&buf))
 }
 
-fn random_salt_16() -> [u8; 16] {
+fn random_salt_16() -> Result<[u8; 16], String> {
     let mut salt = [0u8; 16];
-    if fill_random_bytes(&mut salt).is_ok() {
-        return salt;
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let fallback = sha256(&now.to_le_bytes());
-    salt.copy_from_slice(&fallback[..16]);
-    salt
+    fill_random_bytes(&mut salt)?;
+    Ok(salt)
 }
 
-pub(crate) fn derive_passcode_record(passcode: &str) -> String {
-    let salt = random_salt_16();
+/// Derives the stored record of a new passcode. Fails when no secure random salt can be
+/// had: a predictable salt would weaken the record, so no record is better than that.
+pub(crate) fn derive_passcode_record(passcode: &str) -> Result<String, String> {
+    let salt = random_salt_16()?;
     let dk = pbkdf2_hmac_sha256(passcode.as_bytes(), &salt, PBKDF2_ITERATIONS);
-    format!(
+    Ok(format!(
         "pbkdf2-sha256${PBKDF2_ITERATIONS}${}${}",
         hex_encode(&salt),
         hex_encode(&dk)
-    )
+    ))
 }
 
 pub(crate) fn verify_passcode(passcode: &str, record: &str) -> bool {
@@ -401,7 +445,7 @@ pub(crate) fn verify_passcode(passcode: &str, record: &str) -> bool {
 }
 
 pub(crate) fn configured_passcode_record() -> Option<String> {
-    let settings = utils::PaperPlaneSettings::default();
+    let settings = utils::ApsisSettings::default();
     if !utils::has_setting_key(&settings, "app-lock-hash") {
         return None;
     }
@@ -497,6 +541,47 @@ mod tests {
         assert!(const_time_eq(b"secret", b"secret"));
         assert!(!const_time_eq(b"secret", b"secreT"));
         assert!(!const_time_eq(b"secret", b"sec"));
+    }
+
+    #[test]
+    fn pbkdf2_matches_rfc7914_vectors_and_the_plain_hmac_chain() {
+        assert_eq!(
+            hex_encode(&pbkdf2_hmac_sha256(b"passwd", b"salt", 1)),
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+        );
+        assert_eq!(
+            hex_encode(&pbkdf2_hmac_sha256(b"Password", b"NaCl", 80000)),
+            "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"
+        );
+        // The precomputed-state chain equals plain HMAC iterations, short and long keys.
+        for key in [&b"1234"[..], &[0x41u8; 100][..]] {
+            let salt = b"0123456789abcdef";
+            let mut block = salt.to_vec();
+            block.extend_from_slice(&1u32.to_be_bytes());
+            let mut u = hmac_sha256(key, &block);
+            let mut t = u;
+            for _ in 1..50 {
+                u = hmac_sha256(key, &u);
+                for j in 0..32 {
+                    t[j] ^= u[j];
+                }
+            }
+            assert_eq!(pbkdf2_hmac_sha256(key, salt, 50), t);
+        }
+    }
+
+    #[test]
+    fn new_passcode_records_use_current_iterations_and_legacy_still_verify() {
+        let rec = derive_passcode_record("pin").expect("urandom salt");
+        assert!(rec.starts_with("pbkdf2-sha256$600000$"));
+        assert!(verify_passcode("pin", &rec));
+        assert!(!verify_passcode("nope", &rec));
+        let legacy = format!(
+            "pbkdf2-sha256${LEGACY_PBKDF2_ITERATIONS}${}${}",
+            hex_encode(b"12345678"),
+            hex_encode(&pbkdf2_hmac_sha256(b"pin", b"12345678", LEGACY_PBKDF2_ITERATIONS))
+        );
+        assert!(verify_passcode("pin", &legacy));
     }
 
     #[test]

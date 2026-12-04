@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use glib::clone;
@@ -118,13 +119,15 @@ mod imp {
         pub(super) media_kind: Cell<MediaKind>,
         pub(super) native_width: Cell<i32>,
         pub(super) native_height: Cell<i32>,
+        /// "Tap to view" badge drawn over a blurred picture (see `set_concealed`).
+        pub(super) conceal_label: RefCell<Option<gtk::Label>>,
         #[template_child]
         pub(super) picture: TemplateChild<gtk::Picture>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for MediaPicture {
-        const NAME: &'static str = "PaplMessageMediaPicture";
+        const NAME: &'static str = "ApsisMessageMediaPicture";
         type Type = super::MediaPicture;
         type ParentType = gtk::Widget;
 
@@ -186,6 +189,9 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(label) = self.conceal_label.take() {
+                label.unparent();
+            }
             self.picture.unparent();
         }
     }
@@ -246,6 +252,9 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.picture.allocate(width, height, baseline, None);
+            if let Some(label) = self.conceal_label.borrow().as_ref() {
+                label.allocate(width, height, baseline, None);
+            }
         }
 
         fn request_mode(&self) -> gtk::SizeRequestMode {
@@ -266,6 +275,38 @@ impl MediaPicture {
 
     pub(crate) fn set_paintable(&self, paintable: Option<&impl IsA<gdk::Paintable>>) {
         self.imp().picture.set_paintable(paintable);
+    }
+
+    /// Hides the picture behind a blur with `hint` on top ("Tap to view"), or shows it again
+    /// with `None`. The blur is only a courtesy on top of the caller showing nothing but the
+    /// tiny minithumbnail while the media is concealed.
+    pub(crate) fn set_concealed(&self, hint: Option<&str>) {
+        let imp = self.imp();
+        match hint {
+            Some(hint) => {
+                self.add_css_class("concealed");
+                let existing = imp.conceal_label.borrow().clone();
+                let label = existing.unwrap_or_else(|| {
+                    let label = gtk::Label::builder()
+                        .halign(gtk::Align::Center)
+                        .valign(gtk::Align::Center)
+                        .can_target(false)
+                        .css_classes(["conceal-hint"])
+                        .build();
+                    label.set_parent(self);
+                    imp.conceal_label.replace(Some(label.clone()));
+                    label
+                });
+                label.set_label(hint);
+            }
+            None => {
+                self.remove_css_class("concealed");
+                if let Some(label) = imp.conceal_label.take() {
+                    label.unparent();
+                }
+            }
+        }
+        self.queue_allocate();
     }
 
     pub(crate) fn aspect_ratio(&self) -> f64 {

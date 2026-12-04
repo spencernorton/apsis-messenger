@@ -78,7 +78,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageLabel {
-        const NAME: &'static str = "PaplMessageLabel";
+        const NAME: &'static str = "ApsisMessageLabel";
         type Type = super::MessageLabel;
         type ParentType = gtk::Widget;
 

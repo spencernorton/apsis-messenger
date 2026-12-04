@@ -17,7 +17,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for EventRow {
-        const NAME: &'static str = "PaplEventRow";
+        const NAME: &'static str = "ApsisEventRow";
         type Type = super::EventRow;
         type ParentType = adw::Bin;
 

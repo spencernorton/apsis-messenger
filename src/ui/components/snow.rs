@@ -64,7 +64,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Snow {
-        const NAME: &'static str = "PaplSnow";
+        const NAME: &'static str = "ApsisSnow";
         type Type = super::Snow;
         type ParentType = gtk::Widget;
     }

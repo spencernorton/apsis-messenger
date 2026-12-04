@@ -1,7 +1,7 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplMessageBubble {
+template $ApsisMessageBubble {
   Box box_ {
     orientation: vertical;
     spacing: 2;
@@ -59,7 +59,7 @@ template $PaplMessageBubble {
       overflow: hidden;
     }
 
-    $PaplMessageLabel message_label {
+    $ApsisMessageLabel message_label {
       visible: false;
     }
 
@@ -74,7 +74,7 @@ template $PaplMessageBubble {
       margin-top: 2;
       styles ["bubble-indicators-footer"]
 
-      $PaplMessageIndicators indicators {
+      $ApsisMessageIndicators indicators {
         halign: end;
         valign: end;
       }

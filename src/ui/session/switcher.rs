@@ -30,7 +30,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Switcher {
-        const NAME: &'static str = "PaplSessionSwitcher";
+        const NAME: &'static str = "ApsisSessionSwitcher";
         type Type = super::Switcher;
         type ParentType = gtk::Widget;
 
@@ -74,7 +74,10 @@ mod imp {
             self.parent_root();
 
             let obj = &*self.obj();
-            let client_manager_view = obj.client_manager_view();
+            // Outside the account view (a QA fixture) there is no account to follow.
+            let Some(client_manager_view) = obj.client_manager_view() else {
+                return;
+            };
 
             self.set_selected(&client_manager_view);
             client_manager_view.connect_active_client_notify(clone!(@weak obj => move |manager| {
@@ -140,7 +143,9 @@ mod imp {
                 .downcast::<model::Client>()
                 .unwrap();
 
-            self.obj().client_manager_view().set_active_client(&client);
+            if let Some(view) = self.obj().client_manager_view() {
+                view.set_active_client(&client);
+            }
         }
 
         #[template_callback]
@@ -187,7 +192,8 @@ impl Default for Switcher {
 }
 
 impl Switcher {
-    pub(crate) fn client_manager_view(&self) -> ui::ClientManagerView {
-        utils::ancestor::<_, ui::ClientManagerView>(self)
+    pub(crate) fn client_manager_view(&self) -> Option<ui::ClientManagerView> {
+        self.ancestor(ui::ClientManagerView::static_type())
+            .and_downcast::<ui::ClientManagerView>()
     }
 }

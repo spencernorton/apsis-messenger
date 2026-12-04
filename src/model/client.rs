@@ -32,6 +32,9 @@ mod imp {
     #[properties(wrapper_type = super::Client)]
     pub(crate) struct Client {
         pub(crate) queued_updates: RefCell<VecDeque<tdlib::enums::Update>>,
+        /// Set once this account is being logged out (by us, or by the server): the
+        /// database is deleted only after TDLib has closed following that.
+        pub(super) logout_initiated: Cell<bool>,
         #[property(get, set, construct_only)]
         pub(super) client_manager: glib::WeakRef<model::ClientManager>,
         #[property(get, set, construct_only)]
@@ -177,11 +180,18 @@ impl Client {
 
         let database_info = &self.database_info().0;
 
-        let database_directory = utils::data_dir()
+        let database_directory = match utils::data_dir()
             .join(&database_info.directory_base_name)
             .to_str()
-            .expect("Data directory path is not a valid unicode string")
-            .into();
+        {
+            Some(path) => path.to_owned(),
+            None => {
+                return Err(tdlib::types::Error {
+                    code: -1,
+                    message: "The data directory path is not valid unicode".into(),
+                })
+            }
+        };
 
         let (api_id, api_hash) = match crate::api_credentials::current() {
             Some(creds) => (creds.id, creds.hash),
@@ -239,12 +249,13 @@ impl Client {
     }
 
     pub(crate) async fn log_out(&self) -> Result<(), tdlib::types::Error> {
+        self.imp().logout_initiated.set(true);
         match tdlib::functions::log_out(self.id()).await {
-            Ok(_) => {
-                self.remove();
-                Ok(())
-            }
+            // TDLib now wipes the account and closes: `on_closed` deletes the database
+            // directory and removes the client once that has happened.
+            Ok(_) => Ok(()),
             Err(e) => {
+                self.imp().logout_initiated.set(false);
                 log::error!(
                     "Failed to log out client with id={}: {}",
                     self.id(),
@@ -255,15 +266,28 @@ impl Client {
         }
     }
 
-    pub(crate) fn remove(&self) {
+    /// Called when TDLib reports this client closed outside of an application shutdown.
+    pub(crate) fn on_closed(&self) {
+        crate::ai_local::clear_transcripts_for_client(self.id());
+        self.delete_database_if_logged_out();
+        self.client_manager_().remove_client(self);
+    }
+
+    /// Deletes the database directory, but only of an account that was logged out: a
+    /// client that merely closed keeps its data.
+    pub(crate) fn delete_database_if_logged_out(&self) {
+        if !self.imp().logout_initiated.get() {
+            return;
+        }
+        // Messages kept from failed sends go with the account.
+        crate::unsent_store::forget(&self.database_info().0.directory_base_name);
+
         let database_path = utils::data_dir().join(self.database_info().0.directory_base_name);
         if fs::metadata(&database_path).is_ok() {
             if let Err(e) = fs::remove_dir_all(&database_path) {
                 log::error!("Error on on removing database directory {database_path:?}: {e}");
             }
         }
-
-        self.client_manager_().remove_client(self);
     }
 
     pub(crate) fn handle_update(&self, update: tdlib::enums::Update) {
@@ -275,11 +299,11 @@ impl Client {
                 AuthorizationState::WaitTdlibParameters => {
                     utils::spawn(clone!(@weak self as obj => async move {
                         // Never connect directly: ask TDLib to stay offline in
-                        // the same turn as its parameters, then again once it
+                        // the same turn as its parameters (first in line), then again once it
                         // has them, until the route is known.
-                        let (params, ()) = futures::future::join(
-                            obj.send_tdlib_parameters(),
+                        let ((), params) = futures::future::join(
                             crate::connection::gate_with_parameters(obj.id()),
+                            obj.send_tdlib_parameters(),
                         )
                         .await;
                         if let Err(e) = params {
@@ -302,8 +326,20 @@ impl Client {
                         };
 
                         let state = model::ClientStateSession::new(&obj, me);
-                        while let Some(update) = obj.imp().queued_updates.borrow_mut().pop_front() {
-                            state.handle_update(update);
+                        // Take each update out before handling it: the handler must not run
+                        // with the queue borrowed.
+                        loop {
+                            let next = obj.imp().queued_updates.borrow_mut().pop_front();
+                            let Some(update) = next else {
+                                break;
+                            };
+                            match update {
+                                tdlib::enums::Update::NotificationGroup(_)
+                                | tdlib::enums::Update::ActiveNotifications(_) => obj
+                                    .client_manager_()
+                                    .dispatch_notification_update(update, &state),
+                                update => state.handle_update(update),
+                            }
                         }
 
                         obj.set_state(state.upcast());
@@ -316,6 +352,7 @@ impl Client {
                 }
                 AuthorizationState::LoggingOut => {
                     log::info!("Logging out client {}", self.id());
+                    self.imp().logout_initiated.set(true);
                 }
                 _ => {
                     if let Some(auth_state) = self.state().and_downcast::<model::ClientStateAuth>() {
@@ -326,9 +363,12 @@ impl Client {
                 }
             },
             _ => {
-                let state = self.state().unwrap();
+                let state = self.state();
 
-                match state.downcast_ref::<model::ClientStateSession>() {
+                match state
+                    .as_ref()
+                    .and_then(|state| state.downcast_ref::<model::ClientStateSession>())
+                {
                     Some(state) => state.handle_update(update),
                     None => self.imp().queued_updates.borrow_mut().push_back(update),
                 }

@@ -1,7 +1,7 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplChatInfoWindow : Adw.Window {
+template $ApsisChatInfoWindow : Adw.Window {
   styles ["chat-info"]
 
   EventControllerKey {
@@ -41,7 +41,7 @@ template $PaplChatInfoWindow : Adw.Window {
                 orientation: vertical;
                 spacing: 8;
 
-                $PaplAvatar {
+                $ApsisAvatar {
                   size: 108;
                   halign: center;
                   item: bind template.chat;
@@ -70,10 +70,24 @@ template $PaplChatInfoWindow : Adw.Window {
                   visible: false;
                   margin-top: 12;
 
+                  SearchEntry members_search_entry {
+                    placeholder-text: _("Search members");
+                    margin-bottom: 8;
+                  }
+
                   ListBox members_list {
                     styles ["boxed-list"]
 
                     selection-mode: none;
+                  }
+
+                  Button members_more_button {
+                    styles ["pill"]
+
+                    label: _("Show More Members");
+                    visible: false;
+                    halign: center;
+                    margin-top: 8;
                   }
                 }
               };

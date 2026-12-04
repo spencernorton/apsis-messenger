@@ -25,7 +25,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ClientView {
-        const NAME: &'static str = "PaplClientView";
+        const NAME: &'static str = "ApsisClientView";
         type Type = super::ClientView;
         type ParentType = gtk::Widget;
 

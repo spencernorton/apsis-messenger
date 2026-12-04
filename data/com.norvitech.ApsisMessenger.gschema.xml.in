@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <schemalist>
-  <schema path="/com/norvitech/apsis-messenger/" id="@app-id@" gettext-domain="@gettext-package@">
+  <schema path="@schema-path@" id="@app-id@" gettext-domain="@gettext-package@">
     <key name="window-width" type="i">
       <default>900</default>
+      <range min="200" max="16384"/>
       <summary>Default window width</summary>
       <description>Default window width</description>
     </key>
     <key name="window-height" type="i">
       <default>600</default>
+      <range min="200" max="16384"/>
       <summary>Default window height</summary>
       <description>Default window height</description>
     </key>
@@ -70,6 +72,7 @@
     </key>
     <key name="sidebar-width" type="i">
       <default>320</default>
+      <range min="260" max="480"/>
       <summary>Preferred sidebar width</summary>
       <description>Maximum sidebar width in pixels when split view is expanded</description>
     </key>
@@ -105,6 +108,7 @@
     </key>
     <key name="auto-lock-minutes" type="i">
       <default>0</default>
+      <range min="0" max="1440"/>
       <summary>Idle minutes before automatic lock</summary>
       <description>Minutes of pointer and keyboard inactivity before locking Apsis Messenger (0 disables auto-lock)</description>
     </key>
@@ -120,16 +124,19 @@
     </key>
     <key name="auto-download-max-photo-mb" type="i">
       <default>10</default>
+      <range min="1" max="50"/>
       <summary>Maximum auto-downloaded photo size in MB</summary>
       <description>Maximum photo size in megabytes downloaded automatically in chat history</description>
     </key>
     <key name="auto-download-max-video-mb" type="i">
       <default>50</default>
+      <range min="1" max="200"/>
       <summary>Maximum auto-downloaded GIF/video size in MB</summary>
       <description>Maximum animation or video size in megabytes downloaded automatically</description>
     </key>
     <key name="auto-download-max-file-mb" type="i">
       <default>5</default>
+      <range min="1" max="200"/>
       <summary>Maximum auto-downloaded document/voice size in MB</summary>
       <description>Maximum file or audio size in megabytes synced to TDLib auto-download presets</description>
     </key>
@@ -177,10 +184,18 @@
         <choice value="pills"/>
         <choice value="glass"/>
         <choice value="card"/>
+        <choice value="ribbon"/>
+        <choice value="droplet"/>
+        <choice value="outline"/>
+        <choice value="chamfer"/>
+        <choice value="cushion"/>
+        <choice value="prism"/>
+        <choice value="top-notch"/>
+        <choice value="stream"/>
       </choices>
       <default>'sculpted'</default>
       <summary>Chat bubble visual style</summary>
-      <description>Shape and surface treatment for message bubbles: sculpted soft-tail, clean grouped pills, frosted glass, or compact architectural card</description>
+      <description>Shape and surface treatment for message bubbles across sculpted, pill, glass, card, ribbon, droplet, outline, chamfer, cushion, prism, top-notch, and open stream layouts</description>
     </key>
     <key name="bubble-animation" type="s">
       <choices>
@@ -205,6 +220,7 @@
     </key>
     <key name="bubble-radius" type="i">
       <default>16</default>
+      <range min="6" max="22"/>
       <summary>Message bubble corner radius</summary>
       <description>Corner border radius in pixels for chat message bubbles (6 to 22)</description>
     </key>
@@ -230,6 +246,7 @@
     </key>
     <key name="message-font-size" type="i">
       <default>15</default>
+      <range min="11" max="22"/>
       <summary>Message text font size</summary>
       <description>Font size in pixels for chat message text (11 to 22)</description>
     </key>
@@ -260,6 +277,7 @@
     </key>
     <key name="chat-wallpaper-dim" type="i">
       <default>25</default>
+      <range min="0" max="85"/>
       <summary>Custom wallpaper dim overlay percent</summary>
       <description>Darkening overlay percentage applied on top of custom wallpaper for message legibility (0 to 85)</description>
     </key>

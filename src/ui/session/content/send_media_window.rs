@@ -43,6 +43,8 @@ mod imp {
         pub(super) video_meta: RefCell<HashMap<String, media_probe::VideoMetadata>>,
         pub(super) photo_edit_spec: Cell<media_editor::PhotoEditSpec>,
         pub(super) edited_photo_path: RefCell<Option<(String, i32, i32)>>,
+        /// Bumped for every preview picture to load; a decode that finishes late is dropped.
+        pub(super) texture_seq: Cell<u64>,
         pub(super) edit_seq: Cell<u64>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
         pub(super) video_presets: RefCell<Vec<video_transcode::Preset>>,
@@ -115,7 +117,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SendMediaWindow {
-        const NAME: &'static str = "PaplSendMediaWindow";
+        const NAME: &'static str = "ApsisSendMediaWindow";
         type Type = super::SendMediaWindow;
         type ParentType = adw::Window;
 
@@ -429,6 +431,30 @@ impl SendMediaWindow {
     }
 
 
+    fn next_texture_seq(&self) -> u64 {
+        let imp = self.imp();
+        let next = imp.texture_seq.get().wrapping_add(1);
+        imp.texture_seq.set(next);
+        next
+    }
+
+    /// Decodes `path` off the main thread and shows it in `picture`, unless another preview
+    /// was requested meanwhile (`seq` is no longer current).
+    fn show_texture_async(&self, picture: &gtk::Picture, path: &str, seq: u64) {
+        let path = path.to_owned();
+        utils::spawn(clone!(@weak self as obj, @weak picture => async move {
+            let texture = gio::spawn_blocking(move || gdk::Texture::from_filename(&path).ok())
+                .await
+                .ok()
+                .flatten();
+            if obj.imp().texture_seq.get() == seq {
+                if let Some(texture) = texture {
+                    picture.set_paintable(Some(&texture));
+                }
+            }
+        }));
+    }
+
     fn reset_photo_edits(&self) {
         let imp = self.imp();
         imp.photo_edit_spec.set(media_editor::PhotoEditSpec::default());
@@ -437,9 +463,8 @@ impl SendMediaWindow {
         imp.quality_combo.set_selected(0);
         imp.reset_edits_button.set_sensitive(false);
         if let Some(first) = imp.paths.borrow().first().cloned() {
-            if let Ok(tex) = gdk::Texture::from_filename(&first) {
-                imp.picture.set_paintable(Some(&tex));
-            }
+            let seq = self.next_texture_seq();
+            self.show_texture_async(&imp.picture, &first, seq);
         }
     }
 
@@ -458,9 +483,8 @@ impl SendMediaWindow {
         if spec.is_identity() {
             imp.edited_photo_path.replace(None);
             imp.reset_edits_button.set_sensitive(false);
-            if let Ok(tex) = gdk::Texture::from_filename(&orig_path) {
-                imp.picture.set_paintable(Some(&tex));
-            }
+            let seq = self.next_texture_seq();
+            self.show_texture_async(&imp.picture, &orig_path, seq);
             return;
         }
         imp.reset_edits_button.set_sensitive(true);
@@ -476,9 +500,8 @@ impl SendMediaWindow {
             }
             match res {
                 Ok(Ok((edited_path, w, h))) => {
-                    if let Ok(tex) = gdk::Texture::from_filename(&edited_path) {
-                        obj.imp().picture.set_paintable(Some(&tex));
-                    }
+                    let tex_seq = obj.next_texture_seq();
+                    obj.show_texture_async(&obj.imp().picture, &edited_path, tex_seq);
                     obj.imp().edited_photo_path.replace(Some((edited_path, w, h)));
                 }
                 Ok(Err(err)) => {
@@ -782,9 +805,8 @@ impl SendMediaWindow {
             let path = paths[0].clone();
             match media_probe::classify_media_path(&path) {
                 media_probe::MediaKind::Photo => {
-                    if let Ok(texture) = gdk::Texture::from_filename(&path) {
-                        imp.picture.set_paintable(Some(&texture));
-                    }
+                    let seq = self.next_texture_seq();
+                    self.show_texture_async(&imp.picture, &path, seq);
                     imp.preview_stack.set_visible_child_name("photo");
                     imp.send_split_button.set_visible(true);
                     imp.send_file_button.set_visible(false);
@@ -894,9 +916,8 @@ impl SendMediaWindow {
                 meta.height
             ));
             if let Some(thumb) = &meta.thumbnail_path {
-                if let Ok(texture) = gdk::Texture::from_filename(thumb) {
-                    imp.video_picture.set_paintable(Some(&texture));
-                }
+                let seq = self.next_texture_seq();
+                self.show_texture_async(&imp.video_picture, thumb, seq);
             }
         }
     }
@@ -907,6 +928,7 @@ impl SendMediaWindow {
             imp.album_flow.remove(&child);
         }
         let paths = imp.paths.borrow().clone();
+        let tex_seq = self.next_texture_seq();
         for (idx, path) in paths.iter().enumerate() {
             let cell = gtk::Box::new(gtk::Orientation::Vertical, 4);
             cell.set_size_request(110, 150);
@@ -917,9 +939,7 @@ impl SendMediaWindow {
             pic.set_content_fit(gtk::ContentFit::Cover);
             match media_probe::classify_media_path(path) {
                 media_probe::MediaKind::Photo => {
-                    if let Ok(texture) = gdk::Texture::from_filename(path) {
-                        pic.set_paintable(Some(&texture));
-                    }
+                    self.show_texture_async(&pic, path, tex_seq);
                 }
                 media_probe::MediaKind::Video => {
                     let thumb = imp
@@ -928,9 +948,7 @@ impl SendMediaWindow {
                         .get(path)
                         .and_then(|m| m.thumbnail_path.clone());
                     if let Some(t) = thumb {
-                        if let Ok(texture) = gdk::Texture::from_filename(&t) {
-                            pic.set_paintable(Some(&texture));
-                        }
+                        self.show_texture_async(&pic, &t, tex_seq);
                     }
                 }
                 media_probe::MediaKind::Document => {}
@@ -1068,20 +1086,18 @@ impl SendMediaWindow {
 
     async fn photo_dimensions(&self, path: &str) -> (i32, i32) {
         let p = path.to_owned();
-        let dims = gio::spawn_blocking(move || {
-            image::image_dimensions(&p)
-                .map(|(w, h)| (w as i32, h as i32))
+        gio::spawn_blocking(move || {
+            if let Ok((w, h)) = image::image_dimensions(&p) {
+                if w > 0 && h > 0 {
+                    return (w as i32, h as i32);
+                }
+            }
+            gdk::Texture::from_filename(&p)
+                .map(|t| (t.width(), t.height()))
                 .unwrap_or((0, 0))
         })
         .await
-        .unwrap_or((0, 0));
-        if dims.0 > 0 && dims.1 > 0 {
-            return dims;
-        }
-        if let Ok(texture) = gdk::Texture::from_filename(path) {
-            return (texture.width(), texture.height());
-        }
-        (0, 0)
+        .unwrap_or((0, 0))
     }
 
     async fn send_message(&self, send_as_file: bool) {

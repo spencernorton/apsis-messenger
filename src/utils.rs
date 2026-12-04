@@ -24,8 +24,8 @@ use gtk::gio;
 use gtk::glib;
 use gtk::glib::translate::IntoGlib;
 use gtk::glib::translate::ToGlibPtrMut;
-use gtk::prelude::*;
-use image::io::Reader as ImageReader;
+use adw::prelude::*;
+use image::ImageReader;
 use thiserror::Error;
 
 use crate::config;
@@ -299,15 +299,15 @@ fn parse_decimal_number(s: &str, start: usize, max_int_digits: usize) -> Option<
 }
 
 #[derive(Debug)]
-pub(crate) struct PaperPlaneSettings(gio::Settings);
+pub(crate) struct ApsisSettings(gio::Settings);
 
-impl Default for PaperPlaneSettings {
+impl Default for ApsisSettings {
     fn default() -> Self {
         Self(gio::Settings::new(config::APP_ID))
     }
 }
 
-impl Deref for PaperPlaneSettings {
+impl Deref for ApsisSettings {
     type Target = gio::Settings;
 
     fn deref(&self) -> &Self::Target {
@@ -399,6 +399,578 @@ pub(crate) fn normalize_external_url(raw: &str) -> Option<String> {
     None
 }
 
+// ---------------------------------------------------------------------------
+// Link analysis and in-app link actions
+// ---------------------------------------------------------------------------
+
+/// Reverses [`escape`].
+fn unescape(text: &str) -> String {
+    text.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
+/// Decodes `%XX` sequences byte-wise (never slices a `str`, so multibyte input is safe).
+pub(crate) fn percent_decode(raw: &str) -> String {
+    fn hex(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn punycode_digit(d: u32) -> char {
+    if d < 26 {
+        (b'a' + d as u8) as char
+    } else {
+        (b'0' + (d - 26) as u8) as char
+    }
+}
+
+fn punycode_adapt(mut delta: u32, num_points: u32, first: bool) -> u32 {
+    delta = if first { delta / 700 } else { delta / 2 };
+    delta += delta / num_points;
+    let mut k = 0;
+    while delta > ((36 - 1) * 26) / 2 {
+        delta /= 36 - 1;
+        k += 36;
+    }
+    k + (36 * delta) / (delta + 38)
+}
+
+/// RFC 3492 encoding of one label (without the `xn--` prefix).
+fn punycode_encode(label: &str) -> Option<String> {
+    let input: Vec<u32> = label.chars().map(|c| c as u32).collect();
+    let mut out: String = label.chars().filter(|c| c.is_ascii()).collect();
+    let basic = out.len() as u32;
+    let mut handled = basic;
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
+    while (handled as usize) < input.len() {
+        let m = input.iter().copied().filter(|&c| c >= n).min()?;
+        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
+        n = m;
+        for &c in &input {
+            if c < n {
+                delta = delta.checked_add(1)?;
+            }
+            if c == n {
+                let mut q = delta;
+                let mut k = 36;
+                loop {
+                    let t = if k <= bias {
+                        1
+                    } else if k >= bias + 26 {
+                        26
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(punycode_digit(t + (q - t) % (36 - t)));
+                    q = (q - t) / (36 - t);
+                    k += 36;
+                }
+                out.push(punycode_digit(q));
+                bias = punycode_adapt(delta, handled + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta += 1;
+        n += 1;
+    }
+    Some(out)
+}
+
+/// The ASCII (punycode) form of a host name, label by label. Non-ASCII labels
+/// become `xn--...`, which is what the browser will really connect to.
+pub(crate) fn host_to_ascii(host: &str) -> String {
+    host.to_lowercase()
+        .split('.')
+        .map(|label| {
+            if label.is_ascii() {
+                label.to_string()
+            } else {
+                punycode_encode(label)
+                    .map(|p| format!("xn--{p}"))
+                    .unwrap_or_else(|| label.to_string())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Host of an absolute URL (no userinfo, no port), lowercased and punycoded.
+pub(crate) fn url_host_ascii(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(stripped) = hostport.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    let host = host.trim_end_matches('.');
+    (!host.is_empty()).then(|| host_to_ascii(host))
+}
+
+/// Host a link's visible text claims, when the text itself looks like an
+/// address (`example.com/path`, `https://example.com`).
+fn visible_text_host(visible: &str) -> Option<String> {
+    let v = visible.trim();
+    if v.is_empty() || v.chars().any(char::is_whitespace) || !v.contains('.') {
+        return None;
+    }
+    let with_scheme = if has_uri_scheme(v) { v.to_string() } else { format!("https://{v}") };
+    url_host_ascii(&with_scheme)
+}
+
+/// True when a hidden link (`TextUrl`) should be confirmed before opening:
+/// the shown text is not the address it leads to.
+pub(crate) fn text_url_needs_confirmation(visible: &str, target: &str) -> bool {
+    let lower = target.trim().to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return false;
+    }
+    let strip = |s: &str| {
+        let s = s.trim().to_ascii_lowercase();
+        let s = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(&s).to_string();
+        s.trim_end_matches('/').to_string()
+    };
+    if strip(visible) == strip(target) {
+        return false;
+    }
+    match (visible_text_host(visible), url_host_ascii(target)) {
+        (Some(shown), Some(real)) => shown != real,
+        _ => true,
+    }
+}
+
+/// Keeps only harmless `mailto:` parameters; `body`, `attach` and friends could
+/// pre-fill a message or attach local files in some mail clients.
+pub(crate) fn sanitize_mailto(uri: &str) -> String {
+    let Some((head, query)) = uri.split_once('?') else {
+        return uri.to_string();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
+            matches!(key.as_str(), "subject" | "cc" | "bcc")
+        })
+        .collect();
+    if kept.is_empty() {
+        head.to_string()
+    } else {
+        format!("{head}?{}", kept.join("&"))
+    }
+}
+
+/// A `tel:` target as digits and dialing characters only.
+pub(crate) fn sanitize_tel(uri: &str) -> Option<String> {
+    let number = uri.trim().get(4..)?.split(['?', ';', '#']).next()?.trim();
+    let number = percent_decode(number);
+    (!number.is_empty()
+        && number.len() <= 32
+        && number.chars().all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | '(' | ')' | ' ' | '*' | '#')))
+    .then_some(number)
+}
+
+fn internal_link_key() -> &'static str {
+    static KEY: OnceLock<String> = OnceLock::new();
+    KEY.get_or_init(|| {
+        crate::security::random_hex(8).unwrap_or_else(|_| {
+            format!(
+                "{:x}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(1)
+            )
+        })
+    })
+}
+
+/// A link that stays inside the app. It carries a per-process key, so text
+/// from a message cannot forge one (a hidden link is never given the key).
+pub(crate) fn internal_link(action: &str, value: &str) -> String {
+    format!("tg://apsis-{action}?k={}&v={}", internal_link_key(), percent_encode(value))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InternalLink {
+    /// Global search (hashtag, cashtag).
+    Search(String),
+    /// Bot command to insert into the composer.
+    Command(String),
+    /// Text to copy (bank card number).
+    Copy(String),
+    /// Seek the message's media to this many seconds.
+    Seek(i32),
+    /// Hidden link target awaiting confirmation.
+    Confirm(String),
+}
+
+pub(crate) fn parse_internal_link(uri: &str) -> Option<InternalLink> {
+    let rest = uri.trim().strip_prefix("tg://apsis-")?;
+    let (action, query) = rest.split_once('?')?;
+    let mut key_ok = false;
+    let mut value = None;
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some(("k", k)) => key_ok = k == internal_link_key(),
+            Some(("v", v)) => value = Some(percent_decode(v)),
+            _ => {}
+        }
+    }
+    let value = value.filter(|_| key_ok)?;
+    match action {
+        "search" => Some(InternalLink::Search(value)),
+        "command" => Some(InternalLink::Command(value)),
+        "copy" => Some(InternalLink::Copy(value)),
+        "seek" => value.parse::<i32>().ok().filter(|s| *s >= 0).map(InternalLink::Seek),
+        "confirm" => Some(InternalLink::Confirm(value)),
+        _ => None,
+    }
+}
+
+fn find_descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Ok(found) = c.clone().downcast::<T>() {
+            return Some(found);
+        }
+        if let Some(found) = find_descendant::<T>(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+fn handle_internal_link(widget: &impl IsA<gtk::Widget>, link: InternalLink) {
+    let session = widget
+        .ancestor(crate::ui::Session::static_type())
+        .and_downcast::<crate::ui::Session>();
+    match link {
+        InternalLink::Search(query) => match session {
+            Some(session) => session.begin_chats_search_for(&query),
+            None => show_toast(widget, gettext("Unsupported or invalid link")),
+        },
+        InternalLink::Command(command) => match session {
+            Some(session) => session.insert_composer_text(&command),
+            None => show_toast(widget, gettext("Unsupported or invalid link")),
+        },
+        InternalLink::Copy(text) => {
+            widget.as_ref().clipboard().set_text(&text);
+            show_toast(widget, gettext("Copied to clipboard"));
+        }
+        InternalLink::Seek(seconds) => {
+            let audio = widget
+                .ancestor(crate::ui::MessageRow::static_type())
+                .and_then(|row| find_descendant::<crate::ui::MessageAudio>(&row));
+            match audio {
+                Some(audio) => {
+                    if !audio.seek_to_secs(seconds) {
+                        show_toast(widget, gettext("Play the media first to jump to a time"));
+                    }
+                }
+                // No media in this message: nothing to seek.
+                None => {}
+            }
+        }
+        InternalLink::Confirm(target) => {
+            let Some(target) = normalize_external_url(&target) else {
+                show_toast(widget, gettext("Unsupported or invalid link"));
+                return;
+            };
+            let host = url_host_ascii(&target).unwrap_or_default();
+            let body = gettext_f(
+                "The text of this link does not show where it leads.\n\nIt opens {host}:\n{url}",
+                &[("host", &host), ("url", &target)],
+            );
+            let parent = widget.root().and_downcast::<gtk::Window>();
+            let weak = widget.as_ref().downgrade();
+            crate::ui::helpers::show_confirm_dialog(
+                parent.as_ref(),
+                &gettext("Open this link?"),
+                &body,
+                &gettext("_Open"),
+                false,
+                move || {
+                    if let Some(w) = weak.upgrade() {
+                        open_checked_uri(&w, &target);
+                    }
+                },
+            );
+        }
+    }
+}
+
+/// Why a photo, video or animation is not shown in the clear in the history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaConcealment {
+    /// Hidden by the sender; a tap reveals it in the chat.
+    Spoiler,
+    /// View-once, timed or secret media: shown only in the viewer, on an explicit open, which
+    /// is also what starts its self-destruct timer.
+    SelfDestruct,
+}
+
+/// `(has_spoiler, is_secret)` of photo-like content.
+fn media_content_flags(content: &tdlib::enums::MessageContent) -> (bool, bool) {
+    use tdlib::enums::MessageContent::*;
+    match content {
+        MessagePhoto(d) => (d.has_spoiler, d.is_secret),
+        MessageVideo(d) => (d.has_spoiler, d.is_secret),
+        MessageAnimation(d) => (d.has_spoiler, d.is_secret),
+        MessageVideoNote(d) => (false, d.is_secret),
+        _ => (false, false),
+    }
+}
+
+fn concealment_for(
+    (has_spoiler, is_secret): (bool, bool),
+    timed_self_destruct: bool,
+) -> Option<MediaConcealment> {
+    if is_secret || timed_self_destruct {
+        Some(MediaConcealment::SelfDestruct)
+    } else if has_spoiler {
+        Some(MediaConcealment::Spoiler)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn media_concealment(message: &crate::model::Message) -> Option<MediaConcealment> {
+    concealment_for(
+        media_content_flags(&message.content().0),
+        message.has_timed_self_destruct(),
+    )
+}
+
+/// Whether the media of `message` may be saved, copied or opened in another app: not when the
+/// chat protects its content and not for view-once or timed self-destructing media.
+pub(crate) fn media_may_leave_app(message: &crate::model::Message) -> bool {
+    export_allowed(message.can_be_saved(), media_concealment(message))
+}
+
+fn export_allowed(can_be_saved: bool, concealment: Option<MediaConcealment>) -> bool {
+    can_be_saved && concealment != Some(MediaConcealment::SelfDestruct)
+}
+
+/// Like `media_may_leave_app`, but asks TDLib for the current permissions first: content
+/// protection can be switched on after the message was loaded. Denies when the answer is
+/// unavailable. Use it right before any export (save, copy out, open in another app).
+pub(crate) async fn media_may_leave_app_now(message: &crate::model::Message) -> bool {
+    let chat = message.chat_();
+    let client_id = chat.session_().client_().id();
+    // Keeps the row actions in step with the same answer.
+    message.refresh_properties();
+    match tdlib::functions::get_message_properties(chat.id(), message.id(), client_id).await {
+        Ok(tdlib::enums::MessageProperties::MessageProperties(properties)) => {
+            export_allowed(properties.can_be_saved, media_concealment(message))
+        }
+        Err(e) => {
+            log::warn!("Could not check whether media may be exported: {}", e.message);
+            false
+        }
+    }
+}
+
+/// Tells TDLib that the user opened self-destructing content, which starts its timer. Call this
+/// only from an explicit user action (opening the viewer, pressing play), never from binding a
+/// row or from scrolling.
+pub(crate) fn report_content_opened(message: &crate::model::Message) {
+    if media_concealment(message) != Some(MediaConcealment::SelfDestruct)
+        && !message.has_timed_self_destruct()
+    {
+        return;
+    }
+    let chat = message.chat_();
+    let (chat_id, message_id) = (chat.id(), message.id());
+    let client_id = chat.session_().client_().id();
+    spawn(async move {
+        let _ = tdlib::functions::open_message_content(chat_id, message_id, client_id).await;
+    });
+}
+
+/// A launch context that hands external apps a clean environment, without the app's private
+/// `LD_LIBRARY_PATH`. Every external launch of a link or downloaded file goes through this.
+pub(crate) fn clean_launch_context() -> gio::AppLaunchContext {
+    let launch_ctx = gio::AppLaunchContext::new();
+    if let Ok(ld) = std::env::var("LD_LIBRARY_PATH") {
+        match clean_external_ld_library_path(&ld) {
+            Some(cleaned) => launch_ctx.setenv("LD_LIBRARY_PATH", &cleaned),
+            None => launch_ctx.unsetenv("LD_LIBRARY_PATH"),
+        }
+    }
+    launch_ctx
+}
+
+/// File types that run code (or scripts, when opened in a browser) once the default app opens
+/// them. They are never opened without a confirmation.
+pub(crate) fn is_risky_file_name(name: &str) -> bool {
+    const RISKY: &[&str] = &[
+        "desktop", "sh", "bash", "run", "appimage", "jar", "py", "pl", "rb", "exe", "msi", "bat",
+        "cmd", "ps1", "deb", "rpm", "apk", "html", "htm", "xhtml", "xht", "shtml", "svg", "svgz",
+        "js", "mjs", "hta", "wsf", "vbs", "mht", "mhtml",
+    ];
+    // Trailing dots and spaces are ignored by some file managers: `x.exe ` is still an exe.
+    let lower = name
+        .trim_end_matches(|c: char| c == ' ' || c == '.')
+        .to_ascii_lowercase();
+    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    RISKY.contains(&ext)
+}
+
+/// Whether a MIME type is a document or program that runs code once the default app opens it
+/// (web documents with scripts, SVG, shell and other scripts, desktop entries, executables).
+pub(crate) fn is_risky_content_type(content_type: &str) -> bool {
+    const RISKY: &[&str] = &[
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "application/x-shellscript",
+        "application/x-desktop",
+        "application/x-executable",
+        "application/x-pie-executable",
+        "application/x-sharedlib",
+        "application/x-ms-dos-executable",
+        "application/vnd.microsoft.portable-executable",
+        "application/x-msdownload",
+        "application/x-msi",
+        "application/x-java-archive",
+        "application/vnd.appimage",
+        "application/x-iso9660-appimage",
+        "application/javascript",
+        "text/javascript",
+        "application/x-perl",
+        "application/x-ruby",
+        "application/x-php",
+        "text/x-python",
+        "text/x-script.python",
+        "application/x-python-code",
+        "application/x-powershell",
+        "application/x-bat",
+        "application/x-msdos-program",
+        "application/x-mimearchive",
+        "application/x-deb",
+        "application/vnd.debian.binary-package",
+        "application/x-rpm",
+        "application/vnd.android.package-archive",
+    ];
+    let ct = content_type.trim();
+    !ct.is_empty() && RISKY.iter().any(|r| gio::content_type_is_a(ct, r))
+}
+
+fn launch_local_file(widget: &gtk::Widget, uri: &str) {
+    let weak = widget.downgrade();
+    gio::AppInfo::launch_default_for_uri_async(
+        uri,
+        Some(&clean_launch_context()),
+        gio::Cancellable::NONE,
+        move |res| {
+            if let Err(err) = res {
+                log::warn!("Failed to open a file: {err}");
+                if let Some(w) = weak.upgrade() {
+                    show_toast(&w, gettext("Could not open the file"));
+                }
+            }
+        },
+    );
+}
+
+/// Opens a downloaded file with the default app. Executable and script types first ask for
+/// confirmation and offer to show the containing folder instead.
+pub(crate) fn open_local_file(widget: &impl IsA<gtk::Widget>, path: &str) {
+    let widget: gtk::Widget = widget.clone().upcast();
+    let file = gio::File::for_path(path);
+    let name = file
+        .basename()
+        .map(|b| b.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let by_name = is_risky_file_name(&name);
+    // The file's real content type (sniffed by GIO) decides as well: the name can lie.
+    glib::spawn_future_local(async move {
+        let by_type = match file
+            .query_info_future(
+                "standard::content-type,standard::fast-content-type",
+                gio::FileQueryInfoFlags::NONE,
+                glib::Priority::DEFAULT,
+            )
+            .await
+        {
+            Ok(info) => [info.content_type(), info.attribute_string("standard::fast-content-type")]
+                .into_iter()
+                .flatten()
+                .any(|ct| is_risky_content_type(&ct)),
+            Err(_) => false,
+        };
+        if by_name || by_type {
+            confirm_open_local_file(&widget, &file, &name);
+        } else {
+            launch_local_file(&widget, &file.uri());
+        }
+    });
+}
+
+fn confirm_open_local_file(widget: &gtk::Widget, file: &gio::File, name: &str) {
+    let widget = widget.clone();
+    let file_uri = file.uri().to_string();
+    let name = name.to_string();
+    let folder_uri = file.parent().map(|p| p.uri().to_string());
+    let parent = widget.root().and_downcast::<gtk::Window>();
+    let dialog = adw::MessageDialog::new(
+        parent.as_ref(),
+        Some(&gettext("Open This File?")),
+        Some(&gettext_f(
+            "“{name}” can run programs or scripts when opened. Only open it if you trust the sender.",
+            &[("name", &name)],
+        )),
+    );
+    dialog.add_response("cancel", &gettext("Cancel"));
+    dialog.add_response("folder", &gettext("Open Folder"));
+    dialog.add_response("open", &gettext("Open Anyway"));
+    dialog.set_response_appearance("open", adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("folder"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| match response {
+        "open" => launch_local_file(&widget, &file_uri),
+        "folder" => {
+            if let Some(uri) = &folder_uri {
+                launch_local_file(&widget, uri);
+            }
+        }
+        _ => {}
+    });
+    dialog.present();
+}
+
 /// Opens a hyperlink cleanly: routes Telegram URIs inside Messenger and opens
 /// external web/mail/tel links in the default desktop app without leaking
 /// Messenger's private `/opt/messenger` `LD_LIBRARY_PATH`.
@@ -407,6 +979,18 @@ pub(crate) fn open_external_uri(widget: &impl IsA<gtk::Widget>, raw_uri: &str) {
         show_toast(widget, gettext("Unsupported or invalid link"));
         return;
     };
+    if let Some(link) = parse_internal_link(&uri) {
+        handle_internal_link(widget, link);
+        return;
+    }
+    open_checked_uri(widget, &uri);
+}
+
+/// Opens an already normalized link: Telegram links inside the app, `mailto:`
+/// without attachment/body parameters, `tel:` after a confirmation, everything
+/// else in the default desktop app.
+fn open_checked_uri(widget: &impl IsA<gtk::Widget>, uri: &str) {
+    let uri = uri.to_string();
     if is_telegram_uri(&uri) {
         if let Some(session) = widget
             .ancestor(crate::ui::Session::static_type())
@@ -424,14 +1008,37 @@ pub(crate) fn open_external_uri(widget: &impl IsA<gtk::Widget>, raw_uri: &str) {
             return;
         }
     }
-
-    let launch_ctx = gio::AppLaunchContext::new();
-    if let Ok(ld) = std::env::var("LD_LIBRARY_PATH") {
-        match clean_external_ld_library_path(&ld) {
-            Some(cleaned) => launch_ctx.setenv("LD_LIBRARY_PATH", &cleaned),
-            None => launch_ctx.unsetenv("LD_LIBRARY_PATH"),
-        }
+    let lower = uri.to_ascii_lowercase();
+    if lower.starts_with("mailto:") {
+        launch_external_uri(widget, sanitize_mailto(&uri));
+        return;
     }
+    if lower.starts_with("tel:") {
+        let Some(number) = sanitize_tel(&uri) else {
+            show_toast(widget, gettext("Unsupported or invalid link"));
+            return;
+        };
+        let parent = widget.root().and_downcast::<gtk::Window>();
+        let weak = widget.as_ref().downgrade();
+        crate::ui::helpers::show_confirm_dialog(
+            parent.as_ref(),
+            &gettext_f("Call {number}?", &[("number", &number)]),
+            &gettext("This opens your phone or calling app with this number."),
+            &gettext("_Call"),
+            false,
+            move || {
+                if let Some(w) = weak.upgrade() {
+                    launch_external_uri(&w, format!("tel:{}", percent_encode(&number)));
+                }
+            },
+        );
+        return;
+    }
+    launch_external_uri(widget, uri);
+}
+
+fn launch_external_uri(widget: &impl IsA<gtk::Widget>, uri: String) {
+    let launch_ctx = clean_launch_context();
     let weak_widget = widget.as_ref().downgrade();
     let uri_for_fallback = uri.clone();
     gio::AppInfo::launch_default_for_uri_async(
@@ -521,9 +1128,26 @@ pub(crate) fn convert_to_markup(
         EmailAddress => format!("<a href='mailto:{plain}'>{text}</a>"),
         PhoneNumber => format!("<a href='tel:{plain}'>{text}</a>"),
         Mention => {
-            let username = plain.trim_start_matches('@');
-            format!("<a href='tg://resolve?domain={username}'>{text}</a>")
+            let username = unescape(plain);
+            let username = username.trim_start_matches('@');
+            format!("<a href='tg://resolve?domain={}'>{text}</a>", percent_encode(username))
         }
+        Hashtag | Cashtag => format!(
+            "<a href='{}'>{text}</a>",
+            escape(&internal_link("search", &unescape(plain)))
+        ),
+        BotCommand => format!(
+            "<a href='{}'>{text}</a>",
+            escape(&internal_link("command", &unescape(plain)))
+        ),
+        BankCardNumber => format!(
+            "<a href='{}'>{text}</a>",
+            escape(&internal_link("copy", &unescape(plain)))
+        ),
+        MediaTimestamp(data) => format!(
+            "<a href='{}'>{text}</a>",
+            escape(&internal_link("seek", &data.media_timestamp.max(0).to_string()))
+        ),
         MentionName(data) => format!("<a href='tg://user?id={}'>{text}</a>", data.user_id),
         Bold => format!("<b>{text}</b>"),
         Italic => format!("<i>{text}</i>"),
@@ -536,7 +1160,16 @@ pub(crate) fn convert_to_markup(
             "<span rise='512' {}>{text}</span>",
             custom_emoji_attrs(seq, data.custom_emoji_id)
         ),
-        TextUrl(data) => format!("<a href='{}'>{}</a>", escape(&linkify(&data.url)), text),
+        TextUrl(data) => {
+            let target = linkify(&data.url);
+            // A hidden link whose text shows another address is confirmed first.
+            let href = if text_url_needs_confirmation(&unescape(plain), &target) {
+                internal_link("confirm", &target)
+            } else {
+                target
+            };
+            format!("<a href='{}'>{}</a>", escape(&href), text)
+        }
         _ => text,
     }
 }
@@ -731,9 +1364,33 @@ pub(crate) fn data_dir() -> &'static PathBuf {
     &APPLICATION_OPTS.get().expect("APPLICATION_OPTS not initialized").data_dir
 }
 
-/// Returns the Paper Plane private temp directory (`0o700`).
+/// Returns the Apsis Messenger private temp directory (`0o700`).
 pub(crate) fn temp_dir() -> Option<&'static PathBuf> {
     TEMP_DIR.get()
+}
+
+/// Creates an empty `0o600` file with an unpredictable name in the private temp directory and
+/// returns its path. `None` when there is no private temp directory: callers must not fall back
+/// to a shared location such as `/tmp`.
+pub(crate) fn create_private_temp_file(prefix: &str, extension: &str) -> Option<PathBuf> {
+    let base = temp_dir()?;
+    for _ in 0..8 {
+        let path = base.join(format!("{prefix}_{}.{extension}", glib::uuid_string_random()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(_) => return Some(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                log::warn!("Failed creating private temp file: {e}");
+                return None;
+            }
+        }
+    }
+    None
 }
 
 /// Spawn a future on the default `MainContext`
@@ -785,6 +1442,14 @@ pub(crate) fn forum_topic_id(topic: &Option<tdlib::enums::MessageTopic>) -> i64 
     }
 }
 
+/// The login item (`~/.config/autostart/<app id>.desktop`) that starts the app hidden.
+pub(crate) fn autostart_desktop_entry() -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Apsis Messenger\nComment=Native GTK4 Telegram client\nExec=apsis-messenger --background\nIcon={app_id}\nTerminal=false\nStartupNotify=false\nStartupWMClass={app_id}\nX-GNOME-Autostart-enabled=true\n",
+        app_id = config::APP_ID
+    )
+}
+
 /// A reply to a message of the same chat; `0` means no reply.
 pub(crate) fn reply_to_message(message_id: i64) -> Option<tdlib::enums::InputMessageReplyTo> {
     (message_id != 0).then(|| {
@@ -801,17 +1466,26 @@ pub(crate) enum DecodeError {
     IoError(std::io::Error),
     #[error("Image decoding error: {0:?}")]
     ImageError(image::error::ImageError),
-    #[error("Decoding for this image format is not currently implemented")]
-    Unimplemented,
+}
+
+/// Largest edge and allocation accepted when decoding an image received from the network.
+const DECODE_MAX_DIMENSION: u32 = 16_384;
+const DECODE_MAX_ALLOC: u64 = 256 * 1024 * 1024;
+
+pub(crate) fn decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(DECODE_MAX_DIMENSION);
+    limits.max_image_height = Some(DECODE_MAX_DIMENSION);
+    limits.max_alloc = Some(DECODE_MAX_ALLOC);
+    limits
 }
 
 pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, DecodeError> {
     use image::DynamicImage::*;
 
-    let dynamic_image = ImageReader::open(path)
-        .map_err(DecodeError::IoError)?
-        .decode()
-        .map_err(DecodeError::ImageError)?;
+    let mut reader = ImageReader::open(path).map_err(DecodeError::IoError)?;
+    reader.limits(decode_limits());
+    let dynamic_image = reader.decode().map_err(DecodeError::ImageError)?;
     let (memory_format, layout, data) = match dynamic_image {
         ImageLuma8(_) => {
             let buffer = dynamic_image.to_rgb8();
@@ -839,7 +1513,15 @@ pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, D
             buffer.sample_layout(),
             buffer.into_raw(),
         ),
-        _ => return Err(DecodeError::Unimplemented),
+        // 16-bit and float images: convert to 8 bits per channel instead of failing.
+        other => {
+            let buffer = other.to_rgba8();
+            (
+                gdk::MemoryFormat::R8g8b8a8,
+                buffer.sample_layout(),
+                buffer.into_raw(),
+            )
+        }
     };
 
     let bytes = glib::Bytes::from_owned(data);
@@ -1203,7 +1885,7 @@ pub(crate) fn has_setting_key(settings: &gio::Settings, key: &str) -> bool {
 }
 
 pub(crate) fn setting_bool(key: &str, default: bool) -> bool {
-    let settings = PaperPlaneSettings::default();
+    let settings = ApsisSettings::default();
     if has_setting_key(&settings, key) {
         settings.boolean(key)
     } else {
@@ -1212,7 +1894,7 @@ pub(crate) fn setting_bool(key: &str, default: bool) -> bool {
 }
 
 pub(crate) fn setting_string(key: &str, default: &str) -> String {
-    let settings = PaperPlaneSettings::default();
+    let settings = ApsisSettings::default();
     if has_setting_key(&settings, key) {
         settings.string(key).to_string()
     } else {
@@ -1221,7 +1903,7 @@ pub(crate) fn setting_string(key: &str, default: &str) -> String {
 }
 
 pub(crate) fn setting_int(key: &str, default: i32) -> i32 {
-    let settings = PaperPlaneSettings::default();
+    let settings = ApsisSettings::default();
     if has_setting_key(&settings, key) {
         settings.int(key)
     } else {
@@ -1483,6 +2165,53 @@ pub(crate) fn is_emoji_only_text(text: &str, has_entities: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concealment_rules() {
+        use super::{concealment_for, MediaConcealment::*};
+        assert_eq!(concealment_for((false, false), false), None);
+        assert_eq!(concealment_for((true, false), false), Some(Spoiler));
+        assert_eq!(concealment_for((false, true), false), Some(SelfDestruct));
+        assert_eq!(concealment_for((true, false), true), Some(SelfDestruct));
+        assert_eq!(concealment_for((false, false), true), Some(SelfDestruct));
+    }
+
+    #[test]
+    fn risky_file_names_need_confirmation() {
+        use super::is_risky_file_name as risky;
+        for name in [
+            "run.sh", "SETUP.EXE", "App.AppImage", "x.desktop", "a.html", "b.HTM", "c.svg", "d.jar",
+            "e.py", "f.deb", "g.rpm", "h.apk", "i.ps1", "j.bat", "k.cmd", "l.msi", "m.run", "n.pl",
+            "o.rb", "p.bash", "evil.exe ", "evil.sh.", "q.xhtml", "r.XHT",
+        ] {
+            assert!(risky(name), "{name} should need confirmation");
+        }
+        for name in ["photo.jpg", "notes.txt", "report.html.txt", "archive.tar.gz", "README", "", "a.pdf"] {
+            assert!(!risky(name), "{name} should open directly");
+        }
+    }
+
+    #[test]
+    fn risky_content_types_need_confirmation() {
+        use super::is_risky_content_type as risky;
+        for ct in [
+            "application/xhtml+xml",
+            "text/html",
+            "image/svg+xml",
+            "application/x-shellscript",
+            "application/x-desktop",
+            "application/x-executable",
+            "application/x-sharedlib",
+            "application/vnd.microsoft.portable-executable",
+            "text/javascript",
+            "application/x-java-archive",
+        ] {
+            assert!(risky(ct), "{ct} should need confirmation");
+        }
+        for ct in ["image/jpeg", "text/plain", "application/pdf", "application/zip", ""] {
+            assert!(!risky(ct), "{ct:?} should open directly");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1637,10 +2366,10 @@ mod tests {
                 }),
             )],
         );
-        assert_eq!(
-            linked,
-            "<a href='https://example.com/?a=1&amp;b=2'>Visit <span size='125%'>🚀</span> now</a>"
-        );
+        // The text does not show where the link goes, so it is routed through the confirmation.
+        assert!(linked.starts_with("<a href='tg://apsis-confirm?k="), "{linked}");
+        assert!(linked.ends_with("'>Visit <span size='125%'>🚀</span> now</a>"), "{linked}");
+        assert!(linked.contains("v=https%3A%2F%2Fexample.com%2F%3Fa%3D1%26b%3D2"), "{linked}");
     }
 
     #[test]
@@ -1783,6 +2512,100 @@ mod tests {
     }
 
     #[test]
+    fn punycode_matches_known_vectors() {
+        assert_eq!(host_to_ascii("bücher.example"), "xn--bcher-kva.example");
+        assert_eq!(host_to_ascii("München.de"), "xn--mnchen-3ya.de");
+        assert_eq!(host_to_ascii("EXAMPLE.com"), "example.com");
+        // Cyrillic look-alike of "apple" must not pass as the ASCII name.
+        assert_ne!(host_to_ascii("\u{0430}pple.com"), "apple.com");
+        assert!(host_to_ascii("\u{0430}pple.com").starts_with("xn--"));
+    }
+
+    #[test]
+    fn hidden_links_are_confirmed_unless_text_names_the_same_host() {
+        assert!(!text_url_needs_confirmation("https://example.com/a", "https://example.com/a"));
+        assert!(!text_url_needs_confirmation("example.com", "https://example.com/page"));
+        assert!(!text_url_needs_confirmation("EXAMPLE.com/x", "https://example.com/other"));
+        assert!(text_url_needs_confirmation("example.com", "https://example.org/"));
+        assert!(text_url_needs_confirmation("click here", "https://example.com/"));
+        assert!(text_url_needs_confirmation("google.com", "https://google.com@evil.example/"));
+        assert!(text_url_needs_confirmation("google.com", "https://xn--ggle-0nda.com/"));
+        // Telegram and mail links have their own handling.
+        assert!(!text_url_needs_confirmation("write me", "tg://resolve?domain=x"));
+        assert!(!text_url_needs_confirmation("write me", "mailto:a@example.com"));
+    }
+
+    #[test]
+    fn mailto_and_tel_are_sanitized() {
+        assert_eq!(
+            sanitize_mailto("mailto:a@example.com?subject=Hi&body=secret&attach=/etc/passwd&cc=b@example.com"),
+            "mailto:a@example.com?subject=Hi&cc=b@example.com"
+        );
+        assert_eq!(sanitize_mailto("mailto:a@example.com?attach=/x"), "mailto:a@example.com");
+        assert_eq!(sanitize_mailto("mailto:a@example.com"), "mailto:a@example.com");
+        assert_eq!(sanitize_tel("tel:+1 (555) 123-4567").as_deref(), Some("+1 (555) 123-4567"));
+        assert_eq!(sanitize_tel("tel:+15551234567;phone-context=x").as_deref(), Some("+15551234567"));
+        assert!(sanitize_tel("tel:abc").is_none());
+        assert!(sanitize_tel("tel:").is_none());
+    }
+
+    #[test]
+    fn internal_links_need_the_process_key() {
+        let link = internal_link("search", "#rust lang");
+        assert_eq!(parse_internal_link(&link), Some(InternalLink::Search("#rust lang".into())));
+        assert_eq!(
+            parse_internal_link(&internal_link("seek", "90")),
+            Some(InternalLink::Seek(90))
+        );
+        assert_eq!(parse_internal_link("tg://apsis-search?k=bad&v=x"), None);
+        assert_eq!(parse_internal_link("tg://apsis-search?v=x"), None);
+        assert_eq!(parse_internal_link("tg://resolve?domain=x"), None);
+        assert_eq!(parse_internal_link(&internal_link("seek", "-3")), None);
+    }
+
+    #[test]
+    fn percent_decode_is_multibyte_safe() {
+        assert_eq!(percent_decode("a%20b%C3%A9"), "a bé");
+        assert_eq!(percent_decode("%"), "%");
+        assert_eq!(percent_decode("%é9"), "%é9");
+        assert_eq!(percent_decode("%4"), "%4");
+    }
+
+    #[test]
+    fn entities_become_actionable_links() {
+        use tdlib::enums::TextEntityType as T;
+        let m = convert_to_markup("#rust".into(), "#rust", &T::Hashtag, 0);
+        assert!(m.contains("tg://apsis-search?k="), "{m}");
+        let m = convert_to_markup("/start".into(), "/start", &T::BotCommand, 0);
+        assert!(m.contains("tg://apsis-command?"), "{m}");
+        let m = convert_to_markup("4111 1111".into(), "4111 1111", &T::BankCardNumber, 0);
+        assert!(m.contains("tg://apsis-copy?"), "{m}");
+        let m = convert_to_markup(
+            "1:30".into(),
+            "1:30",
+            &T::MediaTimestamp(tdlib::types::TextEntityTypeMediaTimestamp { media_timestamp: 90 }),
+            0,
+        );
+        assert!(m.contains("tg://apsis-seek?"), "{m}");
+        let m = convert_to_markup("@user".into(), "@user", &T::Mention, 0);
+        assert!(m.contains("tg://resolve?domain=user"), "{m}");
+        let hidden = convert_to_markup(
+            "click".into(),
+            "click",
+            &T::TextUrl(tdlib::types::TextEntityTypeTextUrl { url: "https://example.com".into() }),
+            0,
+        );
+        assert!(hidden.contains("tg://apsis-confirm?"), "{hidden}");
+        let same = convert_to_markup(
+            "example.com".into(),
+            "example.com",
+            &T::TextUrl(tdlib::types::TextEntityTypeTextUrl { url: "https://example.com".into() }),
+            0,
+        );
+        assert!(same.contains("href='https://example.com'"), "{same}");
+    }
+
+    #[test]
     fn percent_encode_preserves_unreserved_and_encodes_reserved() {
         assert_eq!(percent_encode("abc-123_456.789~"), "abc-123_456.789~");
         assert_eq!(percent_encode("a b/c?d&e=f@g:h"), "a%20b%2Fc%3Fd%26e%3Df%40g%3Ah");
@@ -1808,8 +2631,8 @@ mod tests {
     fn escape_and_freplace_work_safely() {
         assert_eq!(escape("<a&b\"c'd>"), "&lt;a&amp;b&quot;c&apos;d&gt;");
         assert_eq!(
-            freplace("Hi {user}, {count} msgs".to_string(), &[("user", "Spencer"), ("count", "3")]),
-            "Hi Spencer, 3 msgs"
+            freplace("Hi {user}, {count} msgs".to_string(), &[("user", "Riley"), ("count", "3")]),
+            "Hi Riley, 3 msgs"
         );
     }
 
@@ -1840,5 +2663,18 @@ mod tests {
         assert_eq!(truncate_with_ellipsis("", 5, "..."), "");
         assert_eq!(truncate_with_ellipsis("abcdef", 0, "..."), "...");
         assert_eq!(truncate_with_ellipsis("abcdef", 6, "..."), "abcdef");
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn export_needs_saveable_and_not_self_destructing() {
+        assert!(export_allowed(true, None));
+        assert!(!export_allowed(false, None));
+        assert!(!export_allowed(true, Some(MediaConcealment::SelfDestruct)));
+        assert!(!export_allowed(false, Some(MediaConcealment::SelfDestruct)));
     }
 }

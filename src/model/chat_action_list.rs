@@ -109,19 +109,23 @@ impl ChatActionList {
             Chat(chat) => chat.chat_id,
         };
 
-        if let Some((position, ..)) = imp.list.borrow_mut().shift_remove_full(&sender_id) {
+        // Release the borrow before announcing the change: handlers read the list.
+        let removed = imp.list.borrow_mut().shift_remove_full(&sender_id);
+        if let Some((position, ..)) = removed {
             self.items_changed(position as u32, 1, 0);
         }
 
         match update.action {
             tdlib::enums::ChatAction::Cancel => {}
             action => {
-                imp.list.borrow_mut().insert(
-                    sender_id,
-                    model::ChatAction::new(action, &update.sender_id, &self.chat_()),
-                );
+                let chat_action = model::ChatAction::new(action, &update.sender_id, &self.chat_());
+                let position = {
+                    let mut list = imp.list.borrow_mut();
+                    list.insert(sender_id, chat_action);
+                    list.len() - 1
+                };
 
-                self.items_changed(self.n_items() - 1, 0, 1);
+                self.items_changed(position as u32, 0, 1);
             }
         }
     }

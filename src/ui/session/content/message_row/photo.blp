@@ -1,11 +1,11 @@
 using Gtk 4.0;
 
-template $PaplMessagePhoto : $PaplMessageBase {
+template $ApsisMessagePhoto : $ApsisMessageBase {
   layout-manager: BinLayout {};
 
-  $PaplMessageBubble message_bubble {
+  $ApsisMessageBubble message_bubble {
     styles ["media"]
 
-    prefix: $PaplMessageMediaPicture picture {};
+    prefix: $ApsisMessageMediaPicture picture {};
   }
 }

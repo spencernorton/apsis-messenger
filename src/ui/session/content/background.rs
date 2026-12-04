@@ -73,14 +73,18 @@ mod imp {
         pub(super) mode: RefCell<String>,
         pub(super) wallpaper_texture: RefCell<Option<gdk::Texture>>,
         pub(super) wallpaper_path: RefCell<String>,
-        pub(super) settings: OnceCell<crate::utils::PaperPlaneSettings>,
+        /// The wallpaper being decoded off the main thread (empty: none) and the sequence number
+        /// that tells a stale decode apart.
+        pub(super) wallpaper_loading: RefCell<String>,
+        pub(super) wallpaper_seq: Cell<u64>,
+        pub(super) settings: OnceCell<crate::utils::ApsisSettings>,
 
         pub(super) colors: RefCell<Vec<graphene::Vec3>>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for Background {
-        const NAME: &'static str = "PaplContentBackground";
+        const NAME: &'static str = "ApsisContentBackground";
         type Type = super::Background;
         type ParentType = adw::Bin;
     }
@@ -102,7 +106,7 @@ mod imp {
                 obj.set_theme(hard_coded_themes(style_manager.is_dark()))
             }));
 
-            let settings = crate::utils::PaperPlaneSettings::default();
+            let settings = crate::utils::ApsisSettings::default();
             obj.apply_wallpaper_settings();
             // Repaint live whenever any wallpaper setting changes in
             // Preferences while a chat is open.
@@ -237,7 +241,7 @@ mod imp {
         pub(super) fn dims(&self) -> bool {
             match self.mode.borrow().as_str() {
                 "custom-image" => self.wallpaper_texture.borrow().is_some(),
-                "custom-gradient" => true,
+                "custom-gradient" | "solid-color" => true,
                 _ => false,
             }
         }
@@ -574,7 +578,7 @@ impl Background {
     }
 
     pub(crate) fn apply_wallpaper_settings(&self) {
-        let settings = crate::utils::PaperPlaneSettings::default();
+        let settings = crate::utils::ApsisSettings::default();
         let chat_override = self
             .imp()
             .chat_id
@@ -618,19 +622,50 @@ impl Background {
                 let path = custom_path;
                 let path_changed = imp.wallpaper_path.borrow().as_str() != path;
                 let texture_missing = imp.wallpaper_texture.borrow().is_none();
-                if !path.is_empty() && (path_changed || texture_missing) {
-                    let loaded = match gdk::Texture::from_filename(&path) {
-                        Ok(texture) => Some(texture),
-                        Err(e) => {
-                            log::warn!("Failed to load chat wallpaper {path}: {e}");
-                            None
-                        }
-                    };
-                    imp.wallpaper_texture.replace(loaded);
-                    imp.wallpaper_path.replace(path);
-                } else if path.is_empty() {
+                if path.is_empty() {
+                    imp.wallpaper_seq.set(imp.wallpaper_seq.get().wrapping_add(1));
+                    imp.wallpaper_loading.replace(String::new());
                     imp.wallpaper_texture.replace(None);
                     imp.wallpaper_path.replace(path);
+                } else if (path_changed || texture_missing)
+                    && imp.wallpaper_loading.borrow().as_str() != path
+                {
+                    // Decoded off the main thread: a large wallpaper must not stall the UI.
+                    let seq = imp.wallpaper_seq.get().wrapping_add(1);
+                    imp.wallpaper_seq.set(seq);
+                    imp.wallpaper_loading.replace(path.clone());
+                    imp.wallpaper_path.replace(path.clone());
+                    glib::MainContext::default().spawn_local(clone!(@weak self as obj => async move {
+                        let decode_path = path.clone();
+                        let loaded = gio::spawn_blocking(move || {
+                            gdk::Texture::from_filename(&decode_path).map_err(|e| e.to_string())
+                        })
+                        .await;
+                        let imp = obj.imp();
+                        if imp.wallpaper_seq.get() != seq {
+                            return;
+                        }
+                        imp.wallpaper_loading.replace(String::new());
+                        let texture = match loaded {
+                            Ok(Ok(texture)) => Some(texture),
+                            Ok(Err(e)) => {
+                                log::warn!("Failed to load chat wallpaper {path}: {e}");
+                                None
+                            }
+                            Err(_) => None,
+                        };
+                        imp.wallpaper_texture.replace(texture);
+                        // Another mode may have been chosen while decoding.
+                        if imp.mode.borrow().as_str() == "custom-image" {
+                            if imp.wallpaper_texture.borrow().is_some() {
+                                obj.remove_css_class("norvi-opaque-canvas");
+                            } else {
+                                obj.add_css_class("norvi-opaque-canvas");
+                            }
+                        }
+                        obj.queue_draw();
+                        obj.notify_art_changed();
+                    }));
                 }
                 // Graceful fallback: without a readable image keep the
                 // crisp opaque Norvi reading surface.

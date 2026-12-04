@@ -90,6 +90,68 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.25.0" date="2026-12-04">
+      <description translatable="no">
+        <p>A security and reliability release after a review of the whole application.</p>
+        <ul>
+          <li>Calls follow your proxy or Tor route and ask before connecting directly; the call window closes when a call ends.</li>
+          <li>Mini Apps stay on their own site, cannot use your camera, microphone or location, and follow route changes.</li>
+          <li>The passcode lock hides every window and notification; spoiler and view-once media stay hidden until opened.</li>
+          <li>Risky files and deceptive links ask before opening; proxy links are tested before use.</li>
+          <li>Email login steps, Wayland screen sharing, bot login buttons, member search and ban lists, and folder chat picking.</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.24.4" date="2026-12-04">
+      <description translatable="no">
+        <p>Message reaction chips now show the profile pictures of the people who reacted (up to 3 overlapping avatars) with reactor names on hover.</p>
+      </description>
+    </release>
+    <release version="0.24.3" date="2026-12-04">
+      <description translatable="no">
+        <p>Added 8 new chat bubble styles (12 total) and redesigned Preferences → Appearance into a Studio Split-Pane with a pinned Live Chat Preview beside categorized tabs.</p>
+      </description>
+    </release>
+    <release version="0.24.2" date="2026-12-03">
+      <description translatable="no">
+        <p>Starting a secret chat (or opening any contact picker) no longer closes the app.</p>
+      </description>
+    </release>
+    <release version="0.24.1" date="2026-12-02">
+      <description translatable="no">
+        <p>Opening a chat no longer pages through its history in tiny requests that Telegram rate-limits, and chats fit phone-narrow windows with real content (title bar buttons, bot buttons, photo albums).</p>
+      </description>
+    </release>
+    <release version="0.24.0" date="2026-12-02">
+      <description translatable="no">
+        <p>Delete, clear and leave chats; start a new message or secret chat from the compose button; bigger profile photos; 3D message bubbles; Telegram-style animations for new messages, replies (including swipe to reply) and opening chats; and a window that resizes from wide to phone-narrow without cutting anything off.</p>
+      </description>
+    </release>
+    <release version="0.23.3" date="2026-12-02">
+      <description translatable="no">
+        <p>The app icon is larger on the dock: the artwork now fills the icon square like the other apps.</p>
+      </description>
+    </release>
+    <release version="0.23.2" date="2026-12-01">
+      <description translatable="no">
+        <p>Calls and video chats log their progress and media health, so a call that connects without sound or video can be diagnosed.</p>
+      </description>
+    </release>
+    <release version="0.23.1" date="2026-12-01">
+      <description translatable="no">
+        <p>Calls: your camera shows as soon as you start a video call instead of after the other side answers; the camera list offers only real cameras; calls leave diagnostics in the journal.</p>
+      </description>
+    </release>
+    <release version="0.23.0" date="2026-12-01">
+      <description translatable="no">
+        <p>Typing @ in a group now lists matching members above the message bar; members without a username are mentioned by name.</p>
+      </description>
+    </release>
+    <release version="0.22.2" date="2026-12-01">
+      <description translatable="no">
+        <p>Forum topics: the message bar, search and pinned message stay beside the topic list instead of running under it, and a topic list that fails to load is retried. An older Messenger still signed in with the same Telegram session is closed while Apsis runs.</p>
+      </description>
+    </release>
     <release version="0.22.1" date="2026-11-30">
       <description translatable="no">
         <p>Added Ubuntu Snap and Flathub Flatpak packaging, full AppStream store metadata, and HiDPI feature screenshots.</p>
