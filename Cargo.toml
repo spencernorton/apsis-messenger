@@ -1,6 +1,6 @@
 [package]
 name = "apsis-messenger"
-version = "0.25.0"
+version = "0.25.1"
 license = "GPL-3.0-or-later"
 authors = ["Spencer Norton", "Marco Melorio", "Marcus Behrendt"]
 edition = "2021"

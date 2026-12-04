@@ -615,11 +615,13 @@ mod qa_snapshot_tests {
         std::os::unix::fs::symlink(&live, snap.join("db1")).unwrap();
         assert!(check_qa_snapshot(&snap, &lives).is_err());
         std::fs::remove_file(snap.join("db1")).unwrap();
-        // A directory that cannot be listed could hide one: refused too.
+        // A directory that cannot be listed could hide one: refused too. Root lists it
+        // whatever its mode (container builds run the tests as root), and then scans it.
         let hidden = snap.join("db2");
         std::fs::create_dir(&hidden).unwrap();
         std::fs::set_permissions(&hidden, std::os::unix::fs::PermissionsExt::from_mode(0o100)).unwrap();
-        assert!(check_qa_snapshot(&snap, &lives).is_err());
+        let listable = std::fs::read_dir(&hidden).is_ok();
+        assert_eq!(check_qa_snapshot(&snap, &lives).is_ok(), listable);
         std::fs::set_permissions(&hidden, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         assert!(check_qa_snapshot(&snap, &lives).is_ok());
 

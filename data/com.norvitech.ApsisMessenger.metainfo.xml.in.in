@@ -90,6 +90,11 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.25.1" date="2026-12-04">
+      <description translatable="no">
+        <p>The first public release since 0.22.1, with every change through 0.25.0. Against 0.25.0 only a test changed.</p>
+      </description>
+    </release>
     <release version="0.25.0" date="2026-12-04">
       <description translatable="no">
         <p>A security and reliability release after a review of the whole application.</p>

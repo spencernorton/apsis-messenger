@@ -1,3 +1,11 @@
+apsis-messenger (0.25.1) resolute; urgency=medium
+
+  * First public release since 0.22.1; contains every change through 0.25.0.
+  * Tests: the QA snapshot guard test no longer assumes it runs without root
+    privileges.
+
+ -- NorviTech <apt@globalentry.systems>  Fri, 04 Dec 2026 23:30:00 +0000
+
 apsis-messenger (0.25.0) resolute; urgency=medium
 
   * Security review of the whole application; every finding fixed.

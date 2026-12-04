@@ -2,6 +2,12 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.25.1 — 2026-12-04
+
+The first public release since 0.22.1. It contains every change listed below for 0.22.2 through 0.25.0; 0.25.0 is the security and reliability release (see its section in [CHANGELOG.md](https://github.com/spencernorton/apsis-messenger/blob/v0.25.1/CHANGELOG.md)). Against 0.25.0 itself only a test changed; the application is the same.
+
+- **Tests:** the QA snapshot guard test no longer assumes it runs without root privileges, as container builds run the tests as root.
+
 ## 0.25.0 — 2026-12-04
 
 A security and reliability release: a review of the whole application, with every finding fixed, plus the features that were left half-done.
