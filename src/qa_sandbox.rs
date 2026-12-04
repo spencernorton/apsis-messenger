@@ -51,7 +51,7 @@ use crate::theme;
 use crate::ui;
 use crate::utils;
 
-async fn settle_ui(ms: u64) {
+pub(crate) async fn settle_ui(ms: u64) {
     glib::timeout_future(Duration::from_millis(ms)).await;
 }
 
@@ -86,7 +86,7 @@ fn capture_window_png_scaled(
     Ok((pw, ph))
 }
 
-fn capture_window_png(
+pub(crate) fn capture_window_png(
     window: &impl IsA<gtk::Widget>,
     out_path: &Path,
 ) -> Result<(i32, i32), String> {
@@ -467,10 +467,15 @@ async fn run_inline_video_emoji_qa(rows: &gtk::Box, out_dir: &Path) -> Value {
     })
 }
 
-fn emoji_qa_lottie(frames: u32) -> String {
-    format!(
+/// Gzip-compressed Lottie document, the on-disk form of a Telegram animated sticker.
+fn emoji_qa_lottie(frames: u32) -> Vec<u8> {
+    use std::io::Write;
+    let json = format!(
         r#"{{"v":"5.5.2","fr":60,"ip":0,"op":{frames},"w":512,"h":512,"nm":"qa","ddd":0,"assets":[],"layers":[{{"ddd":0,"ind":1,"ty":4,"nm":"s","sr":1,"ks":{{"o":{{"a":0,"k":100}},"r":{{"a":0,"k":0}},"p":{{"a":0,"k":[256,256,0]}},"a":{{"a":0,"k":[0,0,0]}},"s":{{"a":0,"k":[100,100,100]}}}},"ao":0,"shapes":[{{"ty":"gr","it":[{{"ty":"el","p":{{"a":0,"k":[-60,0]}},"s":{{"a":0,"k":[360,360]}}}},{{"ty":"fl","c":{{"a":0,"k":[1,0.5,0.1,1]}},"o":{{"a":0,"k":100}}}},{{"ty":"tr","p":{{"a":0,"k":[0,0]}},"a":{{"a":0,"k":[0,0]}},"s":{{"a":0,"k":[100,100]}},"r":{{"a":0,"k":0}},"o":{{"a":0,"k":100}}}}]}}],"ip":0,"op":{frames},"st":0,"bm":0}}]}}"#
-    )
+    );
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let _ = encoder.write_all(json.as_bytes());
+    encoder.finish().unwrap_or_default()
 }
 
 fn emoji_qa_sticker(id: i32, path: &Path) -> tdlib::types::Sticker {
@@ -629,7 +634,7 @@ async fn run_emoji_qa(
         // A redrawing animation has no render node to capture: freeze it mid-play, keeping the popover.
         if let Some(inner) = child.clone().and_downcast::<ui::Sticker>() {
             inner.connect_finished(|| {});
-            if let Some(anim) = inner.first_child().and_downcast::<rlt::Animation>() {
+            if let Some(anim) = inner.first_child().and_downcast::<ui::LottieAnimation>() {
                 anim.pause();
             }
         }
@@ -937,6 +942,8 @@ async fn run_emoji_qa(
 }
 
 async fn run_live_webrtc_loopback() -> WebRtcLoopbackOutcome {
+    // The two in-process engines can only reach each other on local addresses.
+    signaling::keep_local_candidates_for_lab();
     let key = [0x5Au8; 256];
     let alice_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, true)));
     let bob_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, false)));
@@ -955,6 +962,8 @@ async fn run_live_webrtc_loopback() -> WebRtcLoopbackOutcome {
             dsp: crate::calls::engine::AudioDspConfig::default(),
             prefer_hw_h264: false,
             impairment: None,
+            route: Default::default(),
+            allow_p2p: true,
         },
         alice_tx,
     ) {
@@ -982,6 +991,8 @@ async fn run_live_webrtc_loopback() -> WebRtcLoopbackOutcome {
             dsp: crate::calls::engine::AudioDspConfig::default(),
             prefer_hw_h264: false,
             impairment: None,
+            route: Default::default(),
+            allow_p2p: true,
         },
         bob_tx,
     ) {
@@ -1262,6 +1273,8 @@ async fn run_live_webrtc_loopback() -> WebRtcLoopbackOutcome {
 /// `webrtcdsp` AEC3/NS/AGC + `opusenc` FEC+DTX, hardware-first `vah264enc` -> `vp8enc`
 /// video encoding, mid-call DSP toggling, device hot-swap, and ICE restart.
 async fn run_degraded_netsim_webrtc_loopback() -> Value {
+    // The two in-process engines can only reach each other on local addresses.
+    signaling::keep_local_candidates_for_lab();
     let key = [0xA7u8; 256];
     let alice_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, true)));
     let bob_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, false)));
@@ -1286,6 +1299,8 @@ async fn run_degraded_netsim_webrtc_loopback() -> Value {
             dsp,
             prefer_hw_h264: true,
             impairment: Some(impairment),
+            route: Default::default(),
+            allow_p2p: true,
         },
         alice_tx,
     ) {
@@ -1309,6 +1324,8 @@ async fn run_degraded_netsim_webrtc_loopback() -> Value {
             dsp,
             prefer_hw_h264: true,
             impairment: Some(impairment),
+            route: Default::default(),
+            allow_p2p: true,
         },
         bob_tx,
     ) {
@@ -1604,6 +1621,8 @@ fn spawn_probe_side(
 /// synthetic devices. Bob's speaker feeds straight back into his microphone,
 /// so everything he sends is echo of Alice unless his canceller removes it.
 async fn run_probe_call(bob_echo_cancel: bool, idle_speaker: bool, seconds: u32) -> Value {
+    // The two in-process engines can only reach each other on local addresses.
+    signaling::keep_local_candidates_for_lab();
     let key = [0x3Cu8; 256];
     let alice_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, true)));
     let bob_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, false)));
@@ -1624,6 +1643,8 @@ async fn run_probe_call(bob_echo_cancel: bool, idle_speaker: bool, seconds: u32)
         },
         prefer_hw_h264: false,
         impairment: None,
+            route: Default::default(),
+            allow_p2p: true,
     };
     let echo_path = format!("qa-echo-{bob_echo_cancel}-{idle_speaker}");
     let alice = CallEngine::start_p2p(
@@ -1901,7 +1922,7 @@ async fn run_media_audio_isolation_probe(fixtures_dir: &Path) -> Value {
         settle_ui(50).await;
         waited += 50;
     }
-    let live_audio = std::env::var_os("PAPER_PLANE_QA_LIVE_AUDIO").is_some();
+    let live_audio = std::env::var_os("APSIS_QA_LIVE_AUDIO").is_some();
     let my_pid = std::process::id().to_string();
     let query_my_sink_inputs = || -> Vec<(bool, String)> {
         let Ok(out) = Command::new("pactl").args(["list", "sink-inputs"]).output() else {
@@ -2340,7 +2361,7 @@ fn run_hot_path_micro_benchmarks(proxy_loopback_ms: f64) -> Value {
     let vcard_iters = 2000usize;
     let bench_contact = tdlib::types::Contact {
         phone_number: "+18085550199".to_string(),
-        first_name: "Spencer".to_string(),
+        first_name: "Riley".to_string(),
         last_name: "Norton".to_string(),
         vcard: String::new(),
         user_id: 1001,
@@ -2477,15 +2498,19 @@ pub(crate) fn run_qa_sandbox(app: &Application, main_window: &ui::Window, out_di
         }
         // One probe on its own: "call-latency" for scripts/qa-call-netem.sh,
         // "call-degraded" for the lossy call with its mid-call renegotiation,
-        // "media-leak" for what destroyed video players leave behind.
-        let only = std::env::var("PAPER_PLANE_QA_ONLY").unwrap_or_default();
+        // "media-leak" for what destroyed video players leave behind, "call-loopback" for
+        // the live 1:1 call with its recording.
+        let only = std::env::var("APSIS_QA_ONLY").unwrap_or_default();
         if only == "call-latency"
+            || only == "call-loopback"
             || only == "call-degraded"
             || only == "media-leak"
             || only == "media-audio"
         {
             let (name, probe) = if only == "call-latency" {
                 ("call_latency_probe", run_call_latency_probe().await)
+            } else if only == "call-loopback" {
+                ("webrtc_loopback", run_live_webrtc_loopback().await.report)
             } else if only == "call-degraded" {
                 ("webrtc_degraded_netsim_loopback", run_degraded_netsim_webrtc_loopback().await)
             } else if only == "media-audio" {
@@ -2512,8 +2537,57 @@ pub(crate) fn run_qa_sandbox(app: &Application, main_window: &ui::Window, out_di
         let fixtures_dir = out_dir.join("fixtures");
         let _ = std::fs::create_dir_all(&fixtures_dir);
 
-        // The live-review checks on their own, for quick runs: PAPER_PLANE_QA_ONLY=notes.
-        if std::env::var("PAPER_PLANE_QA_ONLY").as_deref() == Ok("notes") {
+        // The chat fixture on its own (rows, entrances, menus, window sizes): APSIS_QA_ONLY=chat.
+        let only_chat = std::env::var("APSIS_QA_ONLY").unwrap_or_default();
+        if only_chat == "chat"
+            || only_chat == "chat-live"
+            || only_chat == "offline-probe"
+            || only_chat == "offline-secret-chat"
+        {
+            if only_chat == "offline-probe" {
+                crate::qa_chat::qa_offline_real_data(&main_window, &mut failures, &mut interaction_checks).await;
+            } else if only_chat == "offline-secret-chat" {
+                crate::qa_chat::qa_offline_secret_chat(&main_window, &mut failures, &mut interaction_checks).await;
+            } else if only_chat == "chat-live" {
+                crate::qa_chat::qa_chat_live_input(
+                    &main_window,
+                    &out_dir,
+                    &mut captures,
+                    &mut failures,
+                    &mut interaction_checks,
+                )
+                .await;
+            } else {
+            crate::qa_chat::qa_chat_fixture(
+                &main_window,
+                &out_dir,
+                &mut captures,
+                &mut failures,
+                &mut interaction_checks,
+            )
+            .await;
+            }
+            let report = json!({
+                "version": config::VERSION,
+                "all_passed": failures.is_empty(),
+                "failure_count": failures.len(),
+                "failures": failures,
+                "interactions": Value::Object(interaction_checks),
+                "captures": captures,
+            });
+            let _ = std::fs::write(
+                out_dir.join("qa_report.json"),
+                serde_json::to_string_pretty(&report).unwrap_or_default(),
+            );
+            println!("QA_SANDBOX_SUMMARY: {only_chat} only, all_passed={}", report["all_passed"]);
+            main_window.set_hide_on_close(false);
+            main_window.close();
+            app.quit();
+            return;
+        }
+
+        // The live-review checks on their own, for quick runs: APSIS_QA_ONLY=notes.
+        if std::env::var("APSIS_QA_ONLY").as_deref() == Ok("notes") {
             run_live_review_notes_qa(
                 &main_window,
                 &fixtures_dir,
@@ -2627,8 +2701,8 @@ pub(crate) fn run_qa_sandbox(app: &Application, main_window: &ui::Window, out_di
         let _ = snippets::delete_snippet("qa_sig");
 
         let at_enabled = auto_translate::toggle_chat_auto_translate(-100999888);
-        auto_translate::store_translation(-100999888, 777, "en", "Hello world".to_string());
-        let at_cached = auto_translate::cached_translation(-100999888, 777, "en").as_deref() == Some("Hello world");
+        auto_translate::store_translation(-100999888, 777, "en", "Bonjour le monde", "Hello world".to_string());
+        let at_cached = auto_translate::cached_translation(-100999888, 777, "en", "Bonjour le monde").as_deref() == Some("Hello world");
         let _ = auto_translate::toggle_chat_auto_translate(-100999888);
         if !at_enabled || !at_cached {
             failures.push("auto_translate toggle/cache failed".to_string());
@@ -2818,7 +2892,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         // 02: Preferences -> General page (Dark)
         let prefs: ui::PreferencesWindow = glib::Object::new();
         prefs.set_transient_for(Some(&main_window));
-        prefs.set_default_size(740, 720);
+        prefs.set_default_size(1020, 750);
         prefs.set_visible_page_name("general");
         prefs.present();
         settle_ui(450).await;
@@ -2829,8 +2903,9 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             capture_window_png(&prefs, &out_dir.join("02_prefs_general_dark.png")),
         );
 
-        // 03: Preferences -> Appearance page (Dark + Norvi Orange — verify zero horizontal overflow!)
+        // 03: Preferences -> Appearance Studio Split-Pane (Bubbles sub-tab, Dark + Norvi Orange)
         prefs.set_visible_page_name("appearance");
+        prefs.set_appearance_subtab("bubbles");
         settle_ui(450).await;
         record_capture(
             &mut captures,
@@ -2839,7 +2914,9 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             capture_window_png(&prefs, &out_dir.join("03_prefs_appearance_dark_norvi.png")),
         );
 
-        // 04: Live Theme Switch -> Light + Telegram Sky + click Emerald swatch -> Sky via GSettings sync
+        // 04: Appearance -> Colors sub-tab (Light + Telegram Sky + click Emerald swatch -> Sky sync)
+        prefs.set_appearance_subtab("colors");
+        settle_ui(150).await;
         let clicked_swatch = prefs.qa_click_accent_swatch(3); // Emerald
         settle_ui(150).await;
         let swatch_synced = clicked_swatch && settings.string("accent-preset") == "emerald";
@@ -2865,6 +2942,49 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             "04_prefs_appearance_light_sky.png",
             capture_window_png(&prefs, &out_dir.join("04_prefs_appearance_light_sky.png")),
         );
+
+        // 04b: Verify all 8 newly added bubble styles apply live and render cleanly on Bubbles sub-tab
+        prefs.set_appearance_subtab("bubbles");
+        style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+        let _ = settings.set_string("color-scheme", "dark");
+        let _ = settings.set_string("bubble-theme", "default");
+        let mut all_styles_applied = true;
+        for style_key in [
+            "ribbon",
+            "droplet",
+            "outline",
+            "chamfer",
+            "cushion",
+            "prism",
+            "top-notch",
+            "stream",
+        ] {
+            let _ = settings.set_string("bubble-style", style_key);
+            settle_ui(80).await;
+            if crate::theme::current_bubble_style().as_key() != style_key {
+                all_styles_applied = false;
+            }
+        }
+        let _ = settings.set_string("bubble-style", "chamfer");
+        settle_ui(250).await;
+        interaction_checks.insert(
+            "bubble_styles_all_new_apply".into(),
+            json!(all_styles_applied),
+        );
+        if !all_styles_applied {
+            failures.push("One or more new bubble-style values failed to apply live".into());
+        }
+        record_capture(
+            &mut captures,
+            &mut failures,
+            "04b_prefs_appearance_bubble_styles.png",
+            capture_window_png(
+                &prefs,
+                &out_dir.join("04b_prefs_appearance_bubble_styles.png"),
+            ),
+        );
+        let _ = settings.set_string("bubble-style", "sculpted");
+        settle_ui(150).await;
 
         // 05: Preferences -> Privacy & Network (Dark + Norvi Orange restored)
         style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
@@ -3228,6 +3348,64 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         }
         cw_video.destroy();
 
+        // 12b: an outgoing video call shows the camera while it rings (it waited for the
+        // answer before), and hands the camera over when the call connects. The test camera
+        // only: the sandbox must never open a real webcam.
+        {
+            let settings = gio::Settings::new(config::APP_ID);
+            let _ = settings.set_string("call-video-device", "videotestsrc");
+            let ringing = ui::CallWindow::qa_ringing_video_call(Some(main_window.upcast_ref()));
+            ringing.present();
+            settle_ui(1500).await;
+            let (preview_running, corner_shown, frame) = ringing.qa_self_view();
+            record_capture(
+                &mut captures,
+                &mut failures,
+                "12b_call_ringing_self_view.png",
+                capture_window_png(&ringing, &out_dir.join("12b_call_ringing_self_view.png")),
+            );
+            // Switched off while it rings: the preview goes, and the call would connect camera-off.
+            let wants_after_off = ringing.qa_set_camera(false);
+            settle_ui(300).await;
+            let (preview_off, corner_off, _) = ringing.qa_self_view();
+            let wants_after_on = ringing.qa_set_camera(true);
+            settle_ui(1200).await;
+            let (preview_on_again, _, _) = ringing.qa_self_view();
+            ringing.qa_hand_camera_over();
+            settle_ui(200).await;
+            let (preview_after, corner_after, _) = ringing.qa_self_view();
+            ringing.destroy();
+            settings.reset("call-video-device");
+            let ok = preview_running
+                && corner_shown
+                && frame == Some((640, 480))
+                && !wants_after_off
+                && !preview_off
+                && !corner_off
+                && wants_after_on
+                && preview_on_again
+                && !preview_after
+                && !corner_after;
+            interaction_checks.insert(
+                "call_ringing_self_view".into(),
+                json!({
+                    "passed": ok,
+                    "preview_running": preview_running,
+                    "corner_shown": corner_shown,
+                    "frame": frame,
+                    "off_while_ringing": [wants_after_off, preview_off, corner_off],
+                    "on_again": [wants_after_on, preview_on_again],
+                    "preview_after_handover": preview_after,
+                    "corner_after_handover": corner_after,
+                }),
+            );
+            if !ok {
+                failures.push(format!(
+                    "call ringing self-view: preview={preview_running} corner={corner_shown} frame={frame:?}, after handover preview={preview_after} corner={corner_after}"
+                ));
+            }
+        }
+
         // 13: Native CallWindow — Group Video Chat Participants Sidebar + Incoming Bar + Padded Audio Card
         let cw_group = ui::CallWindow::new_sandbox_demo(
             Some(main_window.upcast_ref()),
@@ -3285,7 +3463,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         );
         wp_dialog.destroy();
 
-        // 17: Per-Chat Custom Wallpaper rendered live on PaplContentBackground with Blur + Dim
+        // 17: Per-Chat Custom Wallpaper rendered live on ApsisContentBackground with Blur + Dim
         per_chat_wallpaper::set_chat_wallpaper(
             -100777,
             per_chat_wallpaper::ChatWallpaperOverride {
@@ -3350,7 +3528,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         per_chat_wallpaper::clear_chat_wallpaper(-100777);
 
         // 18: PBKDF2-SHA256 App Passcode Lock Shield + Wrong Passcode Reject + Correct Unlock
-        let passcode_rec = security::derive_passcode_record("norvi-2026");
+        let passcode_rec = security::derive_passcode_record("norvi-2026").expect("passcode record");
         let _ = settings.set_string("app-lock-hash", &passcode_rec);
         main_window.engage_lock();
         settle_ui(350).await;
@@ -3706,7 +3884,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             let demo_contacts = vec![
                 tdlib::types::Contact {
                     phone_number: "+18085550199".to_string(),
-                    first_name: "Spencer".to_string(),
+                    first_name: "Riley".to_string(),
                     last_name: "Norton".to_string(),
                     vcard: vcard_str.clone(),
                     user_id: 1001,
@@ -4150,7 +4328,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
                 let mut stack = vec![history.clone().upcast::<gtk::Widget>()];
                 let mut found = None;
                 while let Some(w) = stack.pop() {
-                    if w.type_().name() == "PaplChatActionBar" {
+                    if w.type_().name() == "ApsisChatActionBar" {
                         found = Some(w);
                         break;
                     }
@@ -4228,7 +4406,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             emo_sticker.set_longer_side_size(20);
             let (st_min_w, st_nat_w, _, _) = emo_sticker.measure(gtk::Orientation::Horizontal, -1);
             if st_min_w != 20 || st_nat_w != 20 {
-                failures.push(format!("PaplSticker(20) measured ({st_min_w}, {st_nat_w}), expected (20, 20)"));
+                failures.push(format!("ApsisSticker(20) measured ({st_min_w}, {st_nat_w}), expected (20, 20)"));
             }
 
             // Main chat overlay with non-overlapping image/admin bubbles + visible Jump-to-Latest FAB
@@ -4515,6 +4693,8 @@ async fn run_live_review_notes_qa(
     checks: &mut serde_json::Map<String, Value>,
 ) {
     qa_notes_topics(main_window, fixtures_dir, out_dir, captures, failures, checks).await;
+    crate::qa_chat::qa_chat_fixture(main_window, out_dir, captures, failures, checks).await;
+    qa_composer_mentions(main_window, out_dir, captures, failures, checks).await;
     qa_inline_thread_spine(main_window, out_dir, captures, failures, checks).await;
     qa_link_preview_cards(main_window, out_dir, captures, failures, checks).await;
     qa_api_setup_screen(main_window, out_dir, captures, failures, checks).await;
@@ -5162,6 +5342,12 @@ async fn qa_notes_topics(
     qa_topics_capture(captures, failures, out_dir, "notes_topics_side_light.png", &win);
     style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
 
+    // A forum with a pinned message: the pinned bar belongs to the conversation column.
+    history.qa_show_pinned_banner("Requests go in the Requests topic · posters land in Available");
+    settle_ui(600).await;
+    let pinned = history.qa_forum_topics_state();
+    qa_topics_capture(captures, failures, out_dir, "notes_topics_side_pinned.png", &win);
+
     let _ = settings.set_string("forum-topics-layout", "top");
     settle_ui(800).await;
     let top = history.qa_forum_topics_state();
@@ -5217,6 +5403,28 @@ async fn qa_notes_topics(
             side["history_width"].as_i64().unwrap_or(0) <= i64::from(win_w) - 200,
         ),
         (
+            "side: the composer starts at the list's edge and runs to the right edge, not under the list",
+            side["panel_right"].as_i64().unwrap_or(-1) >= 200
+                && side["composer_left"].as_i64().unwrap_or(-1) >= side["panel_right"].as_i64().unwrap_or(i64::MAX) - 1
+                && side["composer_right"].as_i64().unwrap_or(-1) >= side["width"].as_i64().unwrap_or(i64::MAX) - 1,
+        ),
+        (
+            "side: the topic rows run to the bottom edge with no composer inset",
+            side["topics_bottom_inset"] == 0,
+        ),
+        (
+            "side with a pinned message: the pinned bar starts at the list's edge and the topic rows stay just under the header",
+            pinned["pinned_shown"] == true
+                && pinned["pinned_left"].as_i64().unwrap_or(-1) >= pinned["panel_right"].as_i64().unwrap_or(i64::MAX) - 1
+                && pinned["topic_rows_top"] == side["topic_rows_top"]
+                && side["topic_rows_top"].as_i64().unwrap_or(-1) >= side["header_height"].as_i64().unwrap_or(i64::MAX),
+        ),
+        (
+            "top: the composer spans the whole width",
+            top["composer_left"] == 0
+                && top["composer_right"].as_i64().unwrap_or(-1) >= top["width"].as_i64().unwrap_or(i64::MAX) - 1,
+        ),
+        (
             "top: the top bar shows the list and the side pane is hidden",
             top["placement"] == "top"
                 && top["top_shown"] == true
@@ -5264,6 +5472,7 @@ async fn qa_notes_topics(
             "lock_icon_in_theme": lock_icon_in_theme,
             "window_width": win_w,
             "side": side,
+            "side_pinned": pinned,
             "top": top,
             "off": off,
             "back_to_side": back,
@@ -5533,6 +5742,211 @@ fn qa_forum_topic(
         notification_settings: tdlib::types::ChatNotificationSettings::default(),
         draft_message: None,
     }
+}
+
+/// The entry's text and the MentionName entities it would send, as `text | label=user_id …`.
+fn qa_describe_mentions(entry: &ui::MessageEntry) -> String {
+    let Some(text) = entry.formatted_text().map(|t| t.0) else {
+        return String::new();
+    };
+    let units: Vec<u16> = text.text.encode_utf16().collect();
+    let mentions: Vec<String> = text
+        .entities
+        .iter()
+        .filter_map(|e| match &e.r#type {
+            tdlib::enums::TextEntityType::MentionName(m) => {
+                let (from, to) = (e.offset as usize, (e.offset + e.length) as usize);
+                let label = String::from_utf16_lossy(units.get(from..to)?);
+                Some(format!("{label}={}", m.user_id))
+            }
+            _ => None,
+        })
+        .collect();
+    format!("{} | {}", text.text, mentions.join(" "))
+}
+
+/// `@` mentions in the composer: the member list above the entry, keyboard picking, and
+/// what is sent for a member with and without a username.
+async fn qa_composer_mentions(
+    main_window: &ui::Window,
+    out_dir: &Path,
+    captures: &mut Vec<Value>,
+    failures: &mut Vec<String>,
+    checks: &mut serde_json::Map<String, Value>,
+) {
+    let style_manager = adw::StyleManager::default();
+    let scheme = style_manager.color_scheme();
+    style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+    let win = adw::Window::builder()
+        .title("Mentions")
+        .transient_for(main_window)
+        .default_width(900)
+        .default_height(560)
+        .build();
+    let history: ui::ChatHistory = glib::Object::new();
+    win.set_content(Some(&history));
+    win.present();
+    settle_ui(350).await;
+    let bar = history.qa_chat_action_bar();
+    bar.qa_mentions_as_group();
+    let (entry, _) = bar.qa_mention_widgets();
+    entry.grab_focus();
+    entry.insert_at_cursor("Thanks @su");
+    let candidates = || {
+        vec![
+            ui::MentionCandidate { user_id: 101, name: "Support Bot".into(), username: "support_bot".into() },
+            ui::MentionCandidate { user_id: 202, name: "Ana [Lima]".into(), username: String::new() },
+            ui::MentionCandidate { user_id: 303, name: "Sunil".into(), username: "sunil".into() },
+            ui::MentionCandidate { user_id: 404, name: "Bo".into(), username: String::new() },
+        ]
+    };
+    bar.show_mentions(candidates());
+    settle_ui(500).await;
+    let shown = bar.qa_mention_state();
+    qa_topics_capture(captures, failures, out_dir, "notes_composer_mentions.png", &win);
+    if let (_, Some(popover)) = bar.qa_mention_widgets() {
+        qa_topics_capture(captures, failures, out_dir, "notes_composer_mentions_list.png", &popover);
+    }
+
+    // Down, then Enter: the member without a username goes in as a marked name.
+    let down = bar.mention_key(gtk::gdk::Key::Down);
+    let moved = bar.qa_mention_state();
+    let picked = bar.mention_key(gtk::gdk::Key::Return);
+    settle_ui(200).await;
+    let after_name = bar.qa_mention_state();
+    // Then one with a username goes in as @username.
+    entry.insert_at_cursor("and @su");
+    bar.show_mentions(candidates());
+    settle_ui(200).await;
+    let picked_username = bar.mention_key(gtk::gdk::Key::Return);
+    settle_ui(200).await;
+    let sent = qa_describe_mentions(&entry);
+    // A draft (chat switch) keeps the mention: it travels as a MentionName entity.
+    let draft = entry.formatted_text();
+    let draft_entities = draft.as_ref().map_or(0, |d| {
+        d.0.entities
+            .iter()
+            .filter(|e| matches!(e.r#type, tdlib::enums::TextEntityType::MentionName(_)))
+            .count()
+    });
+    entry.set_formatted_text(None);
+    entry.set_formatted_text(draft);
+    let restored = qa_describe_mentions(&entry);
+    // A pasted mention (text first, mark after) is sent with its account, no edit needed.
+    entry.qa_copy(7, 17, None);
+    let pasted = qa_describe_mentions(&entry);
+    entry.move_cursor_to_end();
+    entry.insert_at_cursor(" ");
+    // Escape closes the list and leaves the text.
+    entry.insert_at_cursor("@");
+    bar.show_mentions(candidates());
+    settle_ui(200).await;
+    let escaped = bar.mention_key(gtk::gdk::Key::Escape);
+    let after_escape = bar.qa_mention_state();
+    let unused_key = bar.mention_key(gtk::gdk::Key::Return);
+    // A list shown for an older query is not picked from, and Enter does not send meanwhile.
+    entry.insert_at_cursor("s");
+    bar.show_mentions(candidates());
+    settle_ui(150).await;
+    entry.insert_at_cursor("x");
+    settle_ui(30).await;
+    let stale = bar.qa_mention_state();
+    let text_before_stale_enter = qa_describe_mentions(&entry);
+    let stale_enter = bar.mention_key(gtk::gdk::Key::Return);
+    let text_after_stale_enter = qa_describe_mentions(&entry);
+    bar.mention_key(gtk::gdk::Key::Escape);
+    // Completing inside a marked name: the new account replaces the old mark there.
+    entry.set_formatted_text(None);
+    entry.insert_at_cursor("Hi @a");
+    bar.show_mentions(candidates());
+    settle_ui(150).await;
+    bar.mention_key(gtk::gdk::Key::Down);
+    bar.mention_key(gtk::gdk::Key::Return);
+    // "Hi Ana Lima ": "@su " typed between the two parts of the marked name.
+    entry.qa_place_cursor(7);
+    entry.insert_at_cursor("@su ");
+    entry.qa_place_cursor(10);
+    bar.show_mentions(candidates());
+    settle_ui(150).await;
+    bar.mention_key(gtk::gdk::Key::Down);
+    bar.mention_key(gtk::gdk::Key::Down);
+    bar.mention_key(gtk::gdk::Key::Return);
+    let inside = qa_describe_mentions(&entry);
+    // Bo's mention pasted into the middle of Ana's: Bo alone under the paste, Ana around it.
+    entry.move_cursor_to_end();
+    entry.insert_at_cursor("@b");
+    bar.show_mentions(candidates());
+    settle_ui(150).await;
+    for _ in 0..3 {
+        bar.mention_key(gtk::gdk::Key::Down);
+    }
+    bar.mention_key(gtk::gdk::Key::Return);
+    entry.qa_copy(22, 24, Some(4));
+    let pasted_inside = qa_describe_mentions(&entry);
+    // Undo and redo of that paste: the mention the replay touches is sent as plain text, so
+    // the redone "Bo" can never be Ana's account.
+    entry.qa_undo_redo(false);
+    let undone = qa_describe_mentions(&entry);
+    entry.qa_undo_redo(true);
+    let redone = qa_describe_mentions(&entry);
+
+    style_manager.set_color_scheme(scheme);
+    win.destroy();
+
+    let results = [
+        ("the list is shown and mapped", shown["shown"] == true && shown["mapped"] == true),
+        ("the list sits above the entry", shown["above_entry"] == true),
+        ("the entry keeps the keyboard focus", shown["entry_has_focus"] == true),
+        ("the first member is selected", shown["selected"] == 0),
+        ("Down moves to the second member", down && moved["selected"] == 1),
+        ("Enter inserts the selected member and closes the list", picked && after_name["shown"] == false),
+        ("a member with a username is sent as @username", picked_username),
+        (
+            "a member without one is sent as a mention link with a clean name",
+            sent == "Thanks Ana [Lima] and @support_bot  | Ana [Lima]=202",
+        ),
+        ("Escape closes the list", escaped && after_escape["shown"] == false),
+        ("with the list closed the entry keeps Enter", !unused_key),
+        (
+            "a draft keeps the mention as a MentionName entity and brings the mark back",
+            draft_entities == 1 && restored == sent,
+        ),
+        (
+            "a pasted mention is sent with its account",
+            pasted == "Thanks Ana [Lima] and @support_bot Ana [Lima] | Ana [Lima]=202 Ana [Lima]=202",
+        ),
+        (
+            "a mention pasted inside another is that account alone",
+            pasted_inside == "Hi ABona @sunil  [Lima] Bo  | A=202 Bo=404 na=202 [Lima]=202 Bo=404",
+        ),
+        (
+            "undo and redo of a paste never mention the wrong account",
+            undone == "Hi Ana @sunil  [Lima] Bo  | [Lima]=202 Bo=404"
+                && redone == "Hi ABona @sunil  [Lima] Bo  | [Lima]=202 Bo=404",
+        ),
+        (
+            "a list for an older query is dimmed, and Enter neither picks nor sends",
+            stale["shown"] == true
+                && stale["ready"] == false
+                && stale_enter
+                && text_after_stale_enter == text_before_stale_enter,
+        ),
+        (
+            "completing inside a marked name keeps the two accounts apart",
+            inside == "Hi Ana @sunil  [Lima]  | Ana=202 [Lima]=202",
+        ),
+    ];
+    let mut passed = true;
+    for (what, ok) in &results {
+        if !ok {
+            passed = false;
+            failures.push(format!("composer mentions: expected that {what}"));
+        }
+    }
+    checks.insert(
+        "composer_mentions".into(),
+        json!({ "passed": passed, "shown": shown, "moved": moved, "sent": sent, "restored": restored, "pasted": pasted, "pasted_inside": pasted_inside, "undone": undone, "redone": redone, "stale": stale, "inside": inside }),
+    );
 }
 
 fn qa_topics_capture(
@@ -6712,7 +7126,7 @@ async fn qa_upload_compression(
         failures.push(format!("upload QA: unexpected quality options {options:?}"));
     }
 
-    qa_upload_capture(captures, failures, out_dir, "video_quality_selector", &win);
+    qa_upload_capture(captures, failures, out_dir, "video_quality_selector", &win).await;
 
     let selected = win.qa_select_video_quality(Preset::P480);
     settle_ui(250).await;
@@ -6720,7 +7134,7 @@ async fn qa_upload_compression(
     if !selected || !running_seen {
         failures.push("upload QA: compression did not show the in-progress state".to_string());
     }
-    qa_upload_capture(captures, failures, out_dir, "video_compressing", &win);
+    qa_upload_capture(captures, failures, out_dir, "video_compressing", &win).await;
 
     for _ in 0..600 {
         if win.qa_compress_state() != "running" {
@@ -6750,7 +7164,7 @@ async fn qa_upload_compression(
         ));
     }
     let status = win.qa_quality_status();
-    qa_upload_capture(captures, failures, out_dir, "video_compressed_done", &win);
+    qa_upload_capture(captures, failures, out_dir, "video_compressed_done", &win).await;
 
     // Cancel round trip: switching back to Original stops the job and leaves no file.
     win.qa_select_video_quality(Preset::P720);
@@ -6843,7 +7257,7 @@ async fn qa_upload_already_compact(
             win.qa_compress_state()
         ));
     }
-    qa_upload_capture(captures, failures, out_dir, "video_already_compact", &win);
+    qa_upload_capture(captures, failures, out_dir, "video_already_compact", &win).await;
     checks.insert(
         "upload_video_already_compact".into(),
         json!({
@@ -6857,7 +7271,7 @@ async fn qa_upload_already_compact(
     win.destroy();
 }
 
-fn qa_upload_capture(
+async fn qa_upload_capture(
     captures: &mut Vec<Value>,
     failures: &mut Vec<String>,
     out_dir: &Path,
@@ -6865,7 +7279,17 @@ fn qa_upload_capture(
     win: &ui::SendMediaWindow,
 ) {
     let file = format!("upload_{name}.png");
-    match capture_window_png(win, &out_dir.join(&file)) {
+    // The preview textures decode off the main thread; give the window frames to draw them
+    // before the snapshot is taken.
+    let mut result = capture_window_png(win, &out_dir.join(&file));
+    for _ in 0..10 {
+        if result.is_ok() {
+            break;
+        }
+        settle_ui(150).await;
+        result = capture_window_png(win, &out_dir.join(&file));
+    }
+    match result {
         Ok((w, h)) => captures.push(json!({"name": file, "ok": true, "width": w, "height": h})),
         Err(e) => {
             failures.push(format!("capture {file} failed: {e}"));

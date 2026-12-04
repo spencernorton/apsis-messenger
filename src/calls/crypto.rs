@@ -97,6 +97,21 @@ pub(crate) struct SignalingEncryption {
     incoming_counters: Vec<u32>,
 }
 
+/// Overwrites `bytes` with zeros in a way the optimiser may not remove.
+pub(crate) fn wipe(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, exclusive reference.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+impl Drop for SignalingEncryption {
+    fn drop(&mut self) {
+        wipe(&mut self.key);
+    }
+}
+
 impl SignalingEncryption {
     /// Creates an instance for one side of a call. `is_outgoing` must be
     /// `true` for the call initiator and `false` for the callee, matching
@@ -197,12 +212,17 @@ impl SignalingEncryption {
 /// Decodes the base64 256-byte call encryption key from
 /// `tdlib::types::CallStateReady::encryption_key`.
 pub(crate) fn decode_tdlib_key_base64(b64: &str) -> Result<[u8; 256], String> {
-    let decoded = base64::engine::general_purpose::STANDARD
+    let mut decoded = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("invalid call encryption key encoding: {e}"))?;
-    let key: [u8; 256] = decoded
-        .try_into()
-        .map_err(|v: Vec<u8>| format!("call encryption key must be 256 bytes, got {}", v.len()))?;
+    if decoded.len() != 256 {
+        let length = decoded.len();
+        wipe(&mut decoded);
+        return Err(format!("call encryption key must be 256 bytes, got {length}"));
+    }
+    let mut key = [0u8; 256];
+    key.copy_from_slice(&decoded);
+    wipe(&mut decoded);
     Ok(key)
 }
 

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
 use gtk::gio;
@@ -25,6 +26,10 @@ mod imp {
         pub(super) item: RefCell<Option<model::ChatHistoryItem>>,
         pub(super) handlers: RefCell<Vec<(glib::WeakRef<model::Message>, glib::SignalHandlerId)>>,
         pub(super) load_seq: Cell<u64>,
+        /// Spoiler tiles the user tapped open (by message id); reset for another album.
+        pub(super) revealed: RefCell<std::collections::HashSet<i64>>,
+        /// Follows the chat's bubble width, so an album scales with the window.
+        pub(super) width_handler: RefCell<Option<(glib::WeakRef<ui::ChatHistory>, glib::SignalHandlerId)>>,
         #[template_child]
         pub(super) message_bubble: TemplateChild<ui::MessageBubble>,
         #[template_child]
@@ -33,7 +38,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageAlbum {
-        const NAME: &'static str = "PaplMessageAlbum";
+        const NAME: &'static str = "ApsisMessageAlbum";
         type Type = super::MessageAlbum;
         type ParentType = ui::MessageBase;
 
@@ -77,7 +82,31 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for MessageAlbum {}
+    impl WidgetImpl for MessageAlbum {
+        fn root(&self) {
+            self.parent_root();
+            let obj = self.obj();
+            obj.unbind_history_width();
+            if let Some(history) = obj
+                .ancestor(ui::ChatHistory::static_type())
+                .and_downcast::<ui::ChatHistory>()
+            {
+                obj.apply_album_width(history.bubble_max_width());
+                let handler = history.connect_notify_local(
+                    Some("bubble-max-width"),
+                    glib::clone!(@weak obj => move |history, _| {
+                        obj.apply_album_width(history.bubble_max_width());
+                    }),
+                );
+                self.width_handler.replace(Some((history.downgrade(), handler)));
+            }
+        }
+
+        fn unroot(&self) {
+            self.obj().unbind_history_width();
+            self.parent_unroot();
+        }
+    }
     impl ui::MessageBaseImpl for MessageAlbum {}
 }
 
@@ -97,6 +126,7 @@ impl ui::MessageBaseExt for MessageAlbum {
 
         self.disconnect_handlers();
         imp.item.replace(Some(item.clone()));
+        imp.revealed.borrow_mut().clear();
 
         if let Some(messages) = item.album_messages() {
             if let Some(lead) = messages.first() {
@@ -117,7 +147,32 @@ impl ui::MessageBaseExt for MessageAlbum {
     }
 }
 
+/// An album's width: 420 px where the chat has room, otherwise the chat's bubble width
+/// (a fixed 420 px kept narrow windows from fitting the chat).
+const ALBUM_WIDTH: i32 = 420;
+
 impl MessageAlbum {
+    fn album_width(&self) -> i32 {
+        self.ancestor(ui::ChatHistory::static_type())
+            .and_downcast::<ui::ChatHistory>()
+            .map_or(ALBUM_WIDTH, |h| h.bubble_max_width().min(ALBUM_WIDTH))
+    }
+
+    fn apply_album_width(&self, bubble_max_width: i32) {
+        let width = bubble_max_width.min(ALBUM_WIDTH);
+        if self.imp().mosaic_grid.width_request() != width {
+            self.imp().mosaic_grid.set_width_request(width);
+        }
+    }
+
+    fn unbind_history_width(&self) {
+        if let Some((history, handler)) = self.imp().width_handler.take() {
+            if let Some(history) = history.upgrade() {
+                history.disconnect(handler);
+            }
+        }
+    }
+
     fn disconnect_handlers(&self) {
         for (weak_msg, hid) in self.imp().handlers.take() {
             if let Some(msg) = weak_msg.upgrade() {
@@ -172,7 +227,7 @@ impl MessageAlbum {
             3 | 4 => 160,
             _ => 128,
         };
-        let total_w: i32 = 420;
+        let total_w = self.album_width();
         imp.mosaic_grid.set_width_request(total_w);
         imp.mosaic_grid.set_hexpand(true);
 
@@ -222,6 +277,18 @@ impl MessageAlbum {
         let mut file_to_download: Option<i32> = None;
         let mut ready_path: Option<String> = None;
 
+        // Spoiler, view-once and timed media stay behind a blurred minithumbnail: nothing is
+        // downloaded or shown in the clear until the user opens it.
+        let concealment = match utils::media_concealment(msg) {
+            Some(utils::MediaConcealment::Spoiler)
+                if self.imp().revealed.borrow().contains(&msg.id()) =>
+            {
+                None
+            }
+            other => other,
+        };
+        let user_opened = self.imp().revealed.borrow().contains(&msg.id());
+
         match msg.content().0 {
             tdlib::enums::MessageContent::MessagePhoto(mut p) => {
                 if let Some(mini) = p.photo.minithumbnail {
@@ -237,7 +304,11 @@ impl MessageAlbum {
                         && Path::new(&sz.photo.local.path).exists()
                     {
                         ready_path = Some(sz.photo.local.path);
-                    } else {
+                    } else if user_opened
+                        || utils::should_auto_download_photo(sz.photo.size.max(sz.photo.expected_size))
+                    {
+                        // Otherwise the minithumbnail stays and a tap opens the viewer, which
+                        // downloads the photo.
                         file_to_download = Some(sz.photo.id);
                     }
                 }
@@ -274,6 +345,23 @@ impl MessageAlbum {
                 overlay.add_overlay(&badge);
             }
             _ => {}
+        }
+
+        if let Some(concealment) = concealment {
+            ready_path = None;
+            file_to_download = None;
+            picture.add_css_class("concealed");
+            let hint = gtk::Label::builder()
+                .label(match concealment {
+                    utils::MediaConcealment::Spoiler => gettext("Spoiler — tap to reveal"),
+                    utils::MediaConcealment::SelfDestruct => gettext("Tap to view"),
+                })
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .can_target(false)
+                .css_classes(["conceal-hint"])
+                .build();
+            overlay.add_overlay(&hint);
         }
 
         if let Some(path) = ready_path {
@@ -315,6 +403,13 @@ impl MessageAlbum {
                     }
                 }
                 gesture.set_state(gtk::EventSequenceState::Claimed);
+                // A spoiler first unveils in place; everything else opens the viewer.
+                if utils::media_concealment(&target_msg) == Some(utils::MediaConcealment::Spoiler)
+                    && obj.imp().revealed.borrow_mut().insert(target_msg.id())
+                {
+                    obj.rebuild_mosaic();
+                    return;
+                }
                 if let Some(window) = obj.root().and_downcast::<gtk::Window>() {
                     ui::MediaViewerWindow::new(&window, &target_msg).present();
                 }

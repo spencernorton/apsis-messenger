@@ -31,7 +31,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageVenue {
-        const NAME: &'static str = "PaplMessageVenue";
+        const NAME: &'static str = "ApsisMessageVenue";
         type Type = super::MessageVenue;
         type ParentType = ui::MessageBase;
 

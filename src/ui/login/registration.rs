@@ -32,7 +32,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Registration {
-        const NAME: &'static str = "PaplLoginRegistration";
+        const NAME: &'static str = "ApsisLoginRegistration";
         type Type = super::Registration;
         type ParentType = gtk::Widget;
 

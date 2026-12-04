@@ -155,8 +155,8 @@ else
 fi
 
 # --- Private patched GTK (reversed property; see FORK.md) ------------------
-# Stock GTK lacks GtkListBase:reversed and Paper Plane's chat-history
-# template panics without it. Build the matching GTK release with the
+# Stock GTK lacks GtkListBase:reversed and the chat-history template
+# panics without it. Build the matching GTK release with the
 # ported patch into a private prefix; the system GTK is never touched.
 # The second patch backports GTK's fix for a GL context leaked per media file;
 # the third (ours, not upstream) closes a crash when a playing media file is closed.
@@ -180,24 +180,18 @@ build_patched_gtk() {
         log "Patched GTK $GTK_VERSION ($GTK_PATCHES) already installed in $GTK_PREFIX"
         return
     fi
-    need_tools git meson ninja pkg-config
-    gtk_src="$BUILD_ROOT/deps/gtk-$GTK_VERSION"
-    if [ ! -d "$gtk_src/.git" ]; then
-        log "Cloning GTK $GTK_VERSION for private patched build"
-        git clone --depth 1 --branch "$GTK_VERSION" \
-            https://gitlab.gnome.org/GNOME/gtk.git "$gtk_src"
-    fi
-    # A source tree from an earlier build carries that build's patches: start from the release.
-    git -C "$gtk_src" reset -q --hard "$GTK_VERSION"
-    for patch in $GTK_PATCHES; do
-        git -C "$gtk_src" apply "$SRC_DIR/build-aux/$patch"
-    done
-    reconf=""
-    if [ -f "$BUILD_ROOT/deps/gtk-build/build.ninja" ]; then
-        reconf="--reconfigure"
-    fi
-    # shellcheck disable=SC2086
-    meson setup $reconf "$BUILD_ROOT/deps/gtk-build" "$gtk_src" \
+    need_tools meson ninja pkg-config patch python3
+    # The release tarball pinned by SHA-256 in build-aux/source-inputs.lock.json (the same
+    # input the .deb and the published corresponding source use), unpacked fresh with the
+    # lockfile's patches applied: a moved git tag or a stale tree cannot reach the build.
+    log "Unpacking verified GTK $GTK_VERSION and applying its patches"
+    rm -rf "$BUILD_ROOT/deps/gtk-src"
+    gtk_src="$(python3 "$SRC_DIR/scripts/source-inputs.py" unpack \
+        --cache "${SRC_CACHE:-$BUILD_ROOT/deps/upstream-src}" --name gtk \
+        --out "$BUILD_ROOT/deps/gtk-src")"
+    # A fresh source tree: configure a fresh build directory too.
+    rm -rf "$BUILD_ROOT/deps/gtk-build"
+    meson setup "$BUILD_ROOT/deps/gtk-build" "$gtk_src" \
         --prefix="$GTK_PREFIX" --buildtype=release \
         -Dvulkan=disabled -Dintrospection=disabled -Ddocumentation=false \
         -Dscreenshots=false -Dman-pages=false -Dbuild-demos=false \

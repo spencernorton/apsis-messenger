@@ -1,5 +1,10 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 use std::time::Instant;
 
 use adw::prelude::*;
@@ -12,6 +17,7 @@ use gtk::glib;
 use gtk::CompositeTemplate;
 
 use crate::config;
+use crate::i18n::gettext_f;
 use crate::model;
 use crate::security;
 use crate::strings;
@@ -22,18 +28,85 @@ use crate::utils;
 use crate::Application;
 use crate::APPLICATION_OPTS;
 
+/// Whether the passcode lock is engaged. Mirrors `Window::is_locked` for code that has no
+/// window at hand (notifications built by the session model).
+static APP_LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the passcode lock is engaged.
+pub(crate) fn app_is_locked() -> bool {
+    APP_LOCKED.load(Ordering::Relaxed)
+}
+
+/// How long unlock attempts are refused after `failed` wrong passcodes in a row:
+/// nothing for the first two, then 5 s doubling up to 15 minutes.
+fn unlock_backoff(failed: u32) -> Duration {
+    if failed < 3 {
+        return Duration::ZERO;
+    }
+    Duration::from_secs((5u64 << (failed - 3).min(8)).min(15 * 60))
+}
+
+/// The desktop notification id of a TDLib notification. Notification ids count per
+/// account, so the account is part of it.
+fn notification_key(database_directory: &str, notification_id: i32) -> String {
+    format!("{database_directory}-{notification_id}")
+}
+
+/// The desktop notification id older versions used: the bare TDLib notification id.
+/// Such notifications may still be on the desktop after an upgrade.
+fn legacy_notification_key(notification_id: i32) -> String {
+    notification_id.to_string()
+}
+
+/// Whether `idle_micros` of inactivity has reached the auto-lock timeout of
+/// `auto_lock_minutes` (0 or less: never).
+fn auto_lock_due(idle_micros: i64, auto_lock_minutes: i64) -> bool {
+    auto_lock_minutes > 0
+        && idle_micros >= auto_lock_minutes.saturating_mul(60).saturating_mul(1_000_000)
+}
+
+thread_local! {
+    /// Desktop notification ids of incoming calls that are ringing. The session model sends
+    /// them, so the window cannot see them in `shown_notifications`; the lock replaces them.
+    static CALL_NOTIFICATIONS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// Remembers a ringing call's notification so that locking can redact it.
+pub(crate) fn track_call_notification(id: &str) {
+    CALL_NOTIFICATIONS.with(|set| {
+        set.borrow_mut().insert(id.to_owned());
+    });
+}
+
+/// Forgets a call notification that was withdrawn.
+pub(crate) fn untrack_call_notification(id: &str) {
+    CALL_NOTIFICATIONS.with(|set| {
+        set.borrow_mut().remove(id);
+    });
+}
+
 mod imp {
     use super::*;
 
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/com/norvitech/apsis-messenger/ui/window.ui")]
     pub(crate) struct Window {
-        pub(super) settings: utils::PaperPlaneSettings,
+        pub(super) settings: utils::ApsisSettings,
         pub(super) is_locked: Cell<bool>,
         /// The last link that arrived while locked; opened after unlock.
         pub(super) held_uri: RefCell<Option<String>>,
-        pub(super) last_activity: Cell<Option<Instant>>,
-        pub(super) last_sent_online: Cell<Option<bool>>,
+        /// Wall-clock time (microseconds, `glib::real_time`) of the last activity in any of
+        /// our windows. Wall-clock, unlike a monotonic clock, keeps running while suspended.
+        pub(super) last_activity: Cell<i64>,
+        /// The online state last sent for each client.
+        pub(super) last_sent_online: RefCell<HashMap<ClientId, bool>>,
+        /// Wrong passcodes in a row, and until when attempts are refused.
+        pub(super) failed_unlocks: Cell<u32>,
+        pub(super) unlock_refused_until: Cell<Option<Instant>>,
+        /// Desktop notifications shown and not yet removed, by `notification_key`.
+        pub(super) shown_notifications: RefCell<HashSet<String>>,
+        /// Windows hidden by the lock; shown again on unlock.
+        pub(super) hidden_by_lock: RefCell<Vec<glib::WeakRef<gtk::Window>>>,
         #[template_child]
         pub(super) toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
@@ -60,7 +133,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Window {
-        const NAME: &'static str = "PaplWindow";
+        const NAME: &'static str = "ApsisWindow";
         type Type = super::Window;
         type ParentType = adw::ApplicationWindow;
 
@@ -88,7 +161,7 @@ mod imp {
             self.parent_constructed();
 
             let obj = &*self.obj();
-            self.last_activity.set(Some(Instant::now()));
+            self.last_activity.set(glib::real_time());
 
             if self
                 .settings
@@ -110,6 +183,12 @@ mod imp {
                 }),
             );
 
+            client_manager.connect_active_notifications(
+                clone!(@weak obj => move |_, notification_ids, session| {
+                    obj.handle_active_notifications(notification_ids, session);
+                }),
+            );
+
             for session in client_manager.sessions() {
                 obj.watch_session_unread(&session);
             }
@@ -123,6 +202,22 @@ mod imp {
                 obj.update_launcher_badge();
             }));
             obj.update_launcher_badge();
+
+            // The online state is per client: re-send it after switching accounts.
+            obj.client_manager_view()
+                .connect_active_client_notify(clone!(@weak obj => move |_| {
+                    obj.imp().last_sent_online.borrow_mut().clear();
+                    obj.sync_online_presence();
+                }));
+            // Apply ghost mode at once, not at the next tick.
+            if utils::has_setting_key(&self.settings, "ghost-mode") {
+                self.settings.connect_changed(
+                    Some("ghost-mode"),
+                    clone!(@weak obj => move |_, _| {
+                        obj.sync_online_presence();
+                    }),
+                );
+            }
 
             if config::PROFILE == "Devel" {
                 obj.add_css_class("devel");
@@ -188,29 +283,10 @@ mod imp {
                 &gettext("Unlock Apsis Messenger"),
             )]);
 
-            // Track desktop pointer/keyboard/scroll activity for #53 (auto-offline) and #62 (auto-lock)
-            let motion_ctrl = gtk::EventControllerMotion::new();
-            motion_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
-            motion_ctrl.connect_motion(clone!(@weak obj => move |_, _, _| {
-                obj.note_user_activity();
-            }));
-            obj.add_controller(motion_ctrl);
-
-            let key_act = gtk::EventControllerKey::new();
-            key_act.set_propagation_phase(gtk::PropagationPhase::Capture);
-            key_act.connect_key_pressed(clone!(@weak obj => @default-return glib::Propagation::Proceed, move |_, _, _, _| {
-                obj.note_user_activity();
-                glib::Propagation::Proceed
-            }));
-            obj.add_controller(key_act);
-
-            let scroll_act = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
-            scroll_act.set_propagation_phase(gtk::PropagationPhase::Capture);
-            scroll_act.connect_scroll(clone!(@weak obj => @default-return glib::Propagation::Proceed, move |_, _, _| {
-                obj.note_user_activity();
-                glib::Propagation::Proceed
-            }));
-            obj.add_controller(scroll_act);
+            // Track desktop pointer/keyboard/scroll activity for #53 (auto-offline) and #62
+            // (auto-lock), in every window of the application.
+            obj.watch_activity(obj.upcast_ref::<gtk::Window>());
+            obj.watch_toplevels();
 
             // Show first-run Telegram API credentials screen when none are configured yet,
             // otherwise engage passcode lock on startup if configured (skipped in QA/smoke).
@@ -241,8 +317,20 @@ mod imp {
 
     impl WindowImpl for Window {
         fn close_request(&self) -> glib::Propagation {
-            if let Err(err) = self.obj().save_window_size() {
+            let obj = self.obj();
+            if let Err(err) = obj.save_window_size() {
                 log::warn!("Failed to save window state, {}", &err);
+            }
+
+            // Without run-in-background, closing the window ends the application: take the
+            // same road as Quit so TDLib is shut down properly first.
+            if !obj.hides_on_close() {
+                if let Some(app) = obj.application().and_downcast::<Application>() {
+                    if !app.is_quitting() {
+                        app.activate_action("quit", None);
+                        return glib::Propagation::Stop;
+                    }
+                }
             }
 
             self.parent_close_request()
@@ -319,13 +407,176 @@ impl Window {
         if imp.is_locked.replace(true) {
             return;
         }
+        APP_LOCKED.store(true, Ordering::Relaxed);
+        crate::ai_local::clear_transcripts();
         imp.lock_entry_row.set_text("");
         imp.lock_error_label.set_visible(false);
         imp.main_stack.set_visible_child_name("locked");
+        self.hide_other_windows();
+        self.close_embedded_dialogs();
+        self.withdraw_shown_notifications();
         self.sync_online_presence();
         glib::idle_add_local_once(clone!(@weak self as obj => move || {
             obj.imp().lock_entry_row.grab_focus();
         }));
+    }
+
+    /// Leaves the locked state (after a correct passcode, or when none is set any more).
+    fn release_lock(&self) {
+        let imp = self.imp();
+        imp.lock_entry_row.set_text("");
+        imp.lock_error_label.set_visible(false);
+        imp.is_locked.set(false);
+        APP_LOCKED.store(false, Ordering::Relaxed);
+        imp.failed_unlocks.set(0);
+        imp.unlock_refused_until.set(None);
+        imp.last_activity.set(glib::real_time());
+        imp.main_stack.set_visible_child_name("unlocked");
+        self.show_windows_hidden_by_lock();
+        self.sync_online_presence();
+        self.open_held_uri();
+    }
+
+    /// Hides every window but this one, so nothing of the session stays visible
+    /// (media viewer, chat info, stories, calls, contacts, preferences, mini apps).
+    fn hide_other_windows(&self) {
+        let mut hidden = self.imp().hidden_by_lock.borrow_mut();
+        hidden.clear();
+        for window in self.other_toplevels() {
+            if window.is_visible() {
+                hidden.push(window.downgrade());
+                window.set_visible(false);
+            }
+        }
+    }
+
+    /// Closes the dialogs presented over this window (contacts, confirmations, pickers):
+    /// they sit above the page stack and would stay usable behind the lock.
+    fn close_embedded_dialogs(&self) {
+        let dialogs = self.dialogs();
+        let open: Vec<adw::Dialog> = (0..dialogs.n_items())
+            .filter_map(|index| dialogs.item(index).and_downcast::<adw::Dialog>())
+            .collect();
+        for dialog in open {
+            dialog.force_close();
+        }
+    }
+
+    fn show_windows_hidden_by_lock(&self) {
+        let hidden = self.imp().hidden_by_lock.take();
+        for window in hidden.into_iter().filter_map(|weak| weak.upgrade()) {
+            window.present();
+        }
+    }
+
+    fn other_toplevels(&self) -> Vec<gtk::Window> {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|toplevel| toplevel.downcast::<gtk::Window>().ok())
+            .filter(|window| window != self.upcast_ref::<gtk::Window>())
+            .collect()
+    }
+
+    /// Keeps windows from showing while the lock is engaged: a window opened by an
+    /// event (a call, a story) is hidden as soon as it appears. Also tracks activity in
+    /// each window.
+    fn watch_toplevels(&self) {
+        // A dialog presented over this window while locked is closed at once.
+        self.dialogs().connect_items_changed(clone!(@weak self as obj => move |_, _, _, added| {
+            if added > 0 && obj.is_locked() {
+                glib::idle_add_local_once(clone!(@weak obj => move || {
+                    if obj.is_locked() {
+                        obj.close_embedded_dialogs();
+                    }
+                }));
+            }
+        }));
+        let toplevels = gtk::Window::toplevels();
+        let watch = clone!(@weak self as obj => move |window: &gtk::Window| {
+            if window == obj.upcast_ref::<gtk::Window>() {
+                return;
+            }
+            obj.watch_activity(window);
+            window.connect_map(clone!(@weak obj => move |window| {
+                if obj.is_locked() {
+                    let window = window.clone();
+                    glib::idle_add_local_once(move || {
+                        if app_is_locked() {
+                            window.set_visible(false);
+                        }
+                    });
+                }
+            }));
+        });
+        for toplevel in self.other_toplevels() {
+            watch(&toplevel);
+        }
+        toplevels.connect_items_changed(move |toplevels, position, _, added| {
+            for index in position..position + added {
+                if let Some(window) = toplevels.item(index).and_downcast::<gtk::Window>() {
+                    watch(&window);
+                }
+            }
+        });
+    }
+
+    /// Records pointer, keyboard and scroll activity in `window` (see `note_user_activity`).
+    fn watch_activity(&self, window: &gtk::Window) {
+        let motion_ctrl = gtk::EventControllerMotion::new();
+        motion_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
+        motion_ctrl.connect_motion(clone!(@weak self as obj => move |_, _, _| {
+            obj.note_user_activity();
+        }));
+        window.add_controller(motion_ctrl);
+
+        let key_act = gtk::EventControllerKey::new();
+        key_act.set_propagation_phase(gtk::PropagationPhase::Capture);
+        key_act.connect_key_pressed(clone!(@weak self as obj => @default-return glib::Propagation::Proceed, move |_, _, _, _| {
+            obj.note_user_activity();
+            glib::Propagation::Proceed
+        }));
+        window.add_controller(key_act);
+
+        let scroll_act = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll_act.set_propagation_phase(gtk::PropagationPhase::Capture);
+        scroll_act.connect_scroll(clone!(@weak self as obj => @default-return glib::Propagation::Proceed, move |_, _, _| {
+            obj.note_user_activity();
+            glib::Propagation::Proceed
+        }));
+        window.add_controller(scroll_act);
+
+        window.connect_is_active_notify(clone!(@weak self as obj => move |window| {
+            if window.is_active() {
+                obj.note_user_activity();
+            }
+            obj.sync_online_presence();
+        }));
+    }
+
+    /// Whether any window of the application has the focus.
+    fn any_window_active(&self) -> bool {
+        self.is_active() || self.other_toplevels().iter().any(|window| window.is_active())
+    }
+
+    /// Removes the desktop notifications shown so far: their text must not stay on the
+    /// desktop behind the lock.
+    fn withdraw_shown_notifications(&self) {
+        let Some(app) = self.application() else {
+            return;
+        };
+        for key in self.imp().shown_notifications.take() {
+            app.withdraw_notification(&key);
+        }
+        // Ringing calls: replace the caller's name with a redacted notification.
+        let calls: Vec<String> = CALL_NOTIFICATIONS.with(|set| set.borrow().iter().cloned().collect());
+        for key in calls {
+            let redacted = gio::Notification::new(&gettext("Incoming Call"));
+            redacted.set_body(Some(&gettext(
+                "Locked — unlock Apsis Messenger to see who is calling",
+            )));
+            redacted.set_priority(gio::NotificationPriority::Urgent);
+            app.send_notification(Some(&key), &redacted);
+        }
     }
 
     pub(crate) fn qa_try_unlock_with(&self, passcode: &str) {
@@ -335,24 +586,35 @@ impl Window {
 
     fn attempt_unlock(&self) {
         let imp = self.imp();
+
+        if let Some(until) = imp.unlock_refused_until.get() {
+            let remaining = until.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                imp.lock_entry_row.set_text("");
+                imp.lock_error_label.set_label(&gettext_f(
+                    "Too many attempts — try again in {seconds} s",
+                    &[("seconds", &(remaining.as_secs() + 1).to_string())],
+                ));
+                imp.lock_error_label.set_visible(true);
+                return;
+            }
+        }
+
         let entered = imp.lock_entry_row.text().to_string();
         let Some(record) = security::configured_passcode_record() else {
-            imp.is_locked.set(false);
-            imp.main_stack.set_visible_child_name("unlocked");
-            self.sync_online_presence();
-            self.open_held_uri();
+            self.release_lock();
             return;
         };
 
         if security::verify_passcode(&entered, &record) {
-            imp.lock_entry_row.set_text("");
-            imp.lock_error_label.set_visible(false);
-            imp.is_locked.set(false);
-            imp.last_activity.set(Some(Instant::now()));
-            imp.main_stack.set_visible_child_name("unlocked");
-            self.sync_online_presence();
-            self.open_held_uri();
+            self.release_lock();
         } else {
+            let failed = imp.failed_unlocks.get().saturating_add(1);
+            imp.failed_unlocks.set(failed);
+            let delay = unlock_backoff(failed);
+            imp.unlock_refused_until
+                .set((!delay.is_zero()).then(|| Instant::now() + delay));
+
             imp.lock_entry_row.set_text("");
             imp.lock_error_label
                 .set_label(&gettext("Incorrect passcode — please try again"));
@@ -361,29 +623,49 @@ impl Window {
         }
     }
 
+    /// Engages the lock when the inactivity deadline has passed. Returns whether it did.
+    /// Must run before `last_activity` is refreshed: input after a long suspend would
+    /// otherwise erase an expired deadline.
+    fn lock_if_idle_too_long(&self) -> bool {
+        if self.is_locked() || !security::is_passcode_configured() {
+            return false;
+        }
+        let idle_micros = glib::real_time().saturating_sub(self.imp().last_activity.get());
+        if auto_lock_due(idle_micros, utils::setting_int("auto-lock-minutes", 0) as i64) {
+            self.engage_lock();
+            return true;
+        }
+        false
+    }
+
     fn note_user_activity(&self) {
         let imp = self.imp();
-        imp.last_activity.set(Some(Instant::now()));
-        if self.is_active() && !self.is_locked() && imp.last_sent_online.get() != Some(true) {
+        if self.lock_if_idle_too_long() {
+            return;
+        }
+        imp.last_activity.set(glib::real_time());
+        if self.any_window_active() && !self.is_locked() && !self.last_sent_online_is(true) {
             self.sync_online_presence();
         }
     }
 
-    fn tick_activity_supervisor(&self) {
-        let idle_secs = self
-            .imp()
-            .last_activity
-            .get()
-            .map(|t| t.elapsed().as_secs())
-            .unwrap_or(0);
+    /// Seconds since the last activity; suspend time counts.
+    fn idle_secs(&self) -> u64 {
+        let idle_micros = glib::real_time().saturating_sub(self.imp().last_activity.get());
+        (idle_micros.max(0) / 1_000_000) as u64
+    }
 
+    fn last_sent_online_is(&self, online: bool) -> bool {
+        let Some(client) = self.client_manager_view().active_client() else {
+            return false;
+        };
+        self.imp().last_sent_online.borrow().get(&client.id()) == Some(&online)
+    }
+
+    fn tick_activity_supervisor(&self) {
         // #62 Auto-lock on idle when configured
-        if !self.is_locked() && security::is_passcode_configured() {
-            let auto_mins = utils::setting_int("auto-lock-minutes", 0);
-            if auto_mins > 0 && idle_secs >= (auto_mins as u64) * 60 {
-                self.engage_lock();
-                return;
-            }
+        if self.lock_if_idle_too_long() {
+            return;
         }
 
         // #53 Transition status to offline after 30s of pointer/keyboard inactivity
@@ -392,35 +674,63 @@ impl Window {
 
     pub(crate) fn sync_online_presence(&self) {
         let imp = self.imp();
-        let idle_secs = imp
-            .last_activity
-            .get()
-            .map(|t| t.elapsed().as_secs())
-            .unwrap_or(0);
+        let idle_secs = self.idle_secs();
         let auto_offline = utils::setting_bool("auto-offline-idle", true);
         let ghost = utils::setting_bool("ghost-mode", false);
-        let desired_online = self.is_active()
+        let desired_online = self.any_window_active()
             && !self.is_locked()
             && !ghost
             && (!auto_offline || idle_secs < 30);
 
-        if imp.last_sent_online.get() == Some(desired_online) {
+        let Some(client) = self.client_manager_view().active_client() else {
+            return;
+        };
+        if imp.last_sent_online.borrow().get(&client.id()) == Some(&desired_online) {
             return;
         }
-        imp.last_sent_online.set(Some(desired_online));
+        imp.last_sent_online
+            .borrow_mut()
+            .insert(client.id(), desired_online);
 
-        if let Some(client) = self.client_manager_view().active_client() {
-            utils::spawn(async move {
-                client.set_online(desired_online).await;
-            });
-        }
+        utils::spawn(async move {
+            client.set_online(desired_online).await;
+        });
     }
 
     pub(crate) fn select_chat(&self, client_id: ClientId, chat_id: ChatId) {
         self.client_manager_view().select_chat(client_id, chat_id);
     }
 
+    /// Handles the notification button "Mark as Read". Does nothing while locked: it would
+    /// act on the account without the passcode.
+    pub(crate) fn handle_mark_read_action(
+        &self,
+        client_id: ClientId,
+        chat_id: ChatId,
+        notification_id: i32,
+    ) {
+        if self.is_locked() {
+            return;
+        }
+        self.withdraw_notification_of(client_id, notification_id);
+        self.mark_chat_read(client_id, chat_id);
+    }
+
+    fn withdraw_notification_of(&self, client_id: ClientId, notification_id: i32) {
+        let Some(client) = self.client_manager_view().client_manager().client(client_id) else {
+            return;
+        };
+        let key = notification_key(&client.database_info().0.directory_base_name, notification_id);
+        self.imp().shown_notifications.borrow_mut().remove(&key);
+        if let Some(app) = self.application() {
+            app.withdraw_notification(&key);
+        }
+    }
+
     pub(crate) fn mark_chat_read(&self, client_id: ClientId, chat_id: ChatId) {
+        if self.is_locked() {
+            return;
+        }
         if let Some(client) = self.client_manager_view().client_manager().client(client_id) {
             if let Some(session) = client.state().and_downcast::<model::ClientStateSession>() {
                 if let Some(chat) = session.try_chat(chat_id) {
@@ -502,21 +812,26 @@ impl Window {
         notification_group: model::BoxedUpdateNotificationGroup,
         session: &model::ClientStateSession,
     ) {
-        let app = self.application().unwrap();
+        let Some(app) = self.application() else {
+            return;
+        };
 
         let Some(chat) = session.try_chat(notification_group.0.chat_id) else {
             return;
         };
 
         let locked = self.is_locked();
+        let database_directory = session.client_().database_info().0.directory_base_name;
 
         for notification in notification_group.0.added_notifications {
             let notification_id = notification.id;
+            let key = notification_key(&database_directory, notification_id);
 
             if locked {
-                let redacted = gio::Notification::new(&gettext("Messenger"));
-                redacted.set_body(Some(&gettext("Locked — unlock Messenger to read message")));
-                app.send_notification(Some(&notification_id.to_string()), &redacted);
+                let redacted = gio::Notification::new(&gettext("Apsis Messenger"));
+                redacted.set_body(Some(&gettext("Locked — unlock Apsis Messenger to read the message")));
+                self.imp().shown_notifications.borrow_mut().insert(key.clone());
+                app.send_notification(Some(&key), &redacted);
                 continue;
             }
 
@@ -556,6 +871,8 @@ impl Window {
                     Some(&(session.client_().id(), chat.id(), notification_id).to_variant()),
                 );
 
+                self.imp().shown_notifications.borrow_mut().insert(key.clone());
+
                 if let Some(avatar) = chat.avatar() {
                     let avatar_file = &avatar.0;
                     if avatar_file.local.is_downloading_completed
@@ -565,24 +882,29 @@ impl Window {
                         if let Ok(texture) = gdk::Texture::from_filename(&avatar_file.local.path) {
                             notification.set_icon(&texture);
                         }
-                        app.send_notification(Some(&notification_id.to_string()), &notification);
+                        app.send_notification(Some(&key), &notification);
                     } else {
-                        app.send_notification(Some(&notification_id.to_string()), &notification);
+                        app.send_notification(Some(&key), &notification);
 
                         let file_id = avatar_file.id;
                         utils::spawn(
-                            clone!(@weak session, @weak app => async move {
+                            clone!(@weak session, @weak app, @weak self as obj => async move {
                                 match session.download_file(file_id).await {
                                     Ok(file) => {
+                                        // The lock may have engaged, or the notification been
+                                        // removed, while the avatar was downloading: do not
+                                        // bring its text back.
+                                        if app_is_locked()
+                                            || !obj.imp().shown_notifications.borrow().contains(&key)
+                                        {
+                                            return;
+                                        }
                                         if let Ok(texture) =
                                             gdk::Texture::from_filename(&file.local.path)
                                         {
                                             notification.set_icon(&texture);
 
-                                            app.send_notification(
-                                                Some(&notification_id.to_string()),
-                                                &notification,
-                                            );
+                                            app.send_notification(Some(&key), &notification);
                                         }
                                     }
                                     Err(e) => {
@@ -593,13 +915,46 @@ impl Window {
                         );
                     }
                 } else {
-                    app.send_notification(Some(&notification_id.to_string()), &notification);
+                    app.send_notification(Some(&key), &notification);
                 }
             }
         }
 
         for notification_id in notification_group.0.removed_notification_ids {
-            app.withdraw_notification(&notification_id.to_string());
+            let key = notification_key(&database_directory, notification_id);
+            self.imp().shown_notifications.borrow_mut().remove(&key);
+            app.withdraw_notification(&key);
+            app.withdraw_notification(&legacy_notification_key(notification_id));
+        }
+    }
+
+    /// TDLib's list of notifications that were active when the application last ran.
+    /// They may still be on the desktop: remember them so that later removals reach
+    /// them, and take down any that carry message text if the app starts locked.
+    fn handle_active_notifications(
+        &self,
+        notification_ids: Vec<String>,
+        session: &model::ClientStateSession,
+    ) {
+        let database_directory = session.client_().database_info().0.directory_base_name;
+        let locked = self.is_locked();
+        for id in notification_ids {
+            let Ok(id) = id.parse::<i32>() else {
+                continue;
+            };
+            let key = notification_key(&database_directory, id);
+            let legacy = legacy_notification_key(id);
+            if locked {
+                if let Some(app) = self.application() {
+                    app.withdraw_notification(&key);
+                    app.withdraw_notification(&legacy);
+                }
+            } else {
+                let mut shown = self.imp().shown_notifications.borrow_mut();
+                shown.insert(key);
+                // Older versions used the bare id: the lock and removals must reach those too.
+                shown.insert(legacy);
+            }
         }
     }
 
@@ -641,8 +996,14 @@ impl Window {
                     imp.api_id_row.set_text("");
                     imp.api_hash_row.set_text("");
                     imp.client_manager_view.start_with_credentials();
-                    imp.main_stack.set_visible_child_name("unlocked");
-                    utils::show_toast(self, gettext("Telegram API credentials saved"));
+                    // Setup is the first thing shown on a fresh start, which skipped the
+                    // lock: engage it now when a passcode exists.
+                    if security::is_passcode_configured() {
+                        self.engage_lock();
+                    } else {
+                        imp.main_stack.set_visible_child_name("unlocked");
+                        utils::show_toast(self, gettext("Telegram API credentials saved"));
+                    }
                 }
                 Err(e) => {
                     imp.api_setup_error_label.set_label(&e);
@@ -677,4 +1038,57 @@ fn desktop_glass_available() -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_wrong_passcodes_cost_nothing() {
+        assert_eq!(unlock_backoff(0), Duration::ZERO);
+        assert_eq!(unlock_backoff(1), Duration::ZERO);
+        assert_eq!(unlock_backoff(2), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_back_off_doubles_and_is_capped() {
+        assert_eq!(unlock_backoff(3), Duration::from_secs(5));
+        assert_eq!(unlock_backoff(4), Duration::from_secs(10));
+        assert_eq!(unlock_backoff(5), Duration::from_secs(20));
+        assert_eq!(unlock_backoff(30), Duration::from_secs(15 * 60));
+        assert_eq!(unlock_backoff(u32::MAX), Duration::from_secs(15 * 60));
+    }
+
+    #[test]
+    fn notification_keys_differ_per_account() {
+        assert_ne!(notification_key("db1", 7), notification_key("db2", 7));
+        assert_eq!(notification_key("db1", 7), notification_key("db1", 7));
+    }
+
+    #[test]
+    fn legacy_notification_keys_are_the_bare_id() {
+        assert_eq!(legacy_notification_key(7), "7");
+        assert_ne!(legacy_notification_key(7), notification_key("db1", 7));
+    }
+
+    #[test]
+    fn auto_lock_deadline() {
+        let minute = 60 * 1_000_000;
+        assert!(!auto_lock_due(100 * minute, 0));
+        assert!(!auto_lock_due(100 * minute, -5));
+        assert!(!auto_lock_due(5 * minute - 1, 5));
+        assert!(auto_lock_due(5 * minute, 5));
+        assert!(auto_lock_due(i64::MAX, 5));
+        assert!(!auto_lock_due(i64::MAX, 0));
+    }
+
+    #[test]
+    fn call_notification_tracking() {
+        track_call_notification("call-1");
+        track_call_notification("call-1");
+        assert_eq!(CALL_NOTIFICATIONS.with(|s| s.borrow().len()), 1);
+        untrack_call_notification("call-1");
+        assert!(CALL_NOTIFICATIONS.with(|s| s.borrow().is_empty()));
+    }
 }

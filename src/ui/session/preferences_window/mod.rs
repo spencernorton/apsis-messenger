@@ -49,25 +49,6 @@ const ACCENT_SWATCHES: &[(&str, &str, &str)] = &[
     ("monochrome", "#7a808e", "Monochrome"),
 ];
 
-const BUBBLE_THEME_OPTIONS: &[(&str, &str)] = &[
-    ("default", "Default"),
-    ("telegram", "Classic Telegram"),
-    ("norvi", "Norvi Slate"),
-    ("oled", "Midnight OLED"),
-    ("forest", "Forest"),
-    ("sunset", "Sunset"),
-    ("violet", "Royal Indigo"),
-    ("monochrome", "Monochrome"),
-    ("custom", "Custom"),
-];
-
-const BUBBLE_STYLE_OPTIONS: &[(&str, &str)] = &[
-    ("sculpted", "Sculpted Soft-Tail"),
-    ("pills", "Clean Grouped Pills"),
-    ("glass", "Norvi Frosted Glass"),
-    ("card", "Architectural Crisp Card"),
-];
-
 const BUBBLE_ANIMATION_OPTIONS: &[(&str, &str)] = &[
     ("snappy", "Crisp & Snappy"),
     ("spring", "Tactile Spring"),
@@ -116,7 +97,7 @@ const FOLDER_ICONS: &[&str] = &[
     "All", "Unread", "Unmuted", "Bots", "Channels", "Groups", "Private",
     "Custom", "Setup", "Cat", "Crown", "Favorite", "Flower", "Game",
     "Home", "Love", "Mask", "Party", "Sport", "Study", "Trade",
-    "Travel", "Work", "Airplane", "Book", "Light", "Like", "Money", "Note",
+    "Travel", "Work", "Airplane", "Book", "Light", "Like", "Money", "Note", "Palette",
 ];
 
 mod imp {
@@ -177,6 +158,10 @@ mod imp {
         #[template_child]
         pub(super) active_sessions_list: TemplateChild<gtk::ListBox>,
         #[template_child]
+        pub(super) terminate_other_sessions_button: TemplateChild<gtk::Button>,
+        pub(super) privacy_refresh_gen: Cell<u32>,
+        pub(super) sessions_refresh_gen: Cell<u32>,
+        #[template_child]
         pub(super) cache_size_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) profile_first_name_row: TemplateChild<adw::EntryRow>,
@@ -223,9 +208,31 @@ mod imp {
             std::cell::RefCell<Option<Rc<appearance_preview::AppearancePreview>>>,
         pub(super) style_dark_handler: std::cell::RefCell<Option<glib::SignalHandlerId>>,
         #[template_child]
+        pub(super) toast_overlay: TemplateChild<adw::ToastOverlay>,
+        #[template_child]
+        pub(super) navigation_view: TemplateChild<adw::NavigationView>,
+        #[template_child]
+        pub(super) pages_stack: TemplateChild<adw::ViewStack>,
+        #[template_child]
+        pub(super) appearance_stack: TemplateChild<gtk::Stack>,
+        #[template_child]
+        pub(super) subtab_bubbles_btn: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) subtab_colors_btn: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) subtab_typography_btn: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) subtab_wallpaper_btn: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
+        pub(super) subtab_profiles_btn: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
         pub(super) appearance_preview_host: TemplateChild<gtk::Box>,
         #[template_child]
+        pub(super) bubble_style_grid: TemplateChild<gtk::Grid>,
+        #[template_child]
         pub(super) bubble_theme_grid: TemplateChild<gtk::Grid>,
+        #[template_child]
+        pub(super) custom_colors_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub(super) typography_specimen_host: TemplateChild<gtk::Box>,
         #[template_child]
@@ -235,8 +242,6 @@ mod imp {
         #[template_child]
         pub(super) accent_color_button: TemplateChild<gtk::ColorDialogButton>,
         #[template_child]
-        pub(super) bubble_theme_row: TemplateChild<adw::ComboRow>,
-        #[template_child]
         pub(super) outgoing_color_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub(super) outgoing_color_button: TemplateChild<gtk::ColorDialogButton>,
@@ -244,8 +249,6 @@ mod imp {
         pub(super) incoming_color_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub(super) incoming_color_button: TemplateChild<gtk::ColorDialogButton>,
-        #[template_child]
-        pub(super) bubble_style_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub(super) bubble_animation_row: TemplateChild<adw::ComboRow>,
         #[template_child]
@@ -274,9 +277,9 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for PreferencesWindow {
-        const NAME: &'static str = "PaplPreferencesWindow";
+        const NAME: &'static str = "ApsisPreferencesWindow";
         type Type = super::PreferencesWindow;
-        type ParentType = adw::PreferencesWindow;
+        type ParentType = adw::Window;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -321,6 +324,20 @@ mod imp {
             klass.install_action("preferences.remove-passcode", None, move |widget, _, _| {
                 widget.remove_passcode();
             });
+            klass.install_action(
+                "preferences.terminate-other-sessions",
+                None,
+                move |widget, _, _| {
+                    widget.confirm_terminate_other_sessions();
+                },
+            );
+            klass.install_action_async(
+                "preferences.remove-profile-photo",
+                None,
+                |widget, _, _| async move {
+                    widget.remove_profile_photo().await;
+                },
+            );
             klass.install_action_async(
                 "preferences.save-profile-name",
                 None,
@@ -423,6 +440,8 @@ mod imp {
             }
 
             obj.setup_bindings();
+            obj.setup_appearance_subtabs();
+            obj.setup_escape_shortcut();
             obj.setup_theme_bindings();
             obj.refresh_passcode_status();
             obj.setup_connection();
@@ -449,12 +468,11 @@ mod imp {
     impl WidgetImpl for PreferencesWindow {}
     impl WindowImpl for PreferencesWindow {}
     impl AdwWindowImpl for PreferencesWindow {}
-    impl PreferencesWindowImpl for PreferencesWindow {}
 }
 
 glib::wrapper! {
     pub(crate) struct PreferencesWindow(ObjectSubclass<imp::PreferencesWindow>)
-        @extends gtk::Widget, gtk::Window, adw::Window, adw::PreferencesWindow;
+        @extends gtk::Widget, gtk::Window, adw::Window;
 }
 
 impl PreferencesWindow {
@@ -463,6 +481,72 @@ impl PreferencesWindow {
             .property("transient-for", parent_window)
             .property("session", session)
             .build()
+    }
+
+    pub(crate) fn add_toast(&self, toast: adw::Toast) {
+        self.imp().toast_overlay.add_toast(toast);
+    }
+
+    pub(crate) fn set_visible_page_name(&self, name: &str) {
+        self.imp().pages_stack.set_visible_child_name(name);
+    }
+
+    pub(crate) fn push_subpage(&self, page: &adw::NavigationPage) {
+        self.imp().navigation_view.push(page);
+    }
+
+    pub(crate) fn pop_subpage(&self) -> bool {
+        self.imp().navigation_view.pop()
+    }
+
+    pub(crate) fn set_appearance_subtab(&self, name: &str) {
+        let imp = self.imp();
+        let target_btn = match name {
+            "colors" => &imp.subtab_colors_btn,
+            "typography" => &imp.subtab_typography_btn,
+            "wallpaper" => &imp.subtab_wallpaper_btn,
+            "profiles" => &imp.subtab_profiles_btn,
+            _ => &imp.subtab_bubbles_btn,
+        };
+        target_btn.set_active(true);
+        imp.appearance_stack.set_visible_child_name(name);
+    }
+
+    fn setup_appearance_subtabs(&self) {
+        let imp = self.imp();
+        for (name, btn) in [
+            ("bubbles", &*imp.subtab_bubbles_btn),
+            ("colors", &*imp.subtab_colors_btn),
+            ("typography", &*imp.subtab_typography_btn),
+            ("wallpaper", &*imp.subtab_wallpaper_btn),
+            ("profiles", &*imp.subtab_profiles_btn),
+        ] {
+            btn.connect_toggled(clone!(@weak self as obj => move |toggle| {
+                if toggle.is_active() {
+                    obj.imp().appearance_stack.set_visible_child_name(name);
+                }
+            }));
+        }
+    }
+
+    fn setup_escape_shortcut(&self) {
+        let controller = gtk::ShortcutController::new();
+        controller.set_scope(gtk::ShortcutScope::Local);
+        let action = gtk::CallbackAction::new(|widget, _| {
+            if let Some(win) = widget.downcast_ref::<PreferencesWindow>() {
+                if !win.pop_subpage() {
+                    win.close();
+                }
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        controller.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(action),
+        ));
+        self.add_controller(controller);
     }
 
     pub(super) fn session_model(&self) -> Option<model::ClientStateSession> {
@@ -640,14 +724,9 @@ impl PreferencesWindow {
         }
 
         imp.profile_username_row
-            .connect_apply(clone!(@weak self as obj => move |row| {
-                let uname = row.text().trim().trim_start_matches('@').to_string();
-                let Some(cid) = obj.client_id() else { return; };
+            .connect_apply(clone!(@weak self as obj => move |_| {
                 utils::spawn(clone!(@weak obj => async move {
-                    match tdlib::functions::set_username(uname, cid).await {
-                        Ok(_) => obj.add_toast(adw::Toast::new(&gettext("Updated Telegram username"))),
-                        Err(e) => obj.add_toast(adw::Toast::new(&e.message)),
-                    }
+                    obj.apply_username().await;
                 }));
             }));
 
@@ -763,7 +842,7 @@ impl PreferencesWindow {
         key: &'static str,
         fallback_hex: &'static str,
         preset_key: &'static str,
-        preset_row: &adw::ComboRow,
+        preset_row: Option<&adw::ComboRow>,
         preset_options: &'static [(&'static str, &'static str)],
     ) {
         let settings = gio::Settings::new(config::APP_ID);
@@ -784,8 +863,8 @@ impl PreferencesWindow {
             return;
         }
 
-        let preset_row = preset_row.clone();
-        button.connect_rgba_notify(clone!(@weak preset_row => move |btn| {
+        let preset_row_weak = preset_row.map(|r| r.downgrade());
+        button.connect_rgba_notify(move |btn| {
             let hex = rgba_to_hex(&btn.rgba());
             let s = gio::Settings::new(config::APP_ID);
             let current = s.string(key).to_string();
@@ -802,9 +881,11 @@ impl PreferencesWindow {
             let _ = s.set_string(key, &hex);
             if utils::has_setting_key(&s, preset_key) && s.string(preset_key) != "custom" {
                 let _ = s.set_string(preset_key, "custom");
-                preset_row.set_selected(option_index(preset_options, "custom"));
+                if let Some(row) = preset_row_weak.as_ref().and_then(|w| w.upgrade()) {
+                    row.set_selected(option_index(preset_options, "custom"));
+                }
             }
-        }));
+        });
     }
 
     pub(super) fn setup_device_entry(
@@ -835,18 +916,6 @@ impl PreferencesWindow {
             "accent-preset",
             ACCENT_PRESET_OPTIONS,
             "default",
-        );
-        self.setup_choice_combo(
-            &imp.bubble_theme_row,
-            "bubble-theme",
-            BUBBLE_THEME_OPTIONS,
-            "default",
-        );
-        self.setup_choice_combo(
-            &imp.bubble_style_row,
-            "bubble-style",
-            BUBBLE_STYLE_OPTIONS,
-            "sculpted",
         );
         self.setup_choice_combo(
             &imp.bubble_animation_row,
@@ -906,7 +975,7 @@ impl PreferencesWindow {
             "accent-custom-color",
             "#3584e4",
             "accent-preset",
-            &imp.accent_preset_row,
+            Some(&imp.accent_preset_row),
             ACCENT_PRESET_OPTIONS,
         );
         self.setup_color_button(
@@ -914,16 +983,16 @@ impl PreferencesWindow {
             "outgoing-bubble-color",
             "#ddecff",
             "bubble-theme",
-            &imp.bubble_theme_row,
-            BUBBLE_THEME_OPTIONS,
+            None,
+            &[],
         );
         self.setup_color_button(
             &imp.incoming_color_button,
             "incoming-bubble-color",
             "#ffffff",
             "bubble-theme",
-            &imp.bubble_theme_row,
-            BUBBLE_THEME_OPTIONS,
+            None,
+            &[],
         );
 
         self.setup_device_entry(
@@ -999,12 +1068,20 @@ impl PreferencesWindow {
 
         self.sync_wallpaper_path_row();
 
-        // Mount interactive Live Chat Preview, 3×3 visual Bubble Theme tiles,
-        // and Live Typography Specimen on the Appearance page.
+        // Mount interactive Live Chat Preview, visual Bubble Style picker grid,
+        // 3×3 visual Bubble Theme tiles, and Live Typography Specimen on the Appearance page.
         let preview = appearance_preview::AppearancePreview::mount(
             &imp.appearance_preview_host,
+            &imp.bubble_style_grid,
             &imp.bubble_theme_grid,
             &imp.typography_specimen_host,
+            clone!(@weak self as obj => move |style_id| {
+                let s = gio::Settings::new(config::APP_ID);
+                if utils::has_setting_key(&s, "bubble-style") {
+                    let _ = s.set_string("bubble-style", style_id);
+                }
+                obj.refresh_theme_controls();
+            }),
             clone!(@weak self as obj => move |theme_id| {
                 let s = gio::Settings::new(config::APP_ID);
                 if utils::has_setting_key(&s, "bubble-theme") {
@@ -1161,14 +1238,6 @@ impl PreferencesWindow {
             ACCENT_PRESET_OPTIONS,
             &string_or("accent-preset", "default"),
         ));
-        imp.bubble_theme_row.set_selected(option_index(
-            BUBBLE_THEME_OPTIONS,
-            &string_or("bubble-theme", "default"),
-        ));
-        imp.bubble_style_row.set_selected(option_index(
-            BUBBLE_STYLE_OPTIONS,
-            &string_or("bubble-style", "sculpted"),
-        ));
         imp.bubble_animation_row.set_selected(option_index(
             BUBBLE_ANIMATION_OPTIONS,
             &string_or("bubble-animation", "snappy"),
@@ -1241,6 +1310,7 @@ impl PreferencesWindow {
     fn sync_custom_bubble_rows(&self) {
         let imp = self.imp();
         let is_custom = utils::setting_string("bubble-theme", "default") == "custom";
+        imp.custom_colors_group.set_visible(is_custom);
         imp.outgoing_color_row.set_visible(is_custom);
         imp.incoming_color_row.set_visible(is_custom);
     }
@@ -1726,12 +1796,7 @@ pub(super) fn set_autostart_enabled(enabled: bool) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let exec = "apsis-messenger --background";
-        let content = format!(
-            "[Desktop Entry]\nType=Application\nName=Apsis Messenger\nComment=Native GTK4 Telegram client\nExec={exec}\nIcon={app_id}\nTerminal=false\nStartupNotify=false\nStartupWMClass={app_id}\nX-GNOME-Autostart-enabled=true\n",
-            app_id = config::APP_ID
-        );
-        std::fs::write(path, content)
+        std::fs::write(path, crate::utils::autostart_desktop_entry())
     } else if path.exists() {
         std::fs::remove_file(path)
     } else {

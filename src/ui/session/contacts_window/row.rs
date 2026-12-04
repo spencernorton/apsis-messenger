@@ -29,7 +29,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Row {
-        const NAME: &'static str = "PaplContactRow";
+        const NAME: &'static str = "ApsisContactRow";
         type Type = super::Row;
         type ParentType = gtk::Widget;
 

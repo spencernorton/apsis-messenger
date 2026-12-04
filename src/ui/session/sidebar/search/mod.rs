@@ -20,6 +20,7 @@ pub(crate) use self::row::Row;
 pub(crate) use self::section::Section;
 pub(crate) use self::section::SectionType;
 pub(crate) use self::section_row::SectionRow;
+use crate::i18n::gettext_f;
 use crate::model;
 use crate::ui;
 use crate::utils;
@@ -33,6 +34,8 @@ mod imp {
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         pub(super) media_filter_index: Cell<u32>,
         pub(super) global_seq: Cell<u64>,
+        /// Generation of the running chat search; an older search stops when it sees a newer one.
+        pub(super) search_seq: Cell<u64>,
         #[template_child]
         pub(super) toolbar_view: TemplateChild<adw::ToolbarView>,
         #[template_child]
@@ -51,7 +54,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Search {
-        const NAME: &'static str = "PaplSidebarSearch";
+        const NAME: &'static str = "ApsisSidebarSearch";
         type Type = super::Search;
         type ParentType = gtk::Widget;
 
@@ -155,6 +158,11 @@ impl Search {
             // for getting the recently found chats.
             imp.search_entry.set_text("");
         }
+    }
+
+    /// Starts a search for `query` (the text of the search entry is replaced).
+    pub(crate) fn set_query(&self, query: &str) {
+        self.imp().search_entry.set_text(query);
     }
 
     pub(crate) fn session(&self) -> Option<model::ClientStateSession> {
@@ -302,15 +310,24 @@ impl Search {
     #[template_callback]
     async fn search(&self) {
         let imp = self.imp();
-        let session = self.session().unwrap();
+        let Some(session) = self.session() else {
+            return;
+        };
+        let seq = imp.search_seq.get().wrapping_add(1);
+        imp.search_seq.set(seq);
         let query = imp.search_entry.text().to_string();
         let list = gio::ListStore::new::<glib::Object>();
         let mut found_chat_ids: Vec<i64> = vec![];
+        let mut chats_section_added = false;
 
         const MAX_KNOWN_CHATS: i32 = 50;
 
         imp.selection.set_model(Some(&list));
         list.connect_items_changed(clone!(@weak self as obj => move |list, _, _, _| {
+            // A superseded search must not flip the page of the one now shown.
+            if obj.imp().search_seq.get() != seq {
+                return;
+            }
             obj.imp().stack.set_visible_child_name(if list.n_items() > 0 {
                 "results"
             } else {
@@ -330,6 +347,7 @@ impl Search {
             let own_user_id = session.me_().id();
             if let Some(own_chat) = session.try_chat(own_user_id) {
                 list.append(&Section::new(SectionType::Chats));
+                chats_section_added = true;
 
                 found_chat_ids.push(own_user_id);
                 list.append(&own_chat);
@@ -337,13 +355,20 @@ impl Search {
         }
 
         // Search chats locally (or get the recently found chats if the query is empty)
-        match tdlib::functions::search_chats(query.clone(), None, 30, session.client_().id()).await {
+        let local = tdlib::functions::search_chats(query.clone(), None, 30, session.client_().id()).await;
+        if imp.search_seq.get() != seq {
+            return;
+        }
+        match local {
             Ok(tdlib::enums::Chats::Chats(mut data)) if !data.chat_ids.is_empty() => {
-                list.append(&Section::new(if query.is_empty() {
-                    SectionType::Recent
-                } else {
-                    SectionType::Chats
-                }));
+                // Saved Messages already opened the "Chats" section.
+                if !chats_section_added {
+                    list.append(&Section::new(if query.is_empty() {
+                        SectionType::Recent
+                    } else {
+                        SectionType::Chats
+                    }));
+                }
 
                 let chats: Vec<model::Chat> = data
                     .chat_ids
@@ -374,14 +399,17 @@ impl Search {
         }
 
         // Search known chats on server
-        match tdlib::functions::search_chats_on_server(
+        let on_server = tdlib::functions::search_chats_on_server(
             query.clone(),
             None,
             MAX_KNOWN_CHATS - found_chat_ids.len() as i32,
             session.client_().id(),
         )
-        .await
-        {
+        .await;
+        if imp.search_seq.get() != seq {
+            return;
+        }
+        match on_server {
             Ok(tdlib::enums::Chats::Chats(data)) if !data.chat_ids.is_empty() => {
                 if found_chat_ids.is_empty() {
                     list.append(&Section::new(SectionType::Chats));
@@ -413,13 +441,16 @@ impl Search {
         }
 
         // Search contacts
-        match tdlib::functions::search_contacts(
+        let contacts = tdlib::functions::search_contacts(
             query.clone(),
             MAX_KNOWN_CHATS - found_chat_ids.len() as i32,
             session.client_().id(),
         )
-        .await
-        {
+        .await;
+        if imp.search_seq.get() != seq {
+            return;
+        }
+        match contacts {
             Ok(tdlib::enums::Users::Users(data)) if !data.user_ids.is_empty() => {
                 if found_chat_ids.is_empty() {
                     list.append(&Section::new(SectionType::Chats));
@@ -449,7 +480,11 @@ impl Search {
         }
 
         // Search public chats
-        match tdlib::functions::search_public_chats(query.clone(), None, session.client_().id()).await {
+        let public = tdlib::functions::search_public_chats(query.clone(), None, session.client_().id()).await;
+        if imp.search_seq.get() != seq {
+            return;
+        }
+        match public {
             Ok(tdlib::enums::Chats::Chats(data)) if !data.chat_ids.is_empty() => {
                 list.append(&Section::new(SectionType::Global));
 
@@ -478,8 +513,12 @@ impl Search {
 
     #[template_callback]
     async fn list_activate(&self, position: u32) {
-        let item = self.imp().selection.item(position).unwrap();
-        let session = self.session().unwrap();
+        let Some(item) = self.imp().selection.item(position) else {
+            return;
+        };
+        let Some(session) = self.session() else {
+            return;
+        };
         let sidebar = utils::ancestor::<_, ui::Sidebar>(self);
 
         if let Some(chat) = item.downcast_ref::<model::Chat>() {
@@ -491,8 +530,18 @@ impl Search {
                 log::warn!("Failed to add recently found chat: {:?}", e);
             }
         } else if let Some(user) = item.downcast_ref::<model::User>() {
-            // TODO
-            // session.select_chat(chat);
+            // A contact without a chat yet: open (creating it if needed) the private chat.
+            match session.fetch_chat(user.id()).await {
+                Ok(chat) => sidebar.set_selected_chat(Some(&chat)),
+                Err(e) => {
+                    log::warn!("Failed to open the chat with user {}: {e:?}", user.id());
+                    utils::show_toast(
+                        self,
+                        gettext_f("Could not open the chat: {error}", &[("error", &e.message)]),
+                    );
+                    return;
+                }
+            }
 
             if let Err(e) =
                 tdlib::functions::add_recently_found_chat(user.id(), session.client_().id()).await

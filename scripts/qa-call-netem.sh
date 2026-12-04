@@ -39,6 +39,6 @@ sudo ip netns exec "$ns" tc qdisc add dev lo root netem $netem
 echo "==> Call probe over netem ($netem) in namespace $ns"
 sudo ip netns exec "$ns" sudo -u "$(id -un)" env \
     PATH="$PATH" HOME="$HOME" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
-    PAPER_PLANE_QA_ONLY=call-latency \
+    APSIS_QA_ONLY=call-latency \
     ${GST_DEBUG:+GST_DEBUG="$GST_DEBUG"} ${GST_DEBUG_FILE:+GST_DEBUG_FILE="$GST_DEBUG_FILE"} \
     "$here/qa-sandbox.sh" "$@"

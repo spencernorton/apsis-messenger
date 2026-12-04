@@ -33,6 +33,7 @@ mod imp {
         pub(super) waveform_bars: RefCell<Vec<f64>>,
         pub(super) progress_fraction: Cell<f64>,
         pub(super) file_id: Cell<i32>,
+        pub(super) transcript_key: RefCell<Option<ai_local::TranscriptKey>>,
         pub(super) duration_secs: Cell<i32>,
         pub(super) is_downloading: Cell<bool>,
         pub(super) is_transcribing: Cell<bool>,
@@ -71,7 +72,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageAudio {
-        const NAME: &'static str = "PaplMessageAudio";
+        const NAME: &'static str = "ApsisMessageAudio";
         type Type = super::MessageAudio;
         type ParentType = ui::MessageBase;
 
@@ -401,6 +402,19 @@ impl MessageAudio {
         imp.message_bubble.set_label(caption);
         imp.duration_secs.set(duration.max(0));
         imp.file_id.set(file.id);
+        let transcript_key = imp.message.upgrade().and_then(|m| {
+            let chat = m.chat_();
+            if crate::secret_chat::is_secret_chat(&chat) {
+                return None;
+            }
+            ai_local::TranscriptKey::new(
+                chat.session_().client_().id(),
+                &file.remote.unique_id,
+                chat.id(),
+                m.id(),
+            )
+        });
+        imp.transcript_key.replace(transcript_key);
 
         if let Some(wf) = waveform_opt {
             imp.waveform_bars
@@ -413,7 +427,12 @@ impl MessageAudio {
             imp.seek_scale.set_visible(true);
         }
 
-        if let Some(cached) = ai_local::cached_transcript(file.id) {
+        if let Some(cached) = imp
+            .transcript_key
+            .borrow()
+            .as_ref()
+            .and_then(ai_local::cached_transcript)
+        {
             imp.transcript_label.set_label(&cached);
             imp.transcript_revealer.set_reveal_child(true);
             imp.copy_transcript_button.set_visible(true);
@@ -448,6 +467,25 @@ impl MessageAudio {
         }
     }
 
+    /// Jumps to `seconds` in the loaded media (a media timestamp link). Returns
+    /// false when nothing is loaded to seek in yet.
+    pub(crate) fn seek_to_secs(&self, seconds: i32) -> bool {
+        let imp = self.imp();
+        let Some(media) = imp.media_file.borrow().clone() else {
+            return false;
+        };
+        let total_us = if media.duration() > 0 {
+            media.duration()
+        } else {
+            i64::from(imp.duration_secs.get().max(1)) * 1_000_000
+        };
+        let target_us = (i64::from(seconds.max(0)) * 1_000_000).min(total_us);
+        media.seek(target_us);
+        imp.progress_fraction.set(target_us as f64 / total_us.max(1) as f64);
+        imp.waveform_area.queue_draw();
+        true
+    }
+
     pub(crate) async fn transcribe_now(&self) {
         let imp = self.imp();
         if imp.is_transcribing.get() {
@@ -457,7 +495,12 @@ impl MessageAudio {
         if file_id == 0 {
             return;
         }
-        if let Some(cached) = ai_local::cached_transcript(file_id) {
+        if let Some(cached) = imp
+            .transcript_key
+            .borrow()
+            .as_ref()
+            .and_then(ai_local::cached_transcript)
+        {
             imp.transcript_label.set_label(&cached);
             imp.copy_transcript_button.set_visible(true);
             imp.transcript_revealer.set_reveal_child(true);
@@ -535,7 +578,11 @@ impl MessageAudio {
 
         match res {
             Ok(text) => {
-                ai_local::store_transcript(file_id, text.clone());
+                // Secret-chat transcripts have no key and stay on the widget only.
+                let key = imp.transcript_key.borrow().clone();
+                if let Some(key) = key {
+                    ai_local::store_transcript(key, text.clone());
+                }
                 imp.transcript_label.set_label(&text);
                 imp.copy_transcript_button.set_visible(true);
                 imp.transcript_revealer.set_reveal_child(true);
@@ -551,16 +598,9 @@ impl MessageAudio {
 
     fn toggle_playback(&self) {
         let imp = self.imp();
+        // Pressing play is the explicit open that starts a self-destruct timer.
         if let Some(message) = imp.message.upgrade() {
-            if message.has_timed_self_destruct() {
-                let chat = message.chat_();
-                let chat_id = chat.id();
-                let msg_id = message.id();
-                let client_id = chat.session_().client_().id();
-                utils::spawn(async move {
-                    let _ = tdlib::functions::open_message_content(chat_id, msg_id, client_id).await;
-                });
-            }
+            utils::report_content_opened(&message);
         }
 
         if let Some(media) = imp.media_file.borrow().clone() {

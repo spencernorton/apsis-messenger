@@ -33,7 +33,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Icon {
-        const NAME: &'static str = "PaplSidebarChatFolderIcon";
+        const NAME: &'static str = "ApsisSidebarChatFolderIcon";
         type Type = super::Icon;
         type ParentType = gtk::Widget;
 

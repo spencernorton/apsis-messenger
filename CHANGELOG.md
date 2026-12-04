@@ -2,6 +2,140 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.25.1 — 2026-12-04
+
+The first public release since 0.22.1. It contains every change listed below for 0.22.2 through 0.25.0; 0.25.0 is the security and reliability release (see its section in [CHANGELOG.md](https://github.com/spencernorton/apsis-messenger/blob/v0.25.1/CHANGELOG.md)). Against 0.25.0 itself only a test changed; the application is the same.
+
+- **Tests:** the QA snapshot guard test no longer assumes it runs without root privileges, as container builds run the tests as root.
+
+## 0.25.0 — 2026-12-04
+
+A security and reliability release: a review of the whole application, with every finding fixed, plus the features that were left half-done.
+
+### Security and privacy
+- **Calls follow your connection route.** When a proxy or Tor carries Telegram, or Telegram's peer-to-peer setting forbids direct connections, calls use relayed connections only and never offer your local or public addresses; through a SOCKS5/HTTP proxy or the built-in bridge the relay connections go through it. If the proxy cannot carry call media (MTProto and web proxies), Apsis asks before calling directly, and with "Never connect directly" on it refuses.
+- **Mini Apps** stay on the app's own HTTPS origin (other links open in your browser); camera, microphone, location and notification requests are denied and downloads are blocked; the page bridge answers only the app's own top frame; an open Mini App re-applies its route or closes when your connection changes. "Open in Browser" and "Copy URL" no longer include the signed launch data, and a URL with a backslash or user info can no longer make Apsis treat a remote host as local and skip the proxy.
+- **Local speech-to-text and GIF repositories:** a "local" endpoint must be `localhost` or a private IP address (names such as `127.0.0.1.example.com` no longer pass), and the checked address is the one connected to. Responses are size-capped, redirects are limited to public HTTPS hosts, and a malformed reply no longer crashes the app.
+- **Passcode lock:** locking hides every other window (media viewer, chat info, stories, calls, Preferences) and withdraws notifications already shown; incoming-call notifications are redacted while locked; wrong passcodes back off; new passcodes use 600 000 PBKDF2 rounds; a notification's Mark as Read does nothing while locked; the lock engages after first-run setup and counts time asleep.
+- **Spoiler, view-once and timed media** are no longer downloaded or shown in the clear in the chat: they appear blurred with "tap to reveal" / "tap to view". Media in protected chats and self-destructing media can no longer be saved or opened in other apps.
+- **Downloaded files:** executable and script types (.desktop, .sh, .AppImage, .jar, .py, .exe, .html …) ask before opening and offer to show the folder instead; every external app starts with a clean environment.
+- **Links:** a link whose text shows a different site than it opens asks first and shows the real host; `tel:` links and `tg://msg_url` clipboard writes ask first; `mailto:` links can no longer attach files.
+- **Proxies:** proxy links from chats are added disabled, tested, and used only if they answer; a pasted link with a multibyte character no longer crashes the app; SSH jump hosts are validated hop by hop; Tor and SSH SOCKS listeners accept only the app's own connections; a corrupt bridge-profile file is kept as a backup instead of being overwritten; the kill switch fails closed while the route is unknown.
+- **Call signaling** validates every peer-supplied field (no SDP injection), caps remote video size and candidates, and wipes call keys from memory when a call ends.
+- **Dependencies:** `time` 0.3.55 (RUSTSEC-2026-0009), `gettext-rs` 0.8 (locale set before any thread starts), `anyhow`, `event-listener`, and the image decoders (`image` 0.25.10, `png` 0.18, `zune-jpeg` 0.5).
+
+### Fixes
+- **Calls:** hanging up, a declined or a failed call closes the call window, stops the ringtone and releases the camera and microphone; a second incoming call is declined as busy instead of taking over the first; a call whose media cannot start is ended; recordings never overwrite each other, contain only the call, and keep their last seconds when recording stops or the call ends.
+- **Chat history:** reactions, edits and pins show on messages loaded by scrolling; no repeated history requests at the top of a chat; reading far back no longer jumps when a message arrives; switching chats quickly no longer mixes their loading; opening a chat marks only the messages you actually see as read; Jump to First Unread goes to the first unread message; batch delete offers "for everyone" only when every message allows it.
+- **Composer:** a message or edit that fails to send is kept instead of cleared; editing no longer saves the edited text as the chat's draft; a GIF goes to the chat it was picked in; quiz answers map to the right option; mute and unmute follow each chat's own notification scope.
+- **Settings:** privacy changes keep your per-user exceptions; chat folders no longer lose their chats when saved before they loaded; "Restrict" clears every send permission.
+- **Login:** Telegram's email address and email code steps are supported instead of closing the app; unsupported steps show a page with Log Out.
+- Chat folders deleted elsewhere no longer close the app; chats with equal order no longer vanish from the list; logging out one of several accounts keeps the account switcher in order; closing the window without background mode shuts down cleanly.
+- **Reply threads:** opening the replies under a message (or View Thread) inside a forum topic or another message's thread listed everything posted there before it; it now shows only the replies to that message.
+- A document downloaded once no longer offers the download again after switching chats.
+- **Media:** recycled rows show the right photo; recorders stop with the app and never fall back to the shared `/tmp`; ffmpeg and ffprobe get deadlines; large images decode off the main thread with size limits.
+
+### Features
+- Wayland screen sharing through the desktop portal; the call window shows when the other side mutes or turns off the camera; the ringtone plays on your chosen call output.
+- Bot buttons: website login (`LoginUrl`) with a confirmation, and Copy Text. `startgroup` / `startchannel` bot links add the bot to a group or channel you pick.
+- Hashtags and cashtags open search; bot commands go into the message bar; card numbers copy; media timestamps seek voice and audio messages.
+- Chat info: member lists page and search past the first 40; banned and restricted lists with unban; restriction duration; an admin rights editor; shared media, files and links load more.
+- Chat folders: choose included, excluded and pinned chats.
+- Preferences: Terminate All Other Sessions, Remove Profile Photo, username availability check.
+- Mini Apps: popups, close confirmation, and an answer for every request.
+- Transcript export pages through the whole chat, with progress and Cancel.
+- Per-chat wallpapers: solid colour and Telegram theme backgrounds; dim and blur are set where they apply.
+
+### Packaging and project
+- The upstream project's names are gone from the code, settings, environment variables and translations; its credit stays in NOTICE, `debian/copyright` and About.
+- Removed the one-time import from pre-0.22 installs.
+- The Lottie sticker player and the download progress ring are Apsis's own code, replacing two unlicensed git dependencies; animated stickers are size-checked and rendered off the main thread.
+- The package ships the licence notices of every bundled Rust crate (`/usr/share/doc/apsis-messenger/third-party-crates.txt`).
+- CI checks version consistency, validates the AppStream metadata and smoke-tests the installed package through its RUNPATH; release builds reuse GTK/TDLib only when their inputs match; integer settings have ranges; development builds keep separate settings.
+- Translations follow the current strings.
+
+## 0.24.4 — 2026-12-04
+
+### Features
+- **Reaction Profile Pictures:** message reaction pills now show up to 3 overlapping circular profile pictures of the people who added each reaction (resolving TDLib's `recent_sender_ids`, async-fetching uncached senders safely, and inferring 1:1 private/secret chat participants when omitted). For 1–3 known reactors the redundant count is hidden; for 4+ reactors the up-to-3 avatars appear beside the total count (`5`, `1.2K`), with reactor names shown on hover. Anonymous channel reactions continue showing the formatted count cleanly.
+
+## 0.24.3 — 2026-12-04
+
+### Features
+- **12 Chat Bubble Styles:** added 8 new selectable bubble styles alongside Sculpted, Grouped Pills, Frosted Glass, and Crisp Card — **Ribbon Accent**, **Liquid Droplet**, **Outline Ink**, **Machined Chamfer**, **Tactile Cushion**, **Liquid Prism**, **Top-Notch Classic**, and **Open Stream** — with custom Cairo geometry (`chamfer`, `droplet`, `prism`, `top-notch`), wallpaper-aware translucency, and live message row layout sync (top cluster avatars for Top-Notch & Open Stream, left-aligned outgoing transcript rows for Open Stream).
+- **Studio Split-Pane Appearance Settings:** redesigned **Preferences → Appearance** into a pinned side-by-side workspace with a full-height Live Chat Preview on the left and categorized sub-tabs (**Bubbles (12)**, **Colors**, **Typography**, **Wallpaper**, **Profiles**) on the right. All 12 bubble styles, corner radius, animations, theme palettes, accents, fonts, and wallpapers update the pinned preview live with zero scroll-back, deduplicating redundant dropdowns and automatically folding vertically on narrow windows (< 900 sp).
+
+## 0.24.2 — 2026-12-03
+
+### Fixes
+- **New Secret Chat closed the app:** the contact picker (New Secret Chat, New Message, Contacts) asks Telegram's library (TDLib) for your contacts. TDLib first describes each contact it has not described yet, then answers with their ids, but Apsis could handle the answer before those descriptions, look up a contact it did not know yet and abort. Updates and answers now go through one queue in TDLib's order, so an answer reaches the code waiting for it only after every update sent before it. Search results, group member lists and older history pages name users the same way and are covered too.
+
+### QA
+- `APSIS_QA_PROBE=offline-secret-chat scripts/qa-offline-probe.sh …` runs New Secret Chat on a copy of the real account without network: the picker loads the contacts, a secret chat starts (TDLib creates it locally) and stays open. `RUST_BACKTRACE` passes through to the app.
+- A unit test starts a real TDLib client and checks that its first answer is handed over only after the updates TDLib sent before it.
+
+## 0.24.1 — 2026-12-02
+
+### Fixes
+- **History requests (rate limiting):** opening a chat filled the view with an unbounded loop of 2-message `getChatHistory` pages while the scroll position stayed at the top. In a view with no size yet (a chat opened while the window was hidden) that never ended: a user's journal showed Telegram delaying `messages.getHistory` (FLOOD_WAIT) every ~30 s for 40 minutes. The fill now loads whole pages (30, then 40) for at most 6 requests and stops once the view is full; a view that is not shown loads one page and tops itself up when it appears or grows.
+- **Narrow windows with real chats:** your title bar buttons (minimize, maximize, close), a bot's Mini App and Commands buttons and photo albums (a fixed 420 px) still made some chats wider than a phone-narrow window. Below 460 px the chat is compact: search, call, video chat and topics buttons move into the ⋮ menu (Voice Call, Video Call, Start or Join Video Chat), the round-video button hides and the message field can shrink further. Albums follow the bubble width, and bubbles in a phone-narrow chat use most of the row.
+- The New Message item showed its shortcut twice.
+- The send arrow / microphone swap now animates when you start typing or clear the field (in 0.24.0 typing took a separate path that skipped it).
+
+### QA
+- `scripts/qa-live-input.sh` (inside a sandboxed headless GNOME Shell session) plays real input through Mutter's RemoteDesktop (touchpad swipe and scroll, right-click, click) against the chat fixture.
+- `scripts/qa-offline-probe.sh` opens a copied account in a sandbox without network, so TDLib can never use the copied key online, and measures row overlaps, photo sizes, minimum widths and history requests on real chats.
+
+## 0.24.0 — 2026-12-02
+
+### Features
+- **Delete, clear and leave chats:** the chat list's right-click menu (and the chat's ⋮ menu) has **Clear History…**, **Delete Chat…** for one-to-one, secret and Saved Messages chats, and **Leave Group…** / **Leave Channel…**. The dialogs offer what Telegram allows for that chat: "Also delete for <name>" in one-to-one chats, and **Delete for Everyone** for owners of a group or channel. Deleting a secret chat closes it first; leaving a basic group also removes it from the list.
+- **Compose button:** a ✎ button at the top of the chat list (and Ctrl+N) starts a **New Message**, a **New Secret Chat** (pick a contact; the end-to-end encrypted chat opens) or a **New Group / Channel**.
+- **Bigger profile photos:** sender photos beside group messages are 42 px (were 32), the chat list's are 54 px (were 48), and contacts, search results and the forward picker use 40 px.
+- **3D bubbles:** the default sculpted bubbles are lit from above — a lighter top and darker bottom, a bright top rim and shaded bottom rim, and a contact shadow plus a soft lift shadow. The tail matches the bubble's bottom colour and has its own shadow.
+- **Motion like Telegram:**
+  - A new message's row opens on a spring, so older messages glide up instead of jumping, while the bubble rises from under the message bar, fades in and grows from its corner (the Bubble animation preference picks Snappy, Spring, Calm or Off).
+  - **Swipe to reply:** a sideways two-finger swipe on a message pulls it aside with a reply badge; let go past the badge's threshold to reply. The message springs back.
+  - The reply/edit bar rises above the message bar, and the message you reply to glows briefly.
+  - Opening a chat slides its messages in; a chat that newly appears in the list (one you just started or joined) slides in; an unread badge pops when its count goes up; the send arrow and microphone swap with a spin.
+
+### Fixes
+- **Resizing:** the chat no longer clips at the right edge between 560 and about 810 px wide, or below about 490 px. The chat's minimum width fell from 492 to 300 px (icon buttons in the selection bar; smaller floors for the thread reply field and the message field), and the chat list folds away below 600 px instead of 560 px, so the list and the chat always fit side by side.
+- **Message clusters:** when a message arrives from the same sender, the previous message hands over the sender's photo and the bubble tail. Before, both kept them until the chat was reopened.
+- **Sending:** when Telegram confirms a sent message, it is swapped in place instead of removed and added again, so its entrance no longer replays and the list updates once.
+- **Leave from the chat menu:** leaving a group from the chat's ⋮ menu aborted the app (it looked for the chat list above the chat view).
+
+## 0.23.3 — 2026-12-02
+
+### Fixes
+- **Icon:** the app icon looked small on the dock because its rounded square filled only 87.5% of the icon canvas, while neighbouring apps fill about 97–100%. The artwork (and the Devel icon) is rescaled so it fills 97%.
+
+## 0.23.2 — 2026-12-01
+
+### Diagnostics
+- **Video chats** log joining (camera, microphone), Telegram's answer, media starts and restarts (for example, to add the camera), rejoin requests, failures and leaving. Before, a failed media start or join only showed a toast.
+- **Media health:** every 15 s a running call logs how many frames your camera and the others' video delivered and the microphone and speaker peaks. It warns when no media or no audio chain runs, so a call that "connects" but carries nothing shows in the journal.
+
+## 0.23.1 — 2026-12-01
+
+### Fixes
+- **Calls — your camera while it rings:** a video call showed your camera only once the other side had answered and the call's media was running, so while ringing (or if nobody answered) you never saw yourself. The camera now shows in the corner as soon as you start a video call, or when you switch it on before the call connects. It is handed to the call when it connects. An incoming call does not turn your camera on before you answer.
+- **Calls — camera list:** only devices that capture video are offered (a camera's metadata nodes gave no picture); two capture nodes of one camera show their path.
+- **Calls — diagnostics:** call states, Telegram's call errors and end reasons, the protocol and server kinds offered, the signaling message types sent and received, the camera used and connection changes are logged at info by default, with no addresses, keys or fingerprints. Signaling dropped because it arrived before the call's media or key is now a warning.
+- The call card says "Video call" for a video call.
+
+## 0.23.0 — 2026-12-01
+
+### Features
+- **@mentions in the message bar:** typing `@` in a group or supergroup lists the members it matches (TDLib `searchChatMembers`) above the message bar. Up/Down move, Enter or Tab inserts, Escape closes, and typing carries on in the entry. Members with a username are inserted as `@username`. Members without one are inserted by name (bold, underlined) and sent as a `[Name](tg://user?id=…)` mention, so they are notified.
+
+## 0.22.2 — 2026-12-01
+
+### Fixes
+- **Forum topics layout:** beside the side topic list, the message bar, in-chat search and pinned-message banner now sit in the conversation column only; the topic list runs from the title bar to the bottom edge. The hidden voice-recording timer no longer widens the composer, so the side list still fits the default window.
+- **Forum topic list loading:** a failed `getForumTopics` is logged and retried (2 s, 5 s, 15 s) while the chat stays open, instead of leaving an empty list over the whole group's mixed history.
+- **Shared Telegram session after migration:** the one-time migration copies a legacy pre-0.22 Messenger account, auth key included. Apsis now asks such a legacy instance to quit while both would use the same session (Telegram answers concurrent use with `406 AUTH_KEY_DUPLICATED`), and moves its start-at-login entry to Apsis.
+
 ## 0.22.1 — 2026-11-30
 
 App Store packaging and storefront metadata release for **Apsis Messenger** (`com.norvitech.ApsisMessenger`).
@@ -10,13 +144,12 @@ App Store packaging and storefront metadata release for **Apsis Messenger** (`co
 - **Ubuntu App Store (Snap) packaging:** Added `snap/snapcraft.yaml` (`core26` + `gnome` extension, strict confinement) bundling private patched GTK 4.22.4, TDLib 1.8.71, GStreamer WebRTC plugins, and managed Tor (`obfs4proxy`).
 - **Flathub (Flatpak) packaging:** Added `packaging/flatpak/com.norvitech.ApsisMessenger.yml` (`org.gnome.Platform` 50), offline `cargo-sources.json`, `flathub.json`, and `scripts/flatpak-sources.sh`.
 - **Storefront AppStream metainfo & HiDPI feature screenshots:** Upgraded `com.norvitech.ApsisMessenger.metainfo.xml` with light/dark branding colours, OARS 1.1 content ratings, Telegram discovery keywords, and 2x HiDPI screenshots covering forum topics, Secret Chats, WebRTC calls, Tor/proxy privacy routing, and bubble themes.
-
 ## 0.22.0 — 2026-11-29
 
 First public beta release of **Apsis Messenger** (`com.norvitech.ApsisMessenger`) for Ubuntu 26.04 LTS (`resolute`).
 
 ### Highlights
-- **Dedicated app identity and seamless upgrade migration:** Re-identified as `com.norvitech.ApsisMessenger` (`/usr/bin/apsis-messenger`, `/com/norvitech/apsis-messenger/`) for full co-installability with upstream Paper Plane, with automatic non-destructive one-time migration from legacy `paper-plane` / `messenger` directories and GSettings.
+- **Dedicated app identity and seamless upgrade migration:** Re-identified as `com.norvitech.ApsisMessenger` (`/usr/bin/apsis-messenger`, `/com/norvitech/apsis-messenger/`) for full co-installability with the upstream app, with automatic non-destructive one-time migration from the legacy pre-0.22 directories and GSettings.
 - **Zero-liability personal Telegram API setup:** Removed all hardcoded test API credentials and added a guided first-run setup screen that stores your own free personal `api_id` and `api_hash` locally in `0600 ~/.config/apsis-messenger/api.env`.
 - **Native Ubuntu 26.04 `.deb` packaging:** Bundles stripped private patched GTK 4.22.4 and TDLib 1.8.71 in `/usr/lib/x86_64-linux-gnu/apsis-messenger/` with ELF `RUNPATH` (no `LD_LIBRARY_PATH` leakage to browsers or external apps) and publishes `upstream-source.tar.gz` alongside `source.tar.gz` for LGPL/GPL compliance.
 - **Bespoke Apsis Messenger icon and adaptive glass default:** New GNOME HIG vector application and symbolic icons; desktop glass chrome now enables automatically only when compositor blur (`norvi-window-glass`) is installed, keeping stock Ubuntu crisp and opaque by default.

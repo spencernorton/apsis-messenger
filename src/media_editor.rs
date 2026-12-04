@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::io::Reader as ImageReader;
+use image::ImageReader;
 
 static EDIT_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -97,24 +97,39 @@ impl PhotoEditSpec {
     }
 }
 
-fn next_edit_output_path() -> PathBuf {
+fn next_edit_output_path() -> Option<PathBuf> {
     let seq = EDIT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let base = crate::TEMP_DIR.get().cloned().unwrap_or_else(|| {
-        let dir = std::env::temp_dir().join(format!("apsis-messenger-edit-{}", std::process::id()));
-        let _ = crate::utils::ensure_private_dir(&dir);
-        dir
-    });
-    base.join(format!("edited_photo_{}_{}.jpg", std::process::id(), seq))
+    // Only the app's private temp directory: never a shared, predictable one.
+    let base = crate::TEMP_DIR.get().cloned().or_else(test_temp_dir)?;
+    Some(base.join(format!(
+        "edited_photo_{}_{}_{}.jpg",
+        std::process::id(),
+        seq,
+        gtk::glib::uuid_string_random()
+    )))
+}
+
+#[cfg(test)]
+fn test_temp_dir() -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("apsis-messenger-edit-{}", std::process::id()));
+    crate::utils::ensure_private_dir(&dir).ok()?;
+    Some(dir)
+}
+
+#[cfg(not(test))]
+fn test_temp_dir() -> Option<PathBuf> {
+    None
 }
 
 pub(crate) fn apply_photo_edits_to_temp(
     input_path: &str,
     spec: &PhotoEditSpec,
 ) -> Result<(String, i32, i32), String> {
-    let reader = ImageReader::open(input_path)
+    let mut reader = ImageReader::open(input_path)
         .map_err(|e| format!("Could not open image: {e}"))?
         .with_guessed_format()
         .map_err(|e| format!("Could not detect image format: {e}"))?;
+    reader.limits(crate::utils::decode_limits());
     let mut img = reader
         .decode()
         .map_err(|e| format!("Could not decode image: {e}"))?;
@@ -160,11 +175,11 @@ pub(crate) fn apply_photo_edits_to_temp(
     let width = img.width() as i32;
     let height = img.height() as i32;
     let rgb = img.to_rgb8();
-    let out_path = next_edit_output_path();
+    let out_path = next_edit_output_path()
+        .ok_or_else(|| "No private temporary directory for the edited image".to_string())?;
     let file = OpenOptions::new()
-        .create(true)
+        .create_new(true)
         .write(true)
-        .truncate(true)
         .mode(0o600)
         .open(&out_path)
         .map_err(|e| format!("Could not create edited image file: {e}"))?;

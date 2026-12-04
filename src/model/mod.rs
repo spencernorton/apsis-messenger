@@ -12,10 +12,12 @@ mod client;
 mod client_manager;
 mod client_state_auth;
 mod client_state_auth_code;
+mod client_state_auth_email;
 mod client_state_auth_other_device;
 mod client_state_auth_password;
 mod client_state_auth_phone_number;
 mod client_state_auth_registration;
+mod client_state_auth_unsupported;
 mod client_state_logging_out;
 mod client_state_session;
 mod country_info;
@@ -37,6 +39,7 @@ use tdlib::enums::MessageSendingState;
 use tdlib::enums::UserStatus;
 use tdlib::enums::UserType;
 use tdlib::types::AuthorizationStateWaitCode;
+use tdlib::types::AuthorizationStateWaitEmailCode;
 use tdlib::types::AuthorizationStateWaitOtherDeviceConfirmation;
 use tdlib::types::AuthorizationStateWaitPassword;
 use tdlib::types::AuthorizationStateWaitRegistration;
@@ -58,6 +61,7 @@ pub(crate) use self::chat_history_item::ChatHistoryItem;
 pub(crate) use self::chat_history_item::ChatHistoryItemType;
 pub(crate) use self::chat_history_model::ChatHistoryError;
 pub(crate) use self::chat_history_model::ChatHistoryModel;
+pub(crate) use self::chat_history_model::HISTORY_PAGE_REQUESTS;
 pub(crate) use self::chat_history_model::LocalReplySummary;
 pub(crate) use self::chat_history_model::message_in_thread;
 pub(crate) use self::chat_history_model::GENERAL_FORUM_TOPIC_ID;
@@ -66,20 +70,26 @@ pub(crate) use self::chat_list::ChatList;
 pub(crate) use self::chat_list_item::ChatListItem;
 pub(crate) use self::client::Client;
 pub(crate) use self::client::DatabaseInfo;
+pub(crate) use self::client_manager::shutdown_budget;
 pub(crate) use self::client_manager::ClientManager;
 pub(crate) use self::client_state_auth::ClientStateAuth;
 pub(crate) use self::client_state_auth_code::ClientStateAuthCode;
+pub(crate) use self::client_state_auth_email::ClientStateAuthEmailAddress;
+pub(crate) use self::client_state_auth_email::ClientStateAuthEmailCode;
 pub(crate) use self::client_state_auth_other_device::ClientStateAuthOtherDevice;
 pub(crate) use self::client_state_auth_password::ClientStateAuthPassword;
 pub(crate) use self::client_state_auth_password::SendPasswordRecoveryCodeResult;
 pub(crate) use self::client_state_auth_phone_number::ClientStateAuthPhoneNumber;
 pub(crate) use self::client_state_auth_phone_number::SendPhoneNumberResult;
 pub(crate) use self::client_state_auth_registration::ClientStateAuthRegistration;
+pub(crate) use self::client_state_auth_unsupported::ClientStateAuthUnsupported;
 pub(crate) use self::client_state_logging_out::ClientStateLoggingOut;
 pub(crate) use self::client_state_session::ClientStateSession;
 pub(crate) use self::country_info::CallingCodes;
 pub(crate) use self::country_info::CountryInfo;
 pub(crate) use self::country_list::CountryList;
+pub(crate) use self::message::chat_or_placeholder;
+pub(crate) use self::message::user_or_placeholder;
 pub(crate) use self::message::Message;
 pub(crate) use self::message::MessageSender;
 pub(crate) use self::message_forward_info::MessageForwardInfo;
@@ -123,6 +133,10 @@ pub(crate) struct BoxedAuthorizationStateWaitOtherDeviceConfirmation(
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "BoxedAuthorizationStateWaitCode", nullable)]
 pub(crate) struct BoxedAuthorizationStateWaitCode(pub(crate) AuthorizationStateWaitCode);
+
+#[derive(Clone, Debug, glib::Boxed)]
+#[boxed_type(name = "BoxedAuthorizationStateWaitEmailCode", nullable)]
+pub(crate) struct BoxedAuthorizationStateWaitEmailCode(pub(crate) AuthorizationStateWaitEmailCode);
 
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "BoxedAuthorizationStateWaitRegistration")]

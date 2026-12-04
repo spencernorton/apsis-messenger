@@ -3,6 +3,8 @@ pub(crate) use self::bot_and_dialogs::build_bot_controls_sandbox_preview;
 pub(crate) use self::bot_and_dialogs::build_create_poll_sandbox_window;
 mod expressions_picker;
 mod media_recording;
+mod mentions;
+pub(crate) use self::mentions::MentionCandidate;
 
 use std::cell::Cell;
 use std::cell::OnceCell;
@@ -60,15 +62,31 @@ mod imp {
     pub(crate) struct ChatActionBar {
         pub(super) chat: glib::WeakRef<model::Chat>,
         pub(super) chat_action_in_cooldown: Cell<bool>,
+        /// An edit request is in flight; a second submit must not send it twice.
+        pub(super) edit_in_flight: Cell<bool>,
         pub(super) state: Cell<ChatActionBarState>,
         /// Reply and text as `load_draft_message` showed them.
         pub(super) loaded_draft: RefCell<Option<(i64, Option<model::BoxedFormattedText>)>>,
         pub(super) expressions_popover: RefCell<Option<gtk::Popover>>,
         pub(super) bot_commands_popover: RefCell<Option<gtk::Popover>>,
+        /// Members matching the `@` word being typed, above the entry.
+        pub(super) mention_popover: RefCell<Option<(gtk::Popover, gtk::ListBox)>>,
+        pub(super) mention_candidates: RefCell<Vec<mentions::MentionCandidate>>,
+        pub(super) mention_seq: Cell<u64>,
+        /// Whether the listed members belong to the `@` word now at the cursor.
+        pub(super) mention_ready: Cell<bool>,
+        pub(super) mention_qa_group: Cell<bool>,
         pub(super) bot_commands: RefCell<Vec<tdlib::types::BotCommand>>,
         pub(super) bot_menu_button: RefCell<Option<tdlib::types::BotMenuButton>>,
         pub(super) bot_user_id: Cell<i64>,
         pub(super) active_thread_id: Cell<i64>,
+        /// Bumped whenever the composer's text or state changes, so a request that finishes
+        /// later can tell whether the composer still holds what it was started from.
+        pub(super) composer_gen: Cell<u64>,
+        /// Messages that failed to send from a chat and topic other than the one now shown.
+        pub(super) failed_sends: RefCell<Vec<FailedSend>>,
+        /// Accounts whose failed sends from an earlier run were loaded.
+        pub(super) failed_sends_loaded: RefCell<std::collections::HashSet<String>>,
         pub(super) inline_query_seq: Cell<u64>,
         pub(super) link_preview_seq: Cell<u64>,
         pub(super) link_preview_url: RefCell<Option<String>>,
@@ -114,6 +132,8 @@ mod imp {
         pub(super) record_voice_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub(super) record_video_note_button: TemplateChild<gtk::Button>,
+        /// A narrow chat: no video-note button and a smaller message field floor.
+        pub(super) compact: Cell<bool>,
         #[template_child]
         pub(super) scheduled_button: TemplateChild<gtk::Button>,
         #[template_child]
@@ -140,7 +160,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ChatActionBar {
-        const NAME: &'static str = "PaplChatActionBar";
+        const NAME: &'static str = "ApsisChatActionBar";
         type Type = super::ChatActionBar;
         type ParentType = gtk::Widget;
 
@@ -314,6 +334,19 @@ mod imp {
                 },
             );
             klass.install_action_async(
+                "chat-action-bar.delete-chat",
+                None,
+                |widget, _, _| async move {
+                    if let Some(chat) = widget.chat() {
+                        crate::ui::session::chat_actions::confirm_remove_chat(
+                            widget.upcast_ref(),
+                            &chat,
+                        )
+                        .await;
+                    }
+                },
+            );
+            klass.install_action_async(
                 "chat-action-bar.toggle-mute",
                 None,
                 |widget, _, _| async move {
@@ -385,6 +418,7 @@ mod imp {
 
             self.message_entry.connect_formatted_text_notify(
                 clone!(@weak obj => move |message_entry, _| {
+                    obj.bump_composer_gen();
                     // Enable the send-message action only when the message entry contains
                     // at least one non-whitespace character
                     let raw_txt = message_entry
@@ -394,11 +428,9 @@ mod imp {
                     let should_enable = raw_txt.contains(|c: char| !c.is_whitespace());
                     let is_editing = matches!(obj.imp().state.get(), ChatActionBarState::Editing(_));
                     obj.action_set_enabled("chat-action-bar.send-message", should_enable);
-                    obj.imp().send_message_button.set_visible(should_enable || is_editing);
-                    obj.imp().record_voice_button.set_visible(!should_enable && !is_editing);
-                    obj.imp()
-                        .record_video_note_button
-                        .set_visible(!should_enable && !is_editing);
+                    // Send / microphone / round video swap (and their spin) in one place,
+                    // which also keeps a compact composer's round-video button hidden.
+                    obj.update_send_button();
                     let can_send_special = should_enable && !is_editing;
                     obj.action_set_enabled("chat-action-bar.send-silent", can_send_special);
                     obj.action_set_enabled("chat-action-bar.schedule-message", can_send_special);
@@ -418,6 +450,8 @@ mod imp {
                 .connect_paste_clipboard(clone!(@weak obj => move |_| {
                     obj.handle_paste_action();
                 }));
+
+            obj.setup_mentions();
 
             self.message_entry
                 .connect_emoji_button_press(clone!(@weak obj => move |_, button| {
@@ -533,6 +567,9 @@ mod imp {
             if let Some(pop) = self.bot_commands_popover.take() {
                 pop.unparent();
             }
+            if let Some((pop, _)) = self.mention_popover.take() {
+                pop.unparent();
+            }
         }
     }
 
@@ -625,6 +662,11 @@ impl ChatActionBar {
             .unwrap();
     }
 
+    pub(super) fn bump_composer_gen(&self) {
+        let imp = self.imp();
+        imp.composer_gen.set(imp.composer_gen.get().wrapping_add(1));
+    }
+
     pub(super) fn cancel_action(&self) {
         use ChatActionBarState::*;
 
@@ -663,6 +705,7 @@ impl ChatActionBar {
         }
 
         imp.state.set(state);
+        self.bump_composer_gen();
 
         self.update_top_bar();
         self.update_send_button();
@@ -678,8 +721,7 @@ impl ChatActionBar {
 
         match imp.state.get() {
             Composing => {
-                imp.top_bar_title_label.set_text(None);
-                imp.top_bar_message_label.set_text(None);
+                // The labels stay while the bar folds away; the next reply replaces them.
                 imp.top_bar_revealer.set_reveal_child(false);
             }
             Replying(message_id) => {
@@ -697,7 +739,7 @@ impl ChatActionBar {
 
                 imp.top_bar_image
                     .set_icon_name(Some("mail-reply-sender-symbolic"));
-                imp.top_bar_revealer.set_reveal_child(true);
+                self.reveal_top_bar();
             }
             Editing(message_id) => {
                 if let Some(message) = self.chat().and_then(|c| c.message(message_id)) {
@@ -714,8 +756,17 @@ impl ChatActionBar {
                 }
 
                 imp.top_bar_image.set_icon_name(Some("edit-symbolic"));
-                imp.top_bar_revealer.set_reveal_child(true);
+                self.reveal_top_bar();
             }
+        }
+    }
+
+    /// Opens the reply/edit bar with a rise, or replays the rise when the target changes.
+    fn reveal_top_bar(&self) {
+        let imp = self.imp();
+        imp.top_bar_revealer.set_reveal_child(true);
+        if let Some(bar) = imp.top_bar_revealer.child() {
+            ui::motion::pulse_css_class(&bar, "reply-bar-enter", 260);
         }
     }
 
@@ -736,11 +787,21 @@ impl ChatActionBar {
                 imp.send_options_button.set_visible(false);
             }
             _ => {
+                let was_sending = imp.send_message_button.is_visible();
                 imp.send_message_button.set_icon_name("go-up-symbolic");
                 imp.send_message_button.set_visible(has_text);
                 imp.record_voice_button.set_visible(!has_text);
-                imp.record_video_note_button.set_visible(!has_text);
+                imp.record_video_note_button.set_visible(!has_text && !imp.compact.get());
                 imp.send_options_button.set_visible(true);
+                // The send arrow and the microphone swap with a little spin, as in Telegram.
+                if was_sending != has_text && self.is_mapped() {
+                    let shown: &gtk::Widget = if has_text {
+                        imp.send_message_button.upcast_ref()
+                    } else {
+                        imp.record_voice_button.upcast_ref()
+                    };
+                    ui::motion::pulse_css_class(shown, "composer-button-pop", 280);
+                }
             }
         }
     }
@@ -927,7 +988,21 @@ impl ChatActionBar {
     }
 
     pub(super) async fn compose_text_message(&self) -> Option<tdlib::enums::InputMessageContent> {
-        if let Some(mut formatted_text) = self.imp().message_entry.as_markdown().await {
+        let text = self.imp().message_entry.formatted_text().map(|f| f.0);
+        let link_preview_options = self.effective_link_preview_options();
+        self.compose_text_message_from(text, link_preview_options).await
+    }
+
+    /// Builds the message content for `text` as snapshotted from the entry, so a sender can clear
+    /// the entry before the (awaiting) Markdown parse without changing what is sent.
+    pub(super) async fn compose_text_message_from(
+        &self,
+        text: Option<tdlib::types::FormattedText>,
+        link_preview_options: Option<tdlib::types::LinkPreviewOptions>,
+    ) -> Option<tdlib::enums::InputMessageContent> {
+        let text = text?;
+        {
+            let mut formatted_text = self.imp().message_entry.markdown_for(text).await;
             if formatted_text.text.trim_start().starts_with('/') {
                 let snippets = crate::snippets::load_snippets();
                 if let Some(expanded) =
@@ -964,22 +1039,28 @@ impl ChatActionBar {
 
             let content = tdlib::types::InputMessageText {
                 text: formatted_text,
-                link_preview_options: self.effective_link_preview_options(),
+                link_preview_options,
                 clear_draft: true,
             };
 
             Some(tdlib::enums::InputMessageContent::InputMessageText(content))
-        } else {
-            None
         }
     }
 
     pub(crate) fn set_active_thread_id(&self, thread_id: i64) {
         self.imp().active_thread_id.set(thread_id);
+        self.apply_failed_sends();
     }
 
     pub(crate) fn active_thread_id(&self) -> i64 {
         self.imp().active_thread_id.get()
+    }
+
+    /// Inserts `text` at the cursor of the composer without touching the rest of the draft.
+    pub(crate) fn insert_text(&self, text: &str) {
+        let entry = &self.imp().message_entry;
+        entry.insert_at_cursor(text);
+        entry.grab_focus();
     }
 
     pub(crate) fn prefill_text(&self, text: &str) {
@@ -1068,141 +1149,349 @@ impl ChatActionBar {
     }
 
     pub(super) async fn edit_message(&self) {
-        if let Some(chat) = self.chat() {
-            if let ChatActionBarState::Editing(message_id) = self.imp().state.get() {
-                let client_id = chat.session_().client_().id();
-                let chat_id = chat.id();
-                let is_text_msg = chat
-                    .message(message_id)
-                    .is_none_or(|m| {
-                        matches!(
-                            m.content().0,
-                            tdlib::enums::MessageContent::MessageText(_)
-                                | tdlib::enums::MessageContent::MessageAnimatedEmoji(_)
-                        )
-                    });
+        let imp = self.imp();
+        if imp.edit_in_flight.get() {
+            return;
+        }
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let ChatActionBarState::Editing(message_id) = imp.state.get() else {
+            return;
+        };
+        let client_id = chat.session_().client_().id();
+        let chat_id = chat.id();
+        let is_text_msg = chat.message(message_id).is_none_or(|m| {
+            matches!(
+                m.content().0,
+                tdlib::enums::MessageContent::MessageText(_)
+                    | tdlib::enums::MessageContent::MessageAnimatedEmoji(_)
+            )
+        });
+        let snapshot = imp.message_entry.formatted_text().map(|f| f.0);
+        let has_text = snapshot
+            .as_ref()
+            .is_some_and(|t| t.text.contains(|c: char| !c.is_whitespace()));
 
-                if is_text_msg {
-                    if let Some(message) = self.compose_text_message().await {
-                        if let Err(e) = tdlib::functions::edit_message_text(
-                            chat_id, message_id, message, client_id,
-                        )
+        imp.edit_in_flight.set(true);
+        // The composer keeps the text until the edit succeeded, so a failure loses nothing.
+        let result = if is_text_msg {
+            if !has_text {
+                imp.edit_in_flight.set(false);
+                utils::show_toast(self, gettext("A message cannot be empty"));
+                return;
+            }
+            let link_preview_options = self.effective_link_preview_options();
+            match self.compose_text_message_from(snapshot, link_preview_options).await {
+                Some(message) => {
+                    if let Some(count) = composed_text_overflow(&message, true) {
+                        imp.edit_in_flight.set(false);
+                        self.toast_too_long(count, MAX_TEXT_UTF16);
+                        return;
+                    }
+                    tdlib::functions::edit_message_text(chat_id, message_id, message, client_id)
                         .await
-                        {
-                            log::warn!("Error editing text message: {:?}", e);
-                        }
-                        self.cancel_action();
-                    }
-                } else {
-                    let caption = self.imp().message_entry.as_markdown().await;
-                    // Keep a caption another client placed above the media there.
-                    let show_caption_above_media = chat.message(message_id).is_some_and(|m| {
-                        use tdlib::{enums::MessageContent as C, types as T};
-                        matches!(
-                            m.content().0,
-                            C::MessagePhoto(T::MessagePhoto { show_caption_above_media: true, .. })
-                                | C::MessageVideo(T::MessageVideo { show_caption_above_media: true, .. })
-                                | C::MessageAnimation(T::MessageAnimation {
-                                    show_caption_above_media: true,
-                                    ..
-                                })
-                        )
-                    });
-                    if let Err(e) = tdlib::functions::edit_message_caption(
-                        chat_id,
-                        message_id,
-                        caption,
-                        show_caption_above_media,
-                        client_id,
-                    )
-                    .await
-                    {
-                        log::warn!("Error editing media caption: {:?}", e);
-                    }
+                        .map(|_| ())
+                }
+                None => Ok(()),
+            }
+        } else {
+            // An empty entry clears the caption.
+            let caption = match snapshot.filter(|_| has_text) {
+                Some(text) => Some(self.imp().message_entry.markdown_for(text).await),
+                None => None,
+            };
+            if let Some(count) = caption
+                .as_ref()
+                .map(|c| utf16_len(&c.text))
+                .filter(|&n| n > MAX_CAPTION_UTF16)
+            {
+                imp.edit_in_flight.set(false);
+                self.toast_too_long(count, MAX_CAPTION_UTF16);
+                return;
+            }
+            // Keep a caption another client placed above the media there.
+            let show_caption_above_media = chat.message(message_id).is_some_and(|m| {
+                use tdlib::{enums::MessageContent as C, types as T};
+                matches!(
+                    m.content().0,
+                    C::MessagePhoto(T::MessagePhoto { show_caption_above_media: true, .. })
+                        | C::MessageVideo(T::MessageVideo { show_caption_above_media: true, .. })
+                        | C::MessageAnimation(T::MessageAnimation {
+                            show_caption_above_media: true,
+                            ..
+                        })
+                )
+            });
+            tdlib::functions::edit_message_caption(
+                chat_id,
+                message_id,
+                caption,
+                show_caption_above_media,
+                client_id,
+            )
+            .await
+            .map(|_| ())
+        };
+        imp.edit_in_flight.set(false);
+
+        match result {
+            Ok(()) => {
+                // The user may have left this edit (or chat) while the request ran.
+                if self.chat().as_ref() == Some(&chat)
+                    && imp.state.get() == ChatActionBarState::Editing(message_id)
+                {
                     self.cancel_action();
                 }
+            }
+            Err(e) => {
+                log::warn!("Error editing message: {:?}", e);
+                utils::show_toast(
+                    self,
+                    gettext_f("Failed to edit message: {error}", &[("error", &e.message)]),
+                );
             }
         }
     }
 
     pub(super) async fn send_text_message_with_options(&self, options: Option<tdlib::types::MessageSendOptions>) {
-        if let Some(chat) = self.chat() {
-            if let Some(message) = self.compose_text_message().await {
-                let is_scheduled = options
-                    .as_ref()
-                    .and_then(|o| o.scheduling_state.as_ref())
-                    .is_some();
-                let is_silent = options.as_ref().is_some_and(|o| o.disable_notification);
-                let client_id = chat.session_().client_().id();
-                let chat_id = chat.id();
-                let message_id = match self.imp().state.get() {
-                    ChatActionBarState::Replying(id) => id,
-                    _ => 0,
-                };
-                let reply_to = utils::reply_to_message(message_id);
+        let imp = self.imp();
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        // Take what is to be sent before awaiting anything: a second submit then finds an empty
+        // composer, and characters typed while the request runs are kept.
+        let Some(snapshot) = imp
+            .message_entry
+            .formatted_text()
+            .map(|f| f.0)
+            .filter(|t| t.text.contains(|c: char| !c.is_whitespace()))
+        else {
+            return;
+        };
+        let is_scheduled = options
+            .as_ref()
+            .and_then(|o| o.scheduling_state.as_ref())
+            .is_some();
+        let is_silent = options.as_ref().is_some_and(|o| o.disable_notification);
+        let client_id = chat.session_().client_().id();
+        let chat_id = chat.id();
+        let reply_message_id = match imp.state.get() {
+            ChatActionBarState::Replying(id) => id,
+            _ => 0,
+        };
+        let reply_to = utils::reply_to_message(reply_message_id);
+        let thread_id = imp.active_thread_id.get();
+        let link_preview_options = self.effective_link_preview_options();
+        let unsent = snapshot.clone();
 
-                let thread_id = self.imp().active_thread_id.get();
-                match tdlib::functions::send_message(chat_id, utils::send_topic(thread_id, &reply_to), reply_to, options, message, client_id).await {
-                    Ok(_) => {
-                        if is_scheduled {
-                            utils::show_toast(self, gettext("Message scheduled"));
-                            self.refresh_scheduled_button();
-                        } else if is_silent {
-                            utils::show_toast(self, gettext("Sent silently"));
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("Error sending a message: {:?}", e);
-                        utils::show_toast(
-                            self,
-                            gettext_f("Failed to send: {error}", &[("error", &e.message)]),
-                        );
-                    }
+        self.reset();
+
+        let Some(message) = self
+            .compose_text_message_from(Some(snapshot), link_preview_options)
+            .await
+        else {
+            self.restore_unsent(&chat, thread_id, unsent, reply_message_id);
+            return;
+        };
+        // The limit applies to the text TDLib receives, after Markdown and snippets.
+        if let Some(count) = composed_text_overflow(&message, true) {
+            self.toast_too_long(count, MAX_TEXT_UTF16);
+            self.restore_unsent(&chat, thread_id, unsent, reply_message_id);
+            return;
+        }
+        match tdlib::functions::send_message(chat_id, utils::send_topic(thread_id, &reply_to), reply_to, options, message, client_id).await {
+            Ok(_) => {
+                if is_scheduled {
+                    utils::show_toast(self, gettext("Message scheduled"));
+                    self.refresh_scheduled_button();
+                } else if is_silent {
+                    utils::show_toast(self, gettext("Sent silently"));
                 }
-
-                self.reset();
+            }
+            Err(e) => {
+                log::warn!("Error sending a message: {:?}", e);
+                utils::show_toast(
+                    self,
+                    gettext_f("Failed to send: {error}", &[("error", &e.message)]),
+                );
+                self.restore_unsent(&chat, thread_id, unsent, reply_message_id);
             }
         }
+    }
+
+    fn toast_too_long(&self, count: usize, max: usize) {
+        utils::show_toast(
+            self,
+            gettext_f(
+                "The message is too long ({count}/{max})",
+                &[("count", &count.to_string()), ("max", &max.to_string())],
+            ),
+        );
+    }
+
+    /// Puts a message that failed to send back where the user can retry it, never over text
+    /// typed since. It returns to the composer only for the chat and topic it was sent from
+    /// (after any newer text); for another chat it joins that chat's draft, and for another
+    /// topic it waits until its topic is shown again.
+    fn restore_unsent(
+        &self,
+        chat: &model::Chat,
+        thread_id: i64,
+        text: tdlib::types::FormattedText,
+        reply_message_id: i64,
+    ) {
+        let imp = self.imp();
+        let failed = FailedSend {
+            chat_id: chat.id(),
+            thread_id,
+            text,
+            reply_message_id,
+        };
+        if self.chat().as_ref() == Some(chat) {
+            if imp.active_thread_id.get() == thread_id
+                && !matches!(imp.state.get(), ChatActionBarState::Editing(_))
+            {
+                self.restore_into_composer(failed);
+            } else {
+                self.keep_failed_send(chat, failed);
+            }
+            return;
+        }
+        if thread_id != 0 {
+            self.keep_failed_send(chat, failed);
+            return;
+        }
+        // Another chat, no topic: keep it in that chat's draft next to whatever is there.
+        let existing = chat.draft_message().map(|d| d.0);
+        let (existing_text, existing_reply, link_preview_options) = match existing {
+            None => (None, 0, crate::secret_chat::link_preview_options(chat)),
+            Some(d) => match d.content {
+                tdlib::enums::DraftMessageContent::Text(c) => (
+                    Some(c.text),
+                    match d.reply_to {
+                        Some(tdlib::enums::InputMessageReplyTo::Message(r)) => r.message_id,
+                        _ => 0,
+                    },
+                    c.link_preview_options,
+                ),
+                _ => {
+                    self.keep_failed_send(chat, failed);
+                    return;
+                }
+            },
+        };
+        let (merged, reply) = merge_unsent(existing_text, existing_reply, failed.text, failed.reply_message_id);
+        let draft = text_draft(reply, merged, link_preview_options);
+        chat.set_draft_message(Some(model::BoxedDraftMessage(draft.clone())));
+        if crate::secret_chat::allow_cloud_draft_sync(chat) {
+            let client_id = chat.session_().client_().id();
+            let chat_id = chat.id();
+            utils::spawn(async move {
+                if let Err(e) = tdlib::functions::set_chat_draft_message(chat_id, None, Some(draft), client_id).await {
+                    log::warn!("Error setting a draft message: {:?}", e);
+                }
+            });
+        }
+    }
+
+    /// Shows `failed` in the composer, after anything typed there meanwhile.
+    fn restore_into_composer(&self, failed: FailedSend) {
+        let imp = self.imp();
+        let current = imp.message_entry.formatted_text().map(|t| t.0);
+        let (merged, reply) = merge_unsent(
+            current,
+            imp.state.get().replying(),
+            failed.text,
+            failed.reply_message_id,
+        );
+        if reply != 0 {
+            self.set_state(ChatActionBarState::Replying(reply));
+        }
+        imp.message_entry
+            .set_formatted_text(Some(model::BoxedFormattedText(merged)));
+        imp.message_entry.move_cursor_to_end();
+    }
+
+    /// Restores failed messages that belong to the chat and topic now shown.
+    /// Keeps a failed message for its chat and topic until that composer is shown again;
+    /// it is also written to a private file, so quitting meanwhile does not lose it.
+    fn keep_failed_send(&self, chat: &model::Chat, failed: FailedSend) {
+        let account = failed_store::account_key(chat);
+        let imp = self.imp();
+        imp.failed_sends.borrow_mut().push(failed);
+        failed_store::save(&account, &imp.failed_sends.borrow());
+    }
+
+    fn apply_failed_sends(&self) {
+        let imp = self.imp();
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let chat_id = chat.id();
+        let account = failed_store::account_key(&chat);
+        // Messages kept by an earlier run of the app, once per account.
+        if imp.failed_sends_loaded.borrow_mut().insert(account.clone()) {
+            let mut kept = imp.failed_sends.borrow_mut();
+            for failed in failed_store::load(&account) {
+                let duplicate = kept.iter().any(|k| {
+                    k.chat_id == failed.chat_id && k.thread_id == failed.thread_id && k.text == failed.text
+                });
+                if !duplicate {
+                    kept.push(failed);
+                }
+            }
+        }
+        if imp.failed_sends.borrow().is_empty()
+            || matches!(imp.state.get(), ChatActionBarState::Editing(_))
+        {
+            return;
+        }
+        let thread_id = imp.active_thread_id.get();
+        let (matching, rest): (Vec<_>, Vec<_>) = imp
+            .failed_sends
+            .take()
+            .into_iter()
+            .partition(|f| f.chat_id == chat_id && f.thread_id == thread_id);
+        imp.failed_sends.replace(rest);
+        if matching.is_empty() {
+            return;
+        }
+        for failed in matching {
+            self.restore_into_composer(failed);
+        }
+        // The restored text becomes the chat's draft (which TDLib keeps) before the kept
+        // copy is dropped, so quitting with the composer open cannot lose it.
+        utils::spawn(clone!(@weak self as obj => async move {
+            if obj.save_message_as_draft().await {
+                failed_store::save(&account, &obj.imp().failed_sends.borrow());
+            }
+        }));
     }
 
     pub(super) fn is_chat_muted(&self) -> bool {
-        let chat = self.chat().unwrap();
-        let notifications = chat.notification_settings().0;
-        if notifications.use_default_mute_for {
-            chat.session_()
-                .channel_chats_notification_settings()
-                .0
-                .mute_for
-                != 0
-        } else {
-            notifications.mute_for != 0
-        }
+        self.chat()
+            .is_some_and(|chat| crate::ui::session::sidebar::is_chat_effectively_muted(&chat))
     }
 
     pub(super) async fn toggle_mute(&self) {
-        let chat = self.chat().unwrap();
-        let mut notifications = chat.clone().notification_settings().0;
-        let default = chat.session_().channel_chats_notification_settings().0;
-        if default.mute_for == notifications.mute_for {
-            notifications.use_default_mute_for = false;
-            if notifications.mute_for == 0 {
-                let now = glib::DateTime::now_utc().unwrap().to_unix() as i32;
-                notifications.mute_for = i32::MAX - now
-            } else {
-                notifications.mute_for = 0
-            }
-        } else {
-            notifications.use_default_mute_for = true;
-        }
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let muted = crate::ui::session::sidebar::is_chat_effectively_muted(&chat);
+        let mut notifications = chat.notification_settings().0;
+        notifications.use_default_mute_for = false;
+        notifications.mute_for = toggled_mute_for(muted);
 
         let result = tdlib::functions::set_chat_notification_settings(
             chat.id(),
-            notifications.clone(),
+            notifications,
             chat.session_().client_().id(),
         )
         .await;
         if let Err(e) = result {
             log::warn!("Failed to unmute/mute chat: {:?}", e);
+            utils::show_toast(self, e.message);
         }
     }
 
@@ -1214,10 +1503,11 @@ impl ChatActionBar {
             == Some((imp.state.get().replying(), imp.message_entry.formatted_text()))
     }
 
-    pub(super) async fn save_message_as_draft(&self) {
+    /// Saves the composer as the chat's draft. False when TDLib refused it.
+    pub(super) async fn save_message_as_draft(&self) -> bool {
         if let Some(chat) = self.chat() {
             if !crate::secret_chat::allow_cloud_draft_sync(&chat) || self.draft_unchanged() {
-                return;
+                return true;
             }
             let client_id = chat.session_().client_().id();
             let chat_id = chat.id();
@@ -1240,8 +1530,10 @@ impl ChatActionBar {
                     .await;
             if let Err(e) = result {
                 log::warn!("Error setting a draft message: {:?}", e);
+                return false;
             }
         }
+        true
     }
 
     pub(super) fn load_draft_message(&self, message: model::BoxedDraftMessage) {
@@ -1360,7 +1652,13 @@ impl ChatActionBar {
         // entry. Spawning save_message_as_draft() here would run after
         // the switch and read (or clear) the *new* chat's draft instead,
         // losing the outgoing text (upstream #611). An untouched draft stays as it is.
-        if let Some(outgoing_chat) = self.chat().filter(|_| !self.draft_unchanged()) {
+        // While editing, the entry holds the edited message, not a draft: the draft saved when
+        // the edit began stays as it is.
+        let editing = matches!(self.imp().state.get(), ChatActionBarState::Editing(_));
+        if let Some(outgoing_chat) = self
+            .chat()
+            .filter(|_| !editing && !self.draft_unchanged())
+        {
             let reply_to_message_id =
                 if let ChatActionBarState::Replying(id) = self.imp().state.get() {
                     id
@@ -1431,6 +1729,8 @@ impl ChatActionBar {
         }
 
         imp.chat.set(chat);
+        self.reset_mentions();
+        self.apply_failed_sends();
 
         self.update_stack_page();
         self.update_signal_groups();
@@ -1444,6 +1744,20 @@ impl ChatActionBar {
         }
 
         self.notify("chat");
+    }
+
+    pub(crate) fn set_compact(&self, compact: bool) {
+        let imp = self.imp();
+        if imp.compact.replace(compact) == compact {
+            return;
+        }
+        imp.message_entry.set_width_request(if compact { 64 } else { 96 });
+        self.update_send_button();
+    }
+
+    /// The message being replied to (0 when not replying).
+    pub(crate) fn replying_to(&self) -> MessageId {
+        self.imp().state.get().replying()
     }
 
     pub(crate) fn reply_to_message_id(&self, id: MessageId) {
@@ -1465,8 +1779,7 @@ impl ChatActionBar {
                     let is_deleted = matches!(user.user_type().0, tdlib::enums::UserType::Deleted);
                     let is_blocked = chat.is_blocked();
                     if is_deleted {
-                        // TODO: Add delete chat button
-                        imp.action_bar_stack.set_visible_child_name("entry");
+                        imp.action_bar_stack.set_visible_child_name("deleted-user");
                     } else if is_blocked {
                         imp.action_bar_stack.set_visible_child_name("unblock");
                     } else {
@@ -1956,5 +2269,215 @@ fn text_draft(
         }),
         effect_id: 0,
         suggested_post_info: None,
+    }
+}
+
+/// TDLib's limit for a text message, in UTF-16 code units.
+const MAX_TEXT_UTF16: usize = 4096;
+/// The largest media caption length (the Premium limit); the server enforces the account's own.
+const MAX_CAPTION_UTF16: usize = 2048;
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// A message that could not be sent, with the chat and topic it was sent from.
+#[derive(Debug)]
+pub(super) struct FailedSend {
+    chat_id: i64,
+    thread_id: i64,
+    text: tdlib::types::FormattedText,
+    reply_message_id: i64,
+}
+
+/// Failed sends waiting for their composer: their file format, stored per account by
+/// `crate::unsent_store` (the account key is the TDLib database directory name).
+mod failed_store {
+    use super::FailedSend;
+    use crate::model;
+
+    pub(super) fn account_key(chat: &model::Chat) -> String {
+        chat.session_().client_().database_info().0.directory_base_name
+    }
+
+    pub(super) fn to_json(entries: &[FailedSend]) -> serde_json::Value {
+        serde_json::Value::Array(
+            entries
+                .iter()
+                .map(|f| {
+                    serde_json::json!({
+                        "chat_id": f.chat_id,
+                        "thread_id": f.thread_id,
+                        "reply_message_id": f.reply_message_id,
+                        "text": serde_json::to_value(&f.text).unwrap_or(serde_json::Value::Null),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn from_json(value: &serde_json::Value) -> Vec<FailedSend> {
+        value
+            .as_array()
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|e| {
+                        Some(FailedSend {
+                            chat_id: e.get("chat_id")?.as_i64()?,
+                            thread_id: e.get("thread_id")?.as_i64()?,
+                            reply_message_id: e.get("reply_message_id")?.as_i64()?,
+                            text: serde_json::from_value(e.get("text")?.clone()).ok()?,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn load(account: &str) -> Vec<FailedSend> {
+        crate::unsent_store::load(account)
+            .map(|value| from_json(&value))
+            .unwrap_or_default()
+    }
+
+    /// Replaces the account's kept messages (removes its entry when there are none).
+    pub(super) fn save(account: &str, entries: &[FailedSend]) {
+        crate::unsent_store::save(account, (!entries.is_empty()).then(|| to_json(entries)));
+    }
+}
+
+/// Joins a failed message to text that was written since: the newer text first, then the failed
+/// one after a blank line, so neither is lost. Without newer text the failed one stands alone.
+/// The reply target of the newer text wins.
+fn merge_unsent(
+    newer: Option<tdlib::types::FormattedText>,
+    newer_reply: i64,
+    failed: tdlib::types::FormattedText,
+    failed_reply: i64,
+) -> (tdlib::types::FormattedText, i64) {
+    let Some(newer) = newer.filter(|t| t.text.contains(|c: char| !c.is_whitespace())) else {
+        let reply = if newer_reply != 0 { newer_reply } else { failed_reply };
+        return (failed, reply);
+    };
+    const SEPARATOR: &str = "\n\n";
+    let shift = (utf16_len(&newer.text) + utf16_len(SEPARATOR)) as i32;
+    let mut entities = newer.entities;
+    entities.extend(failed.entities.into_iter().map(|mut e| {
+        e.offset = e.offset.saturating_add(shift);
+        e
+    }));
+    (
+        tdlib::types::FormattedText {
+            text: format!("{}{SEPARATOR}{}", newer.text, failed.text),
+            entities,
+        },
+        if newer_reply != 0 { newer_reply } else { failed_reply },
+    )
+}
+
+/// The length of a composed text message when it exceeds the limit for it.
+fn composed_text_overflow(content: &tdlib::enums::InputMessageContent, is_text_message: bool) -> Option<usize> {
+    match content {
+        tdlib::enums::InputMessageContent::InputMessageText(m) => {
+            message_too_long(&m.text.text, is_text_message).then(|| utf16_len(&m.text.text))
+        }
+        _ => None,
+    }
+}
+
+fn message_too_long(text: &str, is_text_message: bool) -> bool {
+    // Captions have a lower limit on the server; leave that check to it for premium accounts.
+    let max = if is_text_message { MAX_TEXT_UTF16 } else { MAX_CAPTION_UTF16 };
+    utf16_len(text) > max
+}
+
+/// New `mute_for` when the mute button is pressed on a chat that is (not) muted right now.
+fn toggled_mute_for(currently_muted: bool) -> i32 {
+    if currently_muted {
+        0
+    } else {
+        i32::MAX
+    }
+}
+
+#[cfg(test)]
+mod composer_tests {
+    use super::*;
+
+    #[test]
+    fn failed_sends_round_trip_through_their_store_format() {
+        let entries = vec![FailedSend {
+            chat_id: -1001,
+            thread_id: 42,
+            reply_message_id: 7,
+            text: tdlib::types::FormattedText {
+                text: "unsent \u{1f600}".to_string(),
+                entities: vec![],
+            },
+        }];
+        let back = failed_store::from_json(&failed_store::to_json(&entries));
+        assert_eq!(back.len(), 1);
+        assert_eq!((back[0].chat_id, back[0].thread_id, back[0].reply_message_id), (-1001, 42, 7));
+        assert_eq!(back[0].text, entries[0].text);
+        assert!(failed_store::from_json(&serde_json::json!([{"chat_id": 1}])).is_empty());
+    }
+
+    #[test]
+    fn length_counts_utf16_units() {
+        assert_eq!(utf16_len("abc"), 3);
+        assert_eq!(utf16_len("😀"), 2);
+        assert!(!message_too_long(&"a".repeat(4096), true));
+        assert!(message_too_long(&"a".repeat(4097), true));
+        // 2049 emoji are 4098 units even though they are far fewer chars.
+        assert!(message_too_long(&"😀".repeat(2049), true));
+        assert!(!message_too_long(&"😀".repeat(2048), true));
+    }
+
+    #[test]
+    fn overflow_is_judged_on_the_parsed_text() {
+        let content = |text: String| {
+            tdlib::enums::InputMessageContent::InputMessageText(tdlib::types::InputMessageText {
+                text: tdlib::types::FormattedText { text, entities: vec![] },
+                link_preview_options: None,
+                clear_draft: true,
+            })
+        };
+        assert_eq!(composed_text_overflow(&content("a".repeat(4096)), true), None);
+        assert_eq!(composed_text_overflow(&content("a".repeat(4097)), true), Some(4097));
+        assert_eq!(composed_text_overflow(&content("a".repeat(2049)), false), Some(2049));
+    }
+
+    fn plain(text: &str) -> tdlib::types::FormattedText {
+        tdlib::types::FormattedText { text: text.into(), entities: vec![] }
+    }
+
+    #[test]
+    fn merge_keeps_both_texts_and_shifts_entities() {
+        let mut failed = plain("bold");
+        failed.entities.push(tdlib::types::TextEntity {
+            offset: 0,
+            length: 4,
+            r#type: tdlib::enums::TextEntityType::Bold,
+        });
+        let (merged, reply) = merge_unsent(Some(plain("new 😀")), 7, failed, 9);
+        assert_eq!(merged.text, "new 😀\n\nbold");
+        assert_eq!(merged.entities[0].offset, 8);
+        assert_eq!(reply, 7);
+    }
+
+    #[test]
+    fn merge_without_newer_text_restores_the_failed_one() {
+        let (merged, reply) = merge_unsent(Some(plain("  ")), 0, plain("old"), 9);
+        assert_eq!(merged.text, "old");
+        assert_eq!(reply, 9);
+        let (merged, reply) = merge_unsent(None, 0, plain("old"), 0);
+        assert_eq!((merged.text.as_str(), reply), ("old", 0));
+    }
+
+    #[test]
+    fn mute_toggle_unmutes_when_muted() {
+        assert_eq!(toggled_mute_for(true), 0);
+        assert_eq!(toggled_mute_for(false), i32::MAX);
     }
 }

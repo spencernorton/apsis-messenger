@@ -38,6 +38,8 @@ pub(crate) use self::audio::MessageAudio;
 pub(crate) use self::base::MessageBase;
 pub(crate) use self::base::MessageBaseExt;
 pub(crate) use self::base::MessageBaseImpl;
+pub(crate) use self::bubble::draw_chamfer_surface;
+pub(crate) use self::bubble::draw_prism_specular_rim;
 pub(crate) use self::bubble::toggle_message_reaction;
 pub(crate) use self::bubble::MessageBubble;
 pub(crate) use self::document::MessageDocument;
@@ -63,8 +65,9 @@ use crate::strings;
 use crate::ui;
 use crate::utils;
 
-const AVATAR_SIZE: i32 = 32;
-const SPACING: i32 = 6;
+/// Sender photos beside group messages (Telegram mobile proportions; was 32).
+const AVATAR_SIZE: i32 = 42;
+const SPACING: i32 = 8;
 /// Telegram's own strings, accepted in every chat. Also the number of cells in the
 /// message menu's reaction strip.
 const DEFAULT_QUICK_REACTIONS: &[&str] = &["👍", "❤", "🔥", "🥰", "👏", "😁", "🎉"];
@@ -103,11 +106,12 @@ mod imp {
         pub(super) grouped_with_newer: Cell<bool>,
         pub(super) has_avatar_slot: Cell<bool>,
         pub(super) is_outgoing_row: Cell<bool>,
+        pub(super) theme_listener_id: Cell<Option<u64>>,
     }
 
     #[glib::object_subclass]
     impl ObjectSubclass for Row {
-        const NAME: &'static str = "PaplMessageRow";
+        const NAME: &'static str = "ApsisMessageRow";
         type Type = super::Row;
         type ParentType = gtk::Widget;
 
@@ -289,6 +293,7 @@ mod imp {
                 }
             }
             self.obj().disconnect_properties_handler();
+            self.obj().disconnect_theme_listener();
 
             if let Some(main_row) = self.main_row.take() {
                 main_row.unparent();
@@ -303,9 +308,22 @@ mod imp {
     }
 
     impl WidgetImpl for Row {
+        fn root(&self) {
+            self.parent_root();
+            let obj = self.obj();
+            obj.connect_theme_listener();
+            obj.sync_bubble_style_layout();
+        }
+
+        fn unroot(&self) {
+            self.obj().disconnect_theme_listener();
+            self.parent_unroot();
+        }
+
         fn map(&self) {
             self.parent_map();
             self.obj().sync_selection_ui();
+            self.obj().sync_bubble_style_layout();
         }
     }
 }
@@ -422,6 +440,23 @@ impl Row {
             item.message().cloned()
         } else {
             None
+        }
+    }
+
+    /// Every message this row shows (an album's photos, or the one message).
+    pub(crate) fn row_messages(&self) -> Vec<model::Message> {
+        let Some(obj) = self.imp().message.borrow().clone() else {
+            return vec![];
+        };
+        if let Ok(m) = obj.clone().downcast::<model::Message>() {
+            vec![m]
+        } else if let Ok(item) = obj.downcast::<model::ChatHistoryItem>() {
+            match item.album_messages() {
+                Some(messages) => messages.to_vec(),
+                None => item.message().cloned().into_iter().collect(),
+            }
+        } else {
+            vec![]
         }
     }
 
@@ -724,16 +759,13 @@ impl Row {
         let full_name = format!("{} {}", contact.first_name, contact.last_name)
             .trim()
             .to_string();
-        let vcard = if !contact.vcard.trim().is_empty() {
-            contact.vcard
-        } else {
-            format!(
-                "BEGIN:VCARD\r\nVERSION:3.0\r\nN:{};{};;;\r\nFN:{}\r\nTEL;TYPE=CELL:{}\r\nEND:VCARD\r\n",
-                contact.last_name,
-                contact.first_name,
-                if full_name.is_empty() { "Contact" } else { &full_name },
-                contact.phone_number
-            )
+        // Fields are escaped (RFC 6350), so a name with a comma, semicolon or line break
+        // cannot add or split properties; a vCard sent along is parsed and rebuilt the same way.
+        let vcard = match crate::contacts::parse_vcard(&contact.vcard) {
+            Ok(parsed) if !contact.vcard.trim().is_empty() => {
+                crate::contacts::format_vcard(&contact, &parsed.email, &parsed.org)
+            }
+            _ => crate::contacts::format_vcard(&contact, "", ""),
         };
         let safe_stem: String = (if full_name.is_empty() { "contact" } else { &full_name })
             .chars()
@@ -778,6 +810,12 @@ impl Row {
     /// Fills the message menu's reaction strip for this row before the menu
     /// opens, from TDLib's last answer for this chat, then corrects it when TDLib answers.
     pub(crate) fn prepare_reaction_strip(&self, strip: &gtk::Box) {
+        // What may be done with the message changes without any update of it (permissions,
+        // time limits): ask again as the menu opens; the actions follow the answer.
+        for message in self.row_messages() {
+            message.refresh_properties();
+        }
+        self.update_actions();
         let message = self.lead_message().filter(|m| {
             m.sending_state().is_none()
                 && !matches!(m.chat_().chat_type(), model::ChatType::Secret(_))
@@ -1330,7 +1368,9 @@ impl Row {
     }
 
     fn show_delete_dialog(&self, revoke: bool) {
-        let window: gtk::Window = self.root().and_then(|root| root.downcast().ok()).unwrap();
+        let Some(window) = self.root().and_then(|root| root.downcast::<gtk::Window>().ok()) else {
+            return;
+        };
 
         let message = if revoke {
             gettext("Do you want to delete this message for <b>everyone</b>?")
@@ -1358,11 +1398,17 @@ impl Row {
                         let chat = lead.chat_();
                         let chat_id = chat.id();
                         let client_id = chat.session_().client_().id();
-                        utils::spawn(async move {
-                            if let Err(e) = tdlib::functions::delete_messages(chat_id, ids, revoke, client_id).await {
+                        utils::spawn(clone!(@weak obj => async move {
+                            if let Err(e) =
+                                ui::ChatHistory::delete_messages_chunked(chat_id, ids, revoke, client_id).await
+                            {
                                 log::warn!("Error deleting message(s) (revoke = {}): {:?}", revoke, e);
+                                utils::show_toast(
+                                    &obj,
+                                    gettext_f("Couldn't delete the message: {error}", &[("error", &e.message)]),
+                                );
                             }
-                        });
+                        }));
                     }
                 }
             }));
@@ -1380,6 +1426,34 @@ impl Row {
                 self.update_content(msg);
             }
         }
+    }
+
+    /// Rebinds the row to `message` with its cluster position, building the content once
+    /// (setting the grouping first would rebuild the previous message's content).
+    pub(crate) fn set_grouping_and_message(
+        &self,
+        grouped_with_older: bool,
+        grouped_with_newer: bool,
+        message: glib::Object,
+    ) {
+        let imp = self.imp();
+        if imp.message.borrow().as_ref() == Some(&message) {
+            self.set_grouped_with_older(grouped_with_older);
+            self.set_grouped_with_newer(grouped_with_newer);
+            return;
+        }
+        let older_changed = imp.grouped_with_older.replace(grouped_with_older) != grouped_with_older;
+        let newer_changed = imp.grouped_with_newer.replace(grouped_with_newer) != grouped_with_newer;
+        if older_changed || newer_changed {
+            self.sync_grouping_ui();
+            if older_changed {
+                self.notify("grouped-with-older");
+            }
+            if newer_changed {
+                self.notify("grouped-with-newer");
+            }
+        }
+        self.set_message(message);
     }
 
     pub(crate) fn grouped_with_newer(&self) -> bool {
@@ -1406,11 +1480,60 @@ impl Row {
         } else {
             self.remove_css_class("grouped-with-newer");
         }
-        // In a consecutive cluster, show the sender avatar only on the bottom bubble
-        // while keeping the 32px slot reserved so upper bubbles stay aligned.
-        if let Some(avatar) = self.imp().avatar.borrow().as_ref() {
-            avatar.set_opacity(if newer { 0.0 } else { 1.0 });
-            avatar.set_can_target(!newer);
+        self.sync_bubble_style_layout();
+    }
+
+    fn connect_theme_listener(&self) {
+        self.disconnect_theme_listener();
+        let weak = self.downgrade();
+        let id = crate::theme::subscribe_theme_changes(Box::new(move || {
+            if let Some(row) = weak.upgrade() {
+                row.sync_bubble_style_layout();
+            }
+        }));
+        self.imp().theme_listener_id.set(Some(id));
+    }
+
+    fn disconnect_theme_listener(&self) {
+        if let Some(id) = self.imp().theme_listener_id.take() {
+            crate::theme::unsubscribe_theme_changes(id);
+        }
+    }
+
+    fn sync_bubble_style_layout(&self) {
+        let style = crate::theme::current_bubble_style();
+        let imp = self.imp();
+
+        if let Some(content) = imp.content.borrow().as_ref() {
+            let align_end = imp.is_outgoing_row.get() && !style.left_aligns_outgoing();
+            content.set_halign(if align_end {
+                gtk::Align::End
+            } else {
+                gtk::Align::Start
+            });
+        }
+
+        // In consecutive clusters, standard styles show the avatar at the bottom
+        // of the last message, while Top-Notch & Open Stream pin it to line 1 of
+        // the first message while preserving the 32 px slot width.
+        if let Some(avatar) = imp.avatar.borrow().as_ref() {
+            let top_avatar = style.uses_top_avatar();
+            avatar.set_valign(if top_avatar {
+                gtk::Align::Start
+            } else {
+                gtk::Align::End
+            });
+            let hide_avatar = if top_avatar {
+                self.grouped_with_older()
+            } else {
+                self.grouped_with_newer()
+            };
+            avatar.set_opacity(if hide_avatar { 0.0 } else { 1.0 });
+            avatar.set_can_target(!hide_avatar);
+        }
+
+        if let Some(bubble) = self.find_bubble() {
+            bubble.queue_draw();
         }
     }
 
@@ -1430,11 +1553,11 @@ impl Row {
         None
     }
 
-    pub(crate) fn trigger_entrance_animation(&self) {
+    pub(crate) fn pulse_bubble(&self, class: &'static str, ms: u64) {
         if let Some(bubble) = self.find_bubble() {
-            bubble.trigger_entrance_animation();
+            ui::motion::pulse_css_class(&bubble, class, ms);
         } else if let Some(content) = self.imp().content.borrow().as_ref() {
-            ui::MessageBubble::play_entrance_on_widget(content);
+            ui::motion::pulse_css_class(content, class, ms);
         }
     }
 
@@ -1604,7 +1727,7 @@ impl Row {
         self.notify("message");
     }
 
-    fn can_reply_to_message(&self) -> bool {
+    pub(crate) fn can_reply_to_message(&self) -> bool {
         if let Some(message) = self.lead_message() {
             can_send_messages_in_chat(&message.chat_())
         } else {
@@ -1643,9 +1766,18 @@ impl Row {
         self.action_set_enabled("message-row.copy-markdown", has_copyable);
         self.action_set_enabled("message-row.select-text", has_copyable);
         self.action_set_enabled("message-row.translate", has_copyable);
-        let has_media = self.saveable_media().is_some();
-        self.action_set_enabled("message-row.open", has_media);
-        self.action_set_enabled("message-row.save-file", has_media);
+        // Protected (no-save) and self-destructing media can be viewed in the app but never
+        // leave it: no Save As, no external app.
+        let media = self.saveable_media();
+        let may_export = self
+            .message()
+            .downcast_ref::<model::Message>()
+            .is_some_and(utils::media_may_leave_app);
+        self.action_set_enabled(
+            "message-row.open",
+            media.as_ref().is_some_and(|(_, _, in_viewer)| *in_viewer || may_export),
+        );
+        self.action_set_enabled("message-row.save-file", media.is_some() && may_export);
 
         if let Some(message) = self.lead_message() {
             let chat = message.chat_();
@@ -1682,10 +1814,15 @@ impl Row {
             let can_pin = is_sent && chat.can_pin_messages();
             self.action_set_enabled("message-row.pin", can_pin && !message.is_pinned());
             self.action_set_enabled("message-row.unpin", can_pin && message.is_pinned());
-            self.action_set_enabled("message-row.delete", message.can_be_deleted_only_for_self());
+            // An album is deleted as a whole.
+            let row_messages = self.row_messages();
+            self.action_set_enabled(
+                "message-row.delete",
+                row_messages.iter().all(|m| m.can_be_deleted_only_for_self()),
+            );
             self.action_set_enabled(
                 "message-row.revoke-delete",
-                message.can_be_deleted_for_all_users(),
+                row_messages.iter().all(|m| m.can_be_deleted_for_all_users()),
             );
         } else {
             self.action_set_enabled("message-row.select-message", false);
@@ -1748,6 +1885,11 @@ impl Row {
             return;
         };
 
+        if !opens_in_viewer && !utils::media_may_leave_app_now(&message).await {
+            utils::show_toast(self, gettext("This content is protected and cannot be opened outside the app"));
+            return;
+        }
+
         if opens_in_viewer {
             if let Some(window) = self.root().and_downcast::<gtk::Window>() {
                 let viewer = ui::MediaViewerWindow::new(&window, &message);
@@ -1783,11 +1925,13 @@ impl Row {
                 }
             }
         };
-
-        let uri = gio::File::for_path(path).uri();
-        if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, gio::AppLaunchContext::NONE) {
-            log::warn!("Failed to open media externally: {e}");
+        // Protection may have been turned on while the file downloaded.
+        if !utils::media_may_leave_app_now(&message).await {
+            utils::show_toast(self, gettext("This content is protected and cannot be opened outside the app"));
+            return;
         }
+
+        utils::open_local_file(self, &path);
     }
 
     async fn save_file(&self) {
@@ -1800,6 +1944,10 @@ impl Row {
         let Some((file, suggested_name, _)) = self.saveable_media() else {
             return;
         };
+        if !utils::media_may_leave_app_now(&message).await {
+            utils::show_toast(&window, gettext("This content is protected and cannot be saved"));
+            return;
+        }
         let session = message.chat_().session_();
 
         let dialog = gtk::FileDialog::builder()
@@ -1810,6 +1958,11 @@ impl Row {
         let Ok(dest_file) = dialog.save_future(Some(&window)).await else {
             return;
         };
+        // Permissions may have changed while the destination dialog was open.
+        if !utils::media_may_leave_app_now(&message).await {
+            utils::show_toast(&window, gettext("This content is protected and cannot be saved"));
+            return;
+        }
 
         let src_path = if file.local.is_downloading_completed
             && !file.local.path.is_empty()
@@ -1828,6 +1981,11 @@ impl Row {
                 }
             }
         };
+        // Protection may have been turned on while the file downloaded.
+        if !utils::media_may_leave_app_now(&message).await {
+            utils::show_toast(&window, gettext("This content is protected and cannot be saved"));
+            return;
+        }
 
         let src_file = gio::File::for_path(&src_path);
         match src_file
@@ -1921,14 +2079,7 @@ impl Row {
 
         let imp = self.imp();
         imp.is_outgoing_row.set(is_outgoing);
-        let content_ref = imp.content.borrow();
-        let content = content_ref.as_ref().unwrap();
-
-        if is_outgoing {
-            content.set_halign(gtk::Align::End);
-        } else {
-            content.set_halign(gtk::Align::Start);
-        }
+        self.sync_bubble_style_layout();
     }
 
     fn update_specific_content<M, B>(&self, message: &M)

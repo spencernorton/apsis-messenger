@@ -82,13 +82,16 @@ impl MessageForwardInfo {
         use tdlib::enums::MessageOrigin::*;
 
         let origin = match forward_info.origin {
-            User(data) => MessageForwardOrigin::User(chat.session_().user(data.sender_user_id)),
+            User(data) => MessageForwardOrigin::User(model::user_or_placeholder(
+                &chat.session_(),
+                data.sender_user_id,
+            )),
             Chat(data) => MessageForwardOrigin::Chat {
                 // author_signature: data.author_signature,
-                chat: chat.session_().chat(data.sender_chat_id),
+                chat: model::chat_or_placeholder(&chat.session_(), data.sender_chat_id),
             },
             Channel(data) => {
-                let chat = chat.session_().chat(data.chat_id);
+                let chat = model::chat_or_placeholder(&chat.session_(), data.chat_id);
                 // let message = {
                 //     let weak = glib::WeakRef::new();
                 //     weak.set(chat.history().message_by_id(data.message_id).as_ref());

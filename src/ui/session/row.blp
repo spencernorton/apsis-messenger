@@ -1,11 +1,11 @@
 using Gtk 4.0;
 
-template $PaplSessionRow {
+template $ApsisSessionRow {
   layout-manager: BoxLayout {
     spacing: 9;
   };
 
-  $PaplAvatarWithSelection {
+  $ApsisAvatarWithSelection {
     size: 48;
     item: bind template.session as <$ClientStateSession>.me;
     selected: bind template.session as <$ClientStateSession>.client as <$Client>.active;

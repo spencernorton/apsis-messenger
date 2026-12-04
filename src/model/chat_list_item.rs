@@ -20,6 +20,8 @@ mod imp {
         pub(super) chat_list_type: OnceCell<model::BoxedChatListType>,
         #[property(get)]
         pub(super) is_pinned: Cell<bool>,
+        /// When the chat entered this list (a chat just started or joined slides in).
+        pub(super) created: OnceCell<std::time::Instant>,
     }
 
     #[glib::object_subclass]
@@ -58,8 +60,17 @@ impl ChatListItem {
             .build();
 
         obj.imp().is_pinned.set(position.is_pinned);
+        let _ = obj.imp().created.set(crate::ui::motion::note_list_item_created());
 
         obj
+    }
+
+    /// Whether the chat entered the list a moment ago, after the list's first load.
+    pub(crate) fn is_newly_listed(&self) -> bool {
+        self.imp()
+            .created
+            .get()
+            .is_some_and(|created| crate::ui::motion::is_fresh_list_entry(*created))
     }
 
     pub(crate) fn chat_(&self) -> model::Chat {

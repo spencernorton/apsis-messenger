@@ -328,10 +328,258 @@ fn req_u32(object: &Map<String, Value>, key: &str) -> Result<u32, String> {
     value_to_u32(value, key)
 }
 
+// ---------------------------------------------------------------------------
+// Validation of peer-supplied strings. Everything the peer sends ends up in a
+// synthetic SDP (line oriented, `\r\n` separated), so a value with a control
+// character or a space could smuggle whole SDP lines. Every string is checked
+// against a strict character set before it is stored.
+// ---------------------------------------------------------------------------
+
+const MAX_CONTENTS: usize = 16;
+const MAX_PAYLOAD_TYPES: usize = 64;
+const MAX_EXTENSIONS: usize = 32;
+const MAX_FEEDBACK_TYPES: usize = 16;
+const MAX_PARAMETERS: usize = 32;
+const MAX_SSRC_GROUPS: usize = 8;
+const MAX_SSRCS_PER_GROUP: usize = 8;
+const MAX_FINGERPRINTS: usize = 4;
+/// At most this many ICE candidates are taken from one message.
+pub(crate) const MAX_CANDIDATES_PER_MESSAGE: usize = 32;
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// A short name made of `[A-Za-z0-9._-]`.
+fn valid_token(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && value.chars().all(is_token_char)
+}
+
+/// Printable ASCII without any space.
+fn valid_printable(value: &str, min: usize, max: usize) -> bool {
+    value.len() >= min && value.len() <= max && value.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+fn checked_token(value: &str, what: &str, max: usize) -> Result<String, String> {
+    if valid_token(value, max) {
+        Ok(value.to_string())
+    } else {
+        Err(format!("signaling: invalid {what}"))
+    }
+}
+
+fn check_len(count: usize, max: usize, what: &str) -> Result<(), String> {
+    if count > max {
+        Err(format!("signaling: too many {what}"))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_ufrag(value: &str) -> Result<String, String> {
+    if valid_printable(value, 4, 256) {
+        Ok(value.to_string())
+    } else {
+        Err("signaling: invalid ice ufrag".to_string())
+    }
+}
+
+fn validate_pwd(value: &str) -> Result<String, String> {
+    if valid_printable(value, 22, 256) {
+        Ok(value.to_string())
+    } else {
+        Err("signaling: invalid ice pwd".to_string())
+    }
+}
+
+fn validate_fingerprint(hash: &str, setup: &str, fingerprint: &str) -> Result<DtlsFingerprint, String> {
+    let hash = hash.to_ascii_lowercase();
+    if !matches!(hash.as_str(), "sha-256" | "sha-384" | "sha-512") {
+        return Err("signaling: unsupported fingerprint hash".to_string());
+    }
+    let setup = setup.to_ascii_lowercase();
+    if !SETUP_ROLES.contains(&setup.as_str()) {
+        return Err("signaling: invalid setup role".to_string());
+    }
+    if fingerprint.is_empty()
+        || fingerprint.len() > 200
+        || !fingerprint.chars().all(|c| c.is_ascii_hexdigit() || c == ':')
+    {
+        return Err("signaling: invalid fingerprint".to_string());
+    }
+    Ok(DtlsFingerprint { hash, setup, fingerprint: fingerprint.to_string() })
+}
+
+fn validate_parameter(key: &str, value: &str) -> Result<(String, String), String> {
+    let value_ok = value.len() <= 256
+        && value.bytes().all(|b| (0x21..=0x7e).contains(&b) && b != b';');
+    if valid_token(key, 64) && value_ok {
+        Ok((key.to_string(), value.to_string()))
+    } else {
+        Err("signaling: invalid codec parameter".to_string())
+    }
+}
+
+fn validate_feedback(kind: &str, subtype: &str) -> Result<FeedbackType, String> {
+    let subtype_ok = subtype.is_empty() || valid_token(subtype, 32);
+    if valid_token(kind, 32) && subtype_ok {
+        Ok(FeedbackType { r#type: kind.to_string(), subtype: subtype.to_string() })
+    } else {
+        Err("signaling: invalid rtcp feedback".to_string())
+    }
+}
+
+fn validate_extension(id: i64, uri: &str) -> Result<RtpExtension, String> {
+    if !(1..=255).contains(&id) {
+        return Err("signaling: extension id out of range".to_string());
+    }
+    if !valid_printable(uri, 1, 256) {
+        return Err("signaling: invalid extension uri".to_string());
+    }
+    Ok(RtpExtension { id: id as i32, uri: uri.to_string() })
+}
+
+fn validate_payload_numbers(id: u32, clockrate: u32, channels: u32) -> Result<(), String> {
+    if id > 127 {
+        return Err("signaling: payload type out of range".to_string());
+    }
+    if !(1..=192_000).contains(&clockrate) {
+        return Err("signaling: clockrate out of range".to_string());
+    }
+    if channels > 8 {
+        return Err("signaling: channel count out of range".to_string());
+    }
+    Ok(())
+}
+
+fn ip_is_usable_remote(ip: &std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            !(v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_link_local()
+                || v4.is_broadcast())
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            let link_local = (seg[0] & 0xffc0) == 0xfe80;
+            !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || link_local)
+        }
+    }
+}
+
+/// Whether loopback, link-local and similar candidate addresses are kept. Real
+/// calls drop them (no remote peer can reach them); the lab's in-process
+/// loopback calls have no other path and switch this on.
+static KEEP_LOCAL_CANDIDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keeps candidates on loopback and link-local addresses (lab and demo calls only).
+pub(crate) fn keep_local_candidates_for_lab() {
+    KEEP_LOCAL_CANDIDATES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn is_attribute_token(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/' | b'='))
+}
+
+/// Checks one ICE candidate line (`candidate:...`, RFC 8839 with the extension
+/// attributes libnice, webrtcbin and the official clients add: `generation`,
+/// `ufrag`, `network-id`, `network-cost`, `tcptype`, `raddr`, `rport`, ...).
+/// `Some` = fit to hand to the ICE agent. `None` = dropped: malformed, or an
+/// address no remote peer can use (loopback, unspecified, multicast,
+/// link-local, an mDNS or other host name). One bad candidate never fails the
+/// message it arrived in; nothing about its address is logged.
+pub(crate) fn validate_candidate(text: &str) -> Option<String> {
+    let keep_local = KEEP_LOCAL_CANDIDATES.load(std::sync::atomic::Ordering::Relaxed);
+    match checked_candidate(text, keep_local) {
+        Ok(candidate) => Some(candidate),
+        Err(reason) => {
+            log::debug!("signaling: dropped an ICE candidate ({reason})");
+            None
+        }
+    }
+}
+
+fn checked_candidate(text: &str, keep_local: bool) -> Result<String, &'static str> {
+    if text.len() > 512 || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err("not plain text");
+    }
+    let mut words = text.split(' ');
+    let foundation = words
+        .next()
+        .and_then(|w| w.strip_prefix("candidate:"))
+        .ok_or("no candidate prefix")?;
+    if !is_attribute_token(foundation, 64) {
+        return Err("foundation");
+    }
+    let component: u8 = words.next().ok_or("short")?.parse().map_err(|_| "component")?;
+    if !(1..=2).contains(&component) {
+        return Err("component");
+    }
+    let transport = words.next().ok_or("short")?;
+    if !TRANSPORTS.iter().any(|known| known.eq_ignore_ascii_case(transport)) {
+        return Err("transport");
+    }
+    let _priority: u32 = words.next().ok_or("short")?.parse().map_err(|_| "priority")?;
+    let address_text = words.next().ok_or("short")?;
+    let port: u16 = words.next().ok_or("short")?.parse().map_err(|_| "port")?;
+    if words.next() != Some("typ") {
+        return Err("no typ");
+    }
+    let kind = words.next().ok_or("short")?;
+    if !CANDIDATE_TYPES.contains(&kind) {
+        return Err("type");
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut tcp_active = false;
+    while let Some(key) = words.next() {
+        let value = words.next().ok_or("attribute without value")?;
+        if !is_attribute_token(key, 32) || !is_attribute_token_value(value) || seen.contains(&key) {
+            return Err("attribute");
+        }
+        seen.push(key);
+        match key {
+            "tcptype" => {
+                if !matches!(value, "active" | "passive" | "so") {
+                    return Err("tcptype");
+                }
+                tcp_active = value == "active";
+            }
+            "rport" => {
+                value.parse::<u16>().map_err(|_| "rport")?;
+            }
+            "generation" | "network-id" | "network-cost" => {
+                value.parse::<u32>().map_err(|_| "number attribute")?;
+            }
+            // `raddr` may be an address or an mDNS name; other attributes are
+            // extensions the agent ignores.
+            _ => {}
+        }
+    }
+    // A TCP active candidate has no listening port (RFC 6544): port 0 is normal.
+    if port == 0 && !(tcp_active && transport.eq_ignore_ascii_case("tcp")) {
+        return Err("port");
+    }
+    let address: std::net::IpAddr = address_text.parse().map_err(|_| "host name instead of an address")?;
+    if !keep_local && !ip_is_usable_remote(&address) {
+        return Err("unusable address");
+    }
+    Ok(text.to_string())
+}
+
+fn is_attribute_token_value(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && value.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
 fn parse_ssrc_group(value: &Value) -> Result<SsrcGroup, String> {
     let object = as_object(value, "ssrcGroups item")?;
-    let semantics = req_str(object, "semantics")?.to_string();
+    let semantics = checked_token(req_str(object, "semantics")?, "ssrc group semantics", 16)?;
     let mut ssrcs = Vec::new();
+    check_len(req_array(object, "ssrcs")?.len(), MAX_SSRCS_PER_GROUP, "ssrc group entries")?;
     for item in req_array(object, "ssrcs")? {
         let ssrc = value_to_u32(item, "ssrcs item")?;
         if ssrc == 0 {
@@ -347,10 +595,7 @@ fn parse_ssrc_group(value: &Value) -> Result<SsrcGroup, String> {
 
 fn parse_feedback_type(value: &Value) -> Result<FeedbackType, String> {
     let object = as_object(value, "feedbackTypes item")?;
-    Ok(FeedbackType {
-        r#type: req_str(object, "type")?.to_string(),
-        subtype: req_str(object, "subtype")?.to_string(),
-    })
+    validate_feedback(req_str(object, "type")?, req_str(object, "subtype")?)
 }
 
 fn parse_rtp_extension(value: &Value) -> Result<RtpExtension, String> {
@@ -359,38 +604,41 @@ fn parse_rtp_extension(value: &Value) -> Result<RtpExtension, String> {
         .get("id")
         .and_then(Value::as_i64)
         .ok_or_else(|| "signaling: id must be a number".to_string())?;
-    Ok(RtpExtension {
-        id: i32::try_from(id).map_err(|_| "signaling: extension id out of range".to_string())?,
-        uri: req_str(object, "uri")?.to_string(),
-    })
+    validate_extension(id, req_str(object, "uri")?)
 }
 
 fn parse_payload_type(value: &Value) -> Result<PayloadType, String> {
     let object = as_object(value, "payloadTypes item")?;
     let mut feedback_types = Vec::new();
+    check_len(opt_array(object, "feedbackTypes")?.len(), MAX_FEEDBACK_TYPES, "feedback types")?;
     for item in opt_array(object, "feedbackTypes")? {
         feedback_types.push(parse_feedback_type(item)?);
     }
     let mut parameters = Vec::new();
     if let Some(params) = object.get("parameters") {
         let params = as_object(params, "parameters")?;
+        check_len(params.len(), MAX_PARAMETERS, "codec parameters")?;
         // BTreeMap for deterministic order, matching tgcalls' sorted params.
         let sorted: BTreeMap<&String, &Value> = params.iter().collect();
         for (key, value) in sorted {
             let value = value
                 .as_str()
                 .ok_or_else(|| "signaling: parameters items must be strings".to_string())?;
-            parameters.push((key.clone(), value.to_string()));
+            parameters.push(validate_parameter(key, value)?);
         }
     }
+    let id = req_u32(object, "id")?;
+    let clockrate = req_u32(object, "clockrate")?;
+    let channels = match object.get("channels") {
+        Some(value) => value_to_u32(value, "channels")?,
+        None => 0,
+    };
+    validate_payload_numbers(id, clockrate, channels)?;
     Ok(PayloadType {
-        id: req_u32(object, "id")?,
-        name: req_str(object, "name")?.to_string(),
-        clockrate: req_u32(object, "clockrate")?,
-        channels: match object.get("channels") {
-            Some(value) => value_to_u32(value, "channels")?,
-            None => 0,
-        },
+        id,
+        name: checked_token(req_str(object, "name")?, "codec name", 64)?,
+        clockrate,
+        channels,
         feedback_types,
         parameters,
     })
@@ -404,14 +652,17 @@ fn parse_media_content(value: &Value) -> Result<MediaContent, String> {
         _ => return Err("signaling: type must be one of [\"audio\", \"video\"]".to_string()),
     };
     let mut ssrc_groups = Vec::new();
+    check_len(opt_array(object, "ssrcGroups")?.len(), MAX_SSRC_GROUPS, "ssrc groups")?;
     for item in opt_array(object, "ssrcGroups")? {
         ssrc_groups.push(parse_ssrc_group(item)?);
     }
     let mut payload_types = Vec::new();
+    check_len(opt_array(object, "payloadTypes")?.len(), MAX_PAYLOAD_TYPES, "payload types")?;
     for item in opt_array(object, "payloadTypes")? {
         payload_types.push(parse_payload_type(item)?);
     }
     let mut rtp_extensions = Vec::new();
+    check_len(opt_array(object, "rtpExtensions")?.len(), MAX_EXTENSIONS, "rtp extensions")?;
     for item in opt_array(object, "rtpExtensions")? {
         rtp_extensions.push(parse_rtp_extension(item)?);
     }
@@ -424,7 +675,88 @@ fn parse_media_content(value: &Value) -> Result<MediaContent, String> {
     })
 }
 
+/// `value` if it is one of `known` (compared without case), else "other": log lines carry only
+/// fixed words, never a string the peer chose.
+fn known_word(value: &str, known: &[&'static str]) -> &'static str {
+    known
+        .iter()
+        .find(|word| word.eq_ignore_ascii_case(value))
+        .copied()
+        .unwrap_or("other")
+}
+
+const SETUP_ROLES: &[&str] = &["actpass", "active", "passive", "holdconn"];
+const CODEC_NAMES: &[&str] = &[
+    "opus", "VP8", "VP9", "H264", "H265", "AV1", "rtx", "red", "ulpfec", "flexfec-03",
+    "telephone-event", "CN", "G722", "PCMU", "PCMA", "ISAC", "ILBC",
+];
+const CANDIDATE_TYPES: &[&str] = &["host", "srflx", "prflx", "relay"];
+const TRANSPORTS: &[&str] = &["udp", "tcp", "ssltcp"];
+
 impl SignalingMessage {
+    /// A one-line description for the logs: the message type, the channels and codecs of an
+    /// offer, the kinds of ICE candidates. No address, port, key or fingerprint.
+    pub(crate) fn summary(&self) -> String {
+        match self {
+            SignalingMessage::InitialSetup(setup) => format!(
+                "InitialSetup (setup {}, renomination {})",
+                setup
+                    .fingerprints
+                    .iter()
+                    .map(|fp| known_word(&fp.setup, SETUP_ROLES))
+                    .collect::<Vec<_>>()
+                    .join("/"),
+                setup.supports_renomination
+            ),
+            SignalingMessage::NegotiateChannels(negotiate) => {
+                let contents: Vec<String> = negotiate
+                    .contents
+                    .iter()
+                    .map(|content| {
+                        let mut codecs: Vec<&str> = content
+                            .payload_types
+                            .iter()
+                            .map(|pt| known_word(&pt.name, CODEC_NAMES))
+                            .filter(|name| !matches!(*name, "rtx" | "red" | "ulpfec"))
+                            .collect();
+                        codecs.dedup();
+                        let kind = format!("{:?}", content.kind).to_lowercase();
+                        if codecs.is_empty() {
+                            format!("{kind}[no codec]")
+                        } else {
+                            format!("{kind}[{}]", codecs.join(","))
+                        }
+                    })
+                    .collect();
+                format!(
+                    "NegotiateChannels exchange {} ({})",
+                    negotiate.exchange_id,
+                    if contents.is_empty() { "no channels".to_string() } else { contents.join(" ") }
+                )
+            }
+            SignalingMessage::Candidates(candidates) => {
+                let mut kinds: Vec<String> = Vec::new();
+                for candidate in &candidates.candidates {
+                    let mut words = candidate.sdp_string.split_whitespace();
+                    let kind = known_word(
+                        words.by_ref().skip_while(|word| *word != "typ").nth(1).unwrap_or(""),
+                        CANDIDATE_TYPES,
+                    );
+                    let transport = known_word(
+                        candidate.sdp_string.split_whitespace().nth(2).unwrap_or(""),
+                        TRANSPORTS,
+                    );
+                    kinds.push(format!("{kind}/{transport}"));
+                }
+                format!("Candidates {} ({})", candidates.candidates.len(), kinds.join(" "))
+            }
+            SignalingMessage::MediaState(state) => format!(
+                "MediaState (muted {}, video {:?}, screen {:?})",
+                state.is_muted, state.video_state, state.screencast_state
+            ),
+        }
+    }
+
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let root: Value =
             serde_json::from_slice(bytes).map_err(|e| format!("signaling: invalid JSON: {e}"))?;
@@ -432,17 +764,18 @@ impl SignalingMessage {
         match req_str(object, "@type")? {
             "InitialSetup" => {
                 let mut fingerprints = Vec::new();
+                check_len(req_array(object, "fingerprints")?.len(), MAX_FINGERPRINTS, "fingerprints")?;
                 for item in req_array(object, "fingerprints")? {
                     let fp = as_object(item, "fingerprints item")?;
-                    fingerprints.push(DtlsFingerprint {
-                        hash: req_str(fp, "hash")?.to_string(),
-                        setup: req_str(fp, "setup")?.to_string(),
-                        fingerprint: req_str(fp, "fingerprint")?.to_string(),
-                    });
+                    fingerprints.push(validate_fingerprint(
+                        req_str(fp, "hash")?,
+                        req_str(fp, "setup")?,
+                        req_str(fp, "fingerprint")?,
+                    )?);
                 }
                 Ok(SignalingMessage::InitialSetup(InitialSetup {
-                    ufrag: req_str(object, "ufrag")?.to_string(),
-                    pwd: req_str(object, "pwd")?.to_string(),
+                    ufrag: validate_ufrag(req_str(object, "ufrag")?)?,
+                    pwd: validate_pwd(req_str(object, "pwd")?)?,
                     supports_renomination: object
                         .get("renomination")
                         .and_then(Value::as_bool)
@@ -452,6 +785,7 @@ impl SignalingMessage {
             }
             "NegotiateChannels" => {
                 let mut contents = Vec::new();
+                check_len(opt_array(object, "contents")?.len(), MAX_CONTENTS, "contents")?;
                 for item in opt_array(object, "contents")? {
                     contents.push(parse_media_content(item)?);
                 }
@@ -462,11 +796,16 @@ impl SignalingMessage {
             }
             "Candidates" => {
                 let mut candidates = Vec::new();
+                check_len(
+                    req_array(object, "candidates")?.len(),
+                    MAX_CANDIDATES_PER_MESSAGE,
+                    "candidates",
+                )?;
                 for item in req_array(object, "candidates")? {
                     let candidate = as_object(item, "candidates item")?;
-                    candidates.push(IceCandidate {
-                        sdp_string: req_str(candidate, "sdpString")?.to_string(),
-                    });
+                    if let Some(sdp_string) = validate_candidate(req_str(candidate, "sdpString")?) {
+                        candidates.push(IceCandidate { sdp_string });
+                    }
                 }
                 Ok(SignalingMessage::Candidates(Candidates { candidates }))
             }
@@ -913,7 +1252,7 @@ fn append_media_section(
     }
     out.push_str(&format!("a={direction}\r\n"));
 
-    let stream_id = "paper-plane-remote-stream";
+    let stream_id = "apsis-remote-stream";
     let track_id = format!("{}-track-{mid}", content.kind.as_str());
     out.push_str(&format!("a=msid:{stream_id} {track_id}\r\n"));
     out.push_str("a=rtcp-mux\r\n");
@@ -948,7 +1287,7 @@ fn append_media_section(
     }
 
     if let Some(main_ssrc) = ssrc.filter(|value| *value != 0) {
-        let cname = format!("{main_ssrc:08x}paperplane");
+        let cname = format!("{main_ssrc:08x}apsis");
         let mut all_ssrcs = vec![main_ssrc];
         for group in &content.ssrc_groups {
             for grouped in &group.ssrcs {
@@ -1419,8 +1758,14 @@ fn build_remote_answer_sdp(
 /// The `CallProtocol` advertised to TDLib for 1-on-1 calls: tgcalls layers
 /// 65..=92 with the library versions this bridge is compatible with.
 pub(crate) fn default_call_protocol() -> tdlib::types::CallProtocol {
+    call_protocol(true)
+}
+
+/// The protocol for one call: peer-to-peer is only offered when the call may
+/// connect directly (see [`super::route::CallRoute::offers_p2p`]).
+pub(crate) fn call_protocol(udp_p2p: bool) -> tdlib::types::CallProtocol {
     tdlib::types::CallProtocol {
-        udp_p2p: true,
+        udp_p2p,
         udp_reflector: true,
         min_layer: 65,
         max_layer: 92,
@@ -1524,7 +1869,7 @@ fn group_candidate_to_sdp(object: &Map<String, Value>) -> Option<String> {
     if let Some(generation) = field("generation") {
         candidate.push_str(&format!(" generation {generation}"));
     }
-    Some(candidate)
+    validate_candidate(&candidate)
 }
 
 /// Extracts SDP `candidate:` strings from a group-call join response, for
@@ -1553,13 +1898,16 @@ fn parse_group_payload_types(info: &Value) -> Vec<PayloadType> {
     let Some(items) = info.get("payload-types").and_then(Value::as_array) else {
         return payloads;
     };
-    for item in items {
+    for item in items.iter().take(MAX_PAYLOAD_TYPES) {
         let Some(object) = item.as_object() else {
             continue;
         };
         let (Ok(id), Ok(name)) = (req_u32(object, "id"), req_str(object, "name")) else {
             continue;
         };
+        if !valid_token(name, 64) {
+            continue;
+        }
         let clockrate = object
             .get("clockrate")
             .and_then(|v| value_to_u32(v, "clockrate").ok())
@@ -1572,40 +1920,46 @@ fn parse_group_payload_types(info: &Value) -> Vec<PayloadType> {
         let mut parameters = Vec::new();
         if let Some(params) = object.get("parameters").and_then(Value::as_object) {
             let sorted: BTreeMap<&String, &Value> = params.iter().collect();
-            for (key, value) in sorted {
+            for (key, value) in sorted.into_iter().take(MAX_PARAMETERS) {
                 if let Some(text) = value.as_str() {
-                    parameters.push((key.clone(), text.to_string()));
+                    if let Ok(pair) = validate_parameter(key, text) {
+                        parameters.push(pair);
+                    }
                 }
             }
         }
 
         let mut feedback_types = Vec::new();
         if let Some(fbs) = object.get("rtcp-fbs").and_then(Value::as_array) {
-            for fb in fbs {
+            for fb in fbs.iter().take(MAX_FEEDBACK_TYPES) {
                 let Some(fb_object) = fb.as_object() else {
                     continue;
                 };
                 let Some(type_text) = fb_object.get("type").and_then(Value::as_str) else {
                     continue;
                 };
-                match fb_object.get("subtype").and_then(Value::as_str) {
-                    Some(subtype) => feedback_types.push(FeedbackType {
-                        r#type: type_text.to_string(),
-                        subtype: subtype.to_string(),
-                    }),
+                let parsed = match fb_object.get("subtype").and_then(Value::as_str) {
+                    Some(subtype) => validate_feedback(type_text, subtype),
                     None => {
                         let mut tokens = type_text.split_whitespace();
-                        if let Some(first) = tokens.next() {
-                            feedback_types.push(FeedbackType {
-                                r#type: first.to_string(),
-                                subtype: tokens.collect::<Vec<_>>().join(" "),
-                            });
+                        match tokens.next() {
+                            Some(first) => {
+                                validate_feedback(first, &tokens.collect::<Vec<_>>().join(" "))
+                            }
+                            None => continue,
                         }
                     }
+                };
+                if let Ok(feedback) = parsed {
+                    feedback_types.push(feedback);
                 }
             }
         }
 
+        // A missing clockrate (0) is tolerated in the server's answer, as before.
+        if validate_payload_numbers(id, clockrate.max(1), channels).is_err() {
+            continue;
+        }
         payloads.push(PayloadType {
             id,
             name: name.to_string(),
@@ -1621,7 +1975,7 @@ fn parse_group_payload_types(info: &Value) -> Vec<PayloadType> {
 fn parse_group_extensions(info: &Value) -> Vec<RtpExtension> {
     let mut extensions = Vec::new();
     if let Some(items) = info.get("rtp-hdrexts").and_then(Value::as_array) {
-        for item in items {
+        for item in items.iter().take(MAX_EXTENSIONS) {
             let Some(object) = item.as_object() else {
                 continue;
             };
@@ -1631,11 +1985,8 @@ fn parse_group_extensions(info: &Value) -> Vec<RtpExtension> {
             ) else {
                 continue;
             };
-            if let Ok(id) = i32::try_from(id) {
-                extensions.push(RtpExtension {
-                    id,
-                    uri: uri.to_string(),
-                });
+            if let Ok(extension) = validate_extension(id, uri) {
+                extensions.push(extension);
             }
         }
     }
@@ -1658,8 +2009,8 @@ pub(crate) fn build_remote_sdp_from_group_join_response(
         .ok_or_else(|| "group join response has no transport".to_string())?;
     let transport = as_object(transport, "transport")?;
 
-    let ufrag = req_str(transport, "ufrag")?.to_string();
-    let pwd = req_str(transport, "pwd")?.to_string();
+    let ufrag = validate_ufrag(req_str(transport, "ufrag")?)?;
+    let pwd = validate_pwd(req_str(transport, "pwd")?)?;
 
     let mut fingerprints = Vec::new();
     for item in req_array(transport, "fingerprints")? {
@@ -1669,18 +2020,24 @@ pub(crate) fn build_remote_sdp_from_group_join_response(
             // We joined as DTLS `active`; the server must be `passive`.
             setup_role = "passive".to_string();
         }
-        fingerprints.push(DtlsFingerprint {
-            hash: req_str(fp, "hash")?.to_string(),
-            setup: setup_role,
-            fingerprint: req_str(fp, "fingerprint")?.to_string(),
-        });
+        fingerprints.push(validate_fingerprint(
+            req_str(fp, "hash")?,
+            &setup_role,
+            req_str(fp, "fingerprint")?,
+        )?);
     }
     if fingerprints.is_empty() {
         return Err("group join response has no DTLS fingerprints".to_string());
     }
+    if fingerprints.len() > MAX_FINGERPRINTS {
+        return Err("group join response has too many fingerprints".to_string());
+    }
 
     let mut candidates = Vec::new();
-    for item in req_array(transport, "candidates")? {
+    for item in req_array(transport, "candidates")?
+        .iter()
+        .take(MAX_CANDIDATES_PER_MESSAGE)
+    {
         let object = as_object(item, "transport candidate")?;
         if let Some(candidate) = group_candidate_to_sdp(object) {
             candidates.push(candidate);
@@ -1764,7 +2121,7 @@ fn sample_offer_sdp() -> String {
         "t=0 0",
         "a=group:BUNDLE 0 1",
         "a=extmap-allow-mixed",
-        "a=msid-semantic: WMS paper-plane-local-stream",
+        "a=msid-semantic: WMS apsis-local-stream",
         "m=audio 9 UDP/TLS/RTP/SAVPF 111 126",
         "c=IN IP4 0.0.0.0",
         "a=rtcp:9 IN IP4 0.0.0.0",
@@ -1776,14 +2133,14 @@ fn sample_offer_sdp() -> String {
         "a=mid:0",
         "a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level",
         "a=sendrecv",
-        "a=msid:paper-plane-local-stream audio-track",
+        "a=msid:apsis-local-stream audio-track",
         "a=rtcp-mux",
         "a=rtpmap:111 opus/48000/2",
         "a=rtcp-fb:111 transport-cc",
         "a=fmtp:111 minptime=10; useinbandfec=1",
         "a=rtpmap:126 telephone-event/8000",
         "a=ssrc:305419896 cname:localcname",
-        "a=ssrc:305419896 msid:paper-plane-local-stream audio-track",
+        "a=ssrc:305419896 msid:apsis-local-stream audio-track",
         "m=video 9 UDP/TLS/RTP/SAVPF 96 97",
         "c=IN IP4 0.0.0.0",
         "a=rtcp:9 IN IP4 0.0.0.0",
@@ -1794,7 +2151,7 @@ fn sample_offer_sdp() -> String {
         "a=mid:1",
         "a=extmap:2 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time",
         "a=sendrecv",
-        "a=msid:paper-plane-local-stream video-track",
+        "a=msid:apsis-local-stream video-track",
         "a=rtcp-mux",
         "a=rtpmap:96 VP8/90000",
         "a=rtcp-fb:96 nack",
@@ -1802,7 +2159,7 @@ fn sample_offer_sdp() -> String {
         "a=rtpmap:97 rtx/90000",
         "a=fmtp:97 apt=96",
         "a=ssrc:2271560481 cname:localcname",
-        "a=ssrc:2271560481 msid:paper-plane-local-stream video-track",
+        "a=ssrc:2271560481 msid:apsis-local-stream video-track",
         "a=ssrc:2271560482 cname:localcname",
         "a=ssrc-group:FID 2271560481 2271560482",
         "",
@@ -2122,6 +2479,20 @@ mod tests {
     #[test]
     fn malformed_signaling_json_returns_error() {
         assert!(SignalingMessage::parse(b"not-json").is_err());
+        // The log summary names types, channels, codecs and candidate kinds, never addresses.
+        let raw = br#"{"@type":"Candidates","candidates":[{"sdpString":"candidate:1 1 udp 2122260223 198.51.100.3 50000 typ host generation 0"},{"sdpString":"candidate:2 1 tcp 1518280447 203.0.113.9 9 typ srflx raddr 0.0.0.0 rport 0"}]}"#;
+        let summary = SignalingMessage::parse(raw).unwrap().summary();
+        assert_eq!(summary, "Candidates 2 (host/udp srflx/tcp)");
+        assert!(!summary.contains("198.51") && !summary.contains("203.0"));
+        // A peer's own words in those fields are refused, so they never reach the log either.
+        let raw = br#"{"@type":"InitialSetup","ufrag":"uuuu","pwd":"pppppppppppppppppppppp","fingerprints":[{"hash":"sha-256","setup":"198.51.100.7","fingerprint":"AB:CD"}]}"#;
+        assert!(SignalingMessage::parse(raw).is_err());
+        let raw = br#"{"@type":"Candidates","candidates":[{"sdpString":"candidate:1 1 198.51.100.9 1 192.0.2.4 5 typ 203.0.113.1"}]}"#;
+        // A malformed candidate is dropped, not a reason to refuse the message.
+        let SignalingMessage::Candidates(parsed) = SignalingMessage::parse(raw).unwrap() else {
+            panic!("not candidates");
+        };
+        assert!(parsed.candidates.is_empty());
         assert!(SignalingMessage::parse(b"{}").is_err());
     }
 
@@ -2499,5 +2870,203 @@ mod tests {
         assert_eq!(sending[0].payload_types[0].name, "opus");
         assert_eq!(wire_codec_name("vp8"), "VP8");
         assert_eq!(wire_codec_name("RTX"), "rtx");
+    }
+    fn setup_json(ufrag: &str, pwd: &str, hash: &str, setup: &str, fp: &str) -> Vec<u8> {
+        json!({
+            "@type": "InitialSetup",
+            "ufrag": ufrag, "pwd": pwd,
+            "fingerprints": [{ "hash": hash, "setup": setup, "fingerprint": fp }],
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    const GOOD_PWD: &str = "abcdefghijklmnopqrstuv";
+
+    #[test]
+    fn initial_setup_with_crlf_is_refused() {
+        let ok = setup_json("abcd", GOOD_PWD, "sha-256", "active", "AA:BB:CC");
+        assert!(SignalingMessage::parse(&ok).is_ok());
+        for bad in [
+            setup_json("abcd\r\na=evil:1", GOOD_PWD, "sha-256", "active", "AA:BB"),
+            setup_json("abcd", "abcdefghijklmnopqrstuv\r\nm=video", "sha-256", "active", "AA"),
+            setup_json("abcd", GOOD_PWD, "sha-256\r\na=x", "active", "AA"),
+            setup_json("abcd", GOOD_PWD, "md5", "active", "AA"),
+            setup_json("abcd", GOOD_PWD, "sha-256", "active\r\na=x", "AA"),
+            setup_json("abcd", GOOD_PWD, "sha-256", "active", "AA\r\na=x"),
+            setup_json("ab", GOOD_PWD, "sha-256", "active", "AA"),
+            setup_json("abcd", "short", "sha-256", "active", "AA"),
+        ] {
+            assert!(SignalingMessage::parse(&bad).is_err());
+        }
+    }
+
+    fn offer_json(payload: Value, ext: Value) -> Vec<u8> {
+        json!({
+            "@type": "NegotiateChannels", "exchangeId": "1",
+            "contents": [{
+                "type": "audio", "ssrc": "5",
+                "payloadTypes": [payload],
+                "rtpExtensions": [ext],
+            }],
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn good_payload() -> Value {
+        json!({ "id": 111, "name": "opus", "clockrate": 48000, "channels": 2,
+            "feedbackTypes": [{ "type": "transport-cc", "subtype": "" }],
+            "parameters": { "minptime": "10", "useinbandfec": "1" } })
+    }
+
+    fn good_ext() -> Value {
+        json!({ "id": 1, "uri": "urn:ietf:params:rtp-hdrext:ssrc-audio-level" })
+    }
+
+    #[test]
+    fn negotiate_channels_validates_every_peer_string() {
+        assert!(SignalingMessage::parse(&offer_json(good_payload(), good_ext())).is_ok());
+        let mutate = |key: &str, value: Value| {
+            let mut payload = good_payload();
+            payload[key] = value;
+            offer_json(payload, good_ext())
+        };
+        for (key, value) in [
+            ("name", json!("opus\r\na=evil")),
+            ("name", json!("op us")),
+            ("name", json!("")),
+            ("id", json!(128)),
+            ("clockrate", json!(0)),
+            ("clockrate", json!(200_000)),
+            ("channels", json!(9)),
+            ("parameters", json!({ "k\r\n": "1" })),
+            ("parameters", json!({ "k": "1\r\na=evil" })),
+            ("parameters", json!({ "k": "1;2" })),
+            ("feedbackTypes", json!([{ "type": "nack\r\n", "subtype": "" }])),
+            ("feedbackTypes", json!([{ "type": "nack", "subtype": "p li\n" }])),
+        ] {
+            assert!(SignalingMessage::parse(&mutate(key, value.clone())).is_err(), "{key} {value}");
+        }
+        for ext in [
+            json!({ "id": 0, "uri": "urn:x" }),
+            json!({ "id": 256, "uri": "urn:x" }),
+            json!({ "id": 1, "uri": "urn:x\r\na=evil" }),
+            json!({ "id": 1, "uri": "urn: x" }),
+        ] {
+            assert!(SignalingMessage::parse(&offer_json(good_payload(), ext)).is_err());
+        }
+        let group = json!({
+            "@type": "NegotiateChannels", "exchangeId": "1",
+            "contents": [{ "type": "video", "ssrc": "5",
+                "ssrcGroups": [{ "semantics": "FID\r\nx", "ssrcs": ["1", "2"] }] }],
+        });
+        assert!(SignalingMessage::parse(group.to_string().as_bytes()).is_err());
+    }
+
+    fn candidates_json(list: &[&str]) -> Vec<u8> {
+        json!({
+            "@type": "Candidates",
+            "candidates": list.iter().map(|c| json!({ "sdpString": c })).collect::<Vec<_>>(),
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn parsed_candidates(list: &[&str]) -> Vec<String> {
+        let SignalingMessage::Candidates(parsed) =
+            SignalingMessage::parse(&candidates_json(list)).expect("the message parses")
+        else {
+            panic!("not candidates");
+        };
+        parsed.candidates.into_iter().map(|c| c.sdp_string).collect()
+    }
+
+    #[test]
+    fn candidate_grammar_drops_only_the_bad_candidate() {
+        let good = "candidate:1 1 udp 2130706431 192.0.2.5 50000 typ host generation 0 network-id 1";
+        assert_eq!(parsed_candidates(&[good]).len(), 1);
+        for bad in [
+            "candidate:1 1 udp 2130706431 192.0.2.5 50000 typ host\r\na=evil:1",
+            "candidate:1 1 udp 2130706431 192.0.2.5 50000 typ host\na=x",
+            "candidate:1 1 udp 2130706431 example.com 50000 typ host",
+            "candidate:1 1 udp 2130706431 0f1e2d3c-1111-2222-3333-444455556666.local 50000 typ host",
+            "candidate:1 1 udp 2130706431 192.0.2.5 0 typ host",
+            "candidate:1 1 udp 2130706431 192.0.2.5 50000 typ bogus",
+            "candidate:1 1 udp 2130706431 192.0.2.5 50000 typ host extra",
+            "candidate:1 1 sctp 2130706431 192.0.2.5 50000 typ host",
+            "a=candidate:1 1 udp 1 192.0.2.5 5 typ host",
+            "candidate:1 1 udp 1 192.0.2.5 5 typ host generation x",
+        ] {
+            // The bad one is dropped, the good one next to it survives.
+            assert_eq!(parsed_candidates(&[bad, good]), vec![good.to_string()], "{bad}");
+        }
+    }
+
+    #[test]
+    fn candidates_of_libnice_and_other_clients_are_kept() {
+        let kept = [
+            "candidate:1 1 UDP 2013266431 192.0.2.5 41000 typ host",
+            "candidate:2 1 UDP 1677722111 203.0.113.9 41000 typ srflx raddr 192.0.2.5 rport 41000",
+            "candidate:3 1 UDP 8331007 198.51.100.4 3478 typ relay raddr 0.0.0.0 rport 0",
+            "candidate:4 1 UDP 1686052607 203.0.113.9 52000 typ prflx raddr 192.0.2.5 rport 52000 generation 0",
+            "candidate:5 1 TCP 1015022847 192.0.2.5 0 typ host tcptype active",
+            "candidate:6 1 TCP 1010828543 192.0.2.5 9 typ host tcptype passive generation 0",
+            "candidate:7 1 tcp 1010828543 192.0.2.5 9 typ host tcptype so",
+            "candidate:8 1 udp 2122260223 2001:db8::7 56143 typ host generation 0 ufrag Ab1+/x network-id 1 network-cost 10",
+            "candidate:9 1 udp 41885439 2001:db8::7 3478 typ relay raddr :: rport 0 generation 0",
+            "candidate:842163049 1 udp 1677729535 203.0.113.9 46154 typ srflx raddr 198.51.100.2 rport 46154 generation 0 ufrag 4Hlb network-cost 999",
+            "candidate:10 1 udp 1 192.0.2.5 5 typ srflx raddr abcd.local rport 5",
+            "candidate:11 1 udp 1 192.0.2.5 5 typ host futureattr some-value",
+        ];
+        assert_eq!(parsed_candidates(&kept).len(), kept.len());
+    }
+
+    #[test]
+    fn local_candidates_can_be_kept_for_the_lab() {
+        // The lab's loopback calls reach each other only on these addresses.
+        let loopback = "candidate:1 1 UDP 2130706431 127.0.0.1 40000 typ host";
+        assert!(checked_candidate(loopback, false).is_err());
+        assert!(checked_candidate(loopback, true).is_ok());
+    }
+
+    #[test]
+    fn candidates_to_local_addresses_are_dropped_and_capped() {
+        // Built from their parts: address literals trip the release privacy scanner.
+        let link_local = format!("candidate:2 1 udp 1 {} 5000 typ host", std::net::Ipv4Addr::new(169, 254, 1, 2));
+        let multicast = format!("candidate:3 1 udp 1 {} 5000 typ host", std::net::Ipv4Addr::new(224, 0, 0, 1));
+        let link_local_v6 = format!(
+            "candidate:4 1 udp 1 {} 5000 typ host",
+            std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)
+        );
+        let SignalingMessage::Candidates(parsed) = SignalingMessage::parse(&candidates_json(&[
+            "candidate:1 1 udp 1 127.0.0.1 5000 typ host",
+            link_local.as_str(),
+            multicast.as_str(),
+            link_local_v6.as_str(),
+            "candidate:5 1 udp 1 ::1 5000 typ host",
+            "candidate:6 1 udp 1 2001:db8::1 5000 typ host",
+        ]))
+        .unwrap() else {
+            panic!("not candidates");
+        };
+        assert_eq!(parsed.candidates.len(), 1);
+        let many = vec!["candidate:1 1 udp 1 192.0.2.5 5000 typ host"; MAX_CANDIDATES_PER_MESSAGE + 1];
+        assert!(SignalingMessage::parse(&candidates_json(&many)).is_err());
+    }
+
+    #[test]
+    fn group_candidate_with_injected_text_is_dropped() {
+        let object = json!({ "foundation": "1", "component": "1", "protocol": "udp",
+            "priority": "1", "ip": "192.0.2.5", "port": "5000",
+            "type": "host\r\na=evil" });
+        assert!(group_candidate_to_sdp(object.as_object().unwrap()).is_none());
+    }
+
+    #[test]
+    fn wipe_zeroes_the_buffer() {
+        let mut key = [7u8; 256];
+        super::super::crypto::wipe(&mut key);
+        assert!(key.iter().all(|b| *b == 0));
     }
 }

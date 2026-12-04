@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::fs::OpenOptions;
+use std::io::Read;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -331,25 +332,10 @@ pub(crate) fn import_repos_json(raw: &str) -> Result<usize, String> {
 }
 
 fn is_private_or_local_host(host: &str) -> bool {
-    // Same policy as src/ai_local.rs: plain HTTP is acceptable only for
-    // loopback, RFC1918, RFC6598 CGNAT private overlay networks, and *.local hosts.
-    let h = host
-        .trim()
-        .trim_matches(|c| c == '[' || c == ']')
-        .to_ascii_lowercase();
-    if h == "localhost" || h == "::1" || h.ends_with(".local") {
-        return true;
-    }
-    let parts: Vec<u8> = h.split('.').filter_map(|p| p.parse::<u8>().ok()).collect();
-    if parts.len() == 4 {
-        return match (parts[0], parts[1]) {
-            (127, _) | (10, _) | (192, 168) => true,
-            (172, b) if (16..=31).contains(&b) => true,
-            (100, b) if (64..=127).contains(&b) => true,
-            _ => false,
-        };
-    }
-    false
+    // Plain HTTP is acceptable only for `localhost` and literal loopback,
+    // RFC1918, RFC6598 CGNAT, link-local and unique-local addresses. Names are
+    // never trusted by their spelling (see src/net_guard.rs).
+    crate::net_guard::is_private_literal_or_localhost(host)
 }
 
 fn url_host(url: &str) -> Option<String> {
@@ -367,8 +353,27 @@ fn url_host(url: &str) -> Option<String> {
     }
 }
 
+/// Host and effective port of an absolute http(s) URL.
+fn url_host_port(url: &str) -> Option<(String, u16)> {
+    let host = url_host(url)?;
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let after_host = if hostport.starts_with('[') {
+        hostport.split_once(']').map(|x| x.1).unwrap_or("")
+    } else {
+        hostport.split_once(':').map(|x| &hostport[x.0.len()..]).unwrap_or("")
+    };
+    let default = if url.to_ascii_lowercase().starts_with("https://") { 443 } else { 80 };
+    let port = match after_host.strip_prefix(':') {
+        Some(p) if !p.is_empty() => p.parse::<u16>().ok()?,
+        _ => default,
+    };
+    Some((host, port))
+}
+
 fn validate_http_url(url: &str) -> Result<(), String> {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
         return Err("URL contains whitespace or control characters".to_string());
     }
     let Some(host) = url_host(url) else {
@@ -488,29 +493,84 @@ fn redact_secret(text: &str, secret: &str) -> String {
     }
 }
 
-fn curl_fetch_bytes(
+/// Which hosts a fetch may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FetchScope {
+    /// The user-configured repository endpoint: any host the URL validator
+    /// accepts, including LAN servers.
+    Configured,
+    /// URLs supplied by a remote response (media/preview) or reached by a
+    /// redirect: only publicly routable hosts.
+    PublicOnly,
+}
+
+const MAX_REDIRECTS: usize = 3;
+const META_PREFIX: &str = "APSIS_META ";
+
+struct CurlHop {
+    status: u32,
+    redirect_url: String,
+    body: Vec<u8>,
+}
+
+/// One curl request without following redirects. The body is read through a
+/// byte cap (curl's own `--max-filesize` does not cover unknown-length
+/// responses); curl is killed as soon as the cap is exceeded.
+fn curl_single_hop(
     url: &str,
     api_key: &str,
     use_bearer: bool,
     max_time_secs: u32,
-    max_file_size: u64,
-) -> Result<Vec<u8>, String> {
-    if api_key.chars().any(|c| c.is_control()) {
-        return Err("API key contains control characters".to_string());
+    max_bytes: u64,
+    scope: FetchScope,
+) -> Result<CurlHop, String> {
+    validate_http_url(url)?;
+    let (host, port) = url_host_port(url).ok_or_else(|| "URL is missing a host".to_string())?;
+    if scope == FetchScope::PublicOnly && crate::net_guard::is_non_public_literal_or_localhost(&host) {
+        return Err("Refusing to contact a local or private address".to_string());
     }
     let proxy_stanza = crate::proxy_bridge::curl_proxy_config_stanza(url)?;
+    // Direct egress: resolve once here and pin curl to the checked addresses
+    // so a second (rebinding) lookup cannot change the target. Through a proxy
+    // the proxy resolves the name, so only literal addresses can be checked.
+    let mut resolve_line = String::new();
+    if proxy_stanza.is_none() && crate::net_guard::parse_ip_literal(&host).is_none() && !crate::net_guard::is_localhost_name(&host) {
+        let addrs = if scope == FetchScope::PublicOnly {
+            crate::net_guard::resolve_public(&host, port)?
+        } else {
+            crate::net_guard::resolve_public(&host, port)
+                .or_else(|_| crate::net_guard::resolve_private(&host, port))?
+        };
+        let list: Vec<String> = addrs
+            .iter()
+            .map(|a| match a.ip() {
+                std::net::IpAddr::V4(v4) => v4.to_string(),
+                std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+            })
+            .collect();
+        resolve_line = format!(
+            "resolve = \"{}:{port}:{}\"\n",
+            utils::curl_config_escape(&crate::net_guard::canonical_host(&host)),
+            list.join(",")
+        );
+    }
+
     // Always pass URL, optional auth headers, and active proxy via `--config -` on stdin, never argv.
     let mut cmd = Command::new("curl");
     cmd.args([
-        "-fsSL",
+        "-fsS",
         "--max-time",
         &max_time_secs.to_string(),
         "--max-filesize",
-        &max_file_size.to_string(),
+        &max_bytes.to_string(),
         "--proto",
         "=http,https",
         "--proto-redir",
-        "=http,https",
+        "=https",
+        "--max-redirs",
+        "0",
+        "-w",
+        "%{stderr}APSIS_META %{http_code} %{redirect_url}\n",
         "--config",
         "-",
     ])
@@ -528,6 +588,7 @@ fn curl_fetch_bytes(
             utils::curl_config_escape(api_key)
         ));
     }
+    config.push_str(&resolve_line);
     if let Some(proxy_line) = proxy_stanza {
         config.push_str(&proxy_line);
     }
@@ -535,18 +596,138 @@ fn curl_fetch_bytes(
         let _ = stdin.write_all(config.as_bytes());
     }
 
-    let output = child
-        .wait_with_output()
+    let stderr_reader = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut e).take(64 * 1024).read_to_end(&mut buf);
+            // Keep draining so curl never blocks on a full pipe.
+            let _ = std::io::copy(&mut e, &mut std::io::sink());
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+    let mut body = Vec::new();
+    let mut exceeded = false;
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if body.len() as u64 + n as u64 > max_bytes {
+                        exceeded = true;
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    }
+    if exceeded {
+        let _ = child.kill();
+    }
+    let status = child
+        .wait()
         .map_err(|e| format!("Failed to run curl: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr_text = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if exceeded {
+        return Err("Response is larger than the allowed limit".to_string());
+    }
+    let mut http_status = 0u32;
+    let mut redirect_url = String::new();
+    let mut err_lines: Vec<&str> = Vec::new();
+    for line in stderr_text.lines() {
+        if let Some(meta) = line.strip_prefix(META_PREFIX) {
+            let mut it = meta.splitn(2, ' ');
+            http_status = it.next().and_then(|c| c.trim().parse().ok()).unwrap_or(0);
+            redirect_url = it.next().unwrap_or("").trim().to_string();
+        } else {
+            err_lines.push(line);
+        }
+    }
+    if !status.success() {
         return Err(format!(
             "Request failed ({}): {}",
-            output.status,
-            redact_secret(stderr.trim(), api_key)
+            status,
+            redact_secret(err_lines.join(" ").trim(), api_key)
         ));
     }
-    Ok(output.stdout)
+    Ok(CurlHop {
+        status: http_status,
+        redirect_url,
+        body,
+    })
+}
+
+/// Fetches `url`, following at most `MAX_REDIRECTS` redirects. Redirect
+/// targets are validated like the first URL, must be https, and must be
+/// publicly routable; nothing is followed when the origin is loopback/LAN.
+/// The API key is only sent to the first URL.
+fn curl_fetch_bytes_scoped(
+    url: &str,
+    api_key: &str,
+    use_bearer: bool,
+    max_time_secs: u32,
+    max_bytes: u64,
+    scope: FetchScope,
+) -> Result<Vec<u8>, String> {
+    if api_key.chars().any(|c| c.is_control()) {
+        return Err("API key contains control characters".to_string());
+    }
+    let started = Instant::now();
+    let mut current = url.to_string();
+    let mut hop_scope = scope;
+    for hop in 0..=MAX_REDIRECTS {
+        let elapsed = started.elapsed().as_secs() as u32;
+        let remaining = max_time_secs.saturating_sub(elapsed).max(1);
+        let result = curl_single_hop(
+            &current,
+            if hop == 0 { api_key } else { "" },
+            hop == 0 && use_bearer,
+            remaining,
+            max_bytes,
+            hop_scope,
+        )?;
+        if (300..400).contains(&result.status) && !result.redirect_url.is_empty() {
+            if hop == MAX_REDIRECTS {
+                return Err("Too many redirects".to_string());
+            }
+            let origin_host = url_host(&current).unwrap_or_default();
+            if crate::net_guard::is_non_public_literal_or_localhost(&origin_host) {
+                return Err("Redirects from local or private servers are not followed".to_string());
+            }
+            let next = result.redirect_url;
+            if !next.to_ascii_lowercase().starts_with("https://") {
+                return Err("Refusing to follow a redirect to a non-https URL".to_string());
+            }
+            validate_http_url(&next)?;
+            current = next;
+            hop_scope = FetchScope::PublicOnly;
+            continue;
+        }
+        return Ok(result.body);
+    }
+    Err("Too many redirects".to_string())
+}
+
+fn curl_fetch_bytes(
+    url: &str,
+    api_key: &str,
+    use_bearer: bool,
+    max_time_secs: u32,
+    max_file_size: u64,
+) -> Result<Vec<u8>, String> {
+    curl_fetch_bytes_scoped(
+        url,
+        api_key,
+        use_bearer,
+        max_time_secs,
+        max_file_size,
+        FetchScope::Configured,
+    )
 }
 
 fn curl_fetch_text(
@@ -560,52 +741,78 @@ fn curl_fetch_text(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn curl_download_to_file(url: &str, dest: &Path) -> Result<(), String> {
-    let dest_str = dest
-        .to_str()
-        .ok_or_else(|| "Download path is not valid UTF-8".to_string())?
-        .to_string();
-    let proxy_stanza = crate::proxy_bridge::curl_proxy_config_stanza(url)?;
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "-fsSL",
-        "--max-time",
-        "30",
-        "--max-filesize",
-        "52428800",
-        "--proto",
-        "=http,https",
-        "--proto-redir",
-        "=http,https",
-        "--config",
-        "-",
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to run curl: {e}"))?;
-    let mut config = format!(
-        "url = \"{}\"\noutput = \"{}\"\n",
-        utils::curl_config_escape(url),
-        utils::curl_config_escape(&dest_str),
-    );
-    if let Some(proxy_line) = proxy_stanza {
-        config.push_str(&proxy_line);
+const MAX_GIF_DOWNLOAD_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_GIF_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Scope for a media/preview URL taken from a repository response: private
+/// hosts are only reachable when they are the configured repository's own host.
+fn scope_for_item_url(item: &GifItem, url: &str) -> FetchScope {
+    let item_host = url_host(url).map(|h| h.to_ascii_lowercase());
+    let same_host_as_repo = list_repos()
+        .iter()
+        .find(|r| r.name == item.repo_name)
+        .and_then(|r| url_host(&r.endpoint_or_path))
+        .map(|h| h.to_ascii_lowercase())
+        .is_some_and(|h| Some(h) == item_host);
+    if same_host_as_repo {
+        FetchScope::Configured
+    } else {
+        FetchScope::PublicOnly
     }
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(config.as_bytes());
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("Failed to run curl: {e}"))?;
-    if !output.status.success() {
+}
+
+fn curl_download_to_file(url: &str, dest: &Path, scope: FetchScope) -> Result<(), String> {
+    let bytes = curl_fetch_bytes_scoped(url, "", false, 30, MAX_GIF_DOWNLOAD_BYTES, scope)
         // Never echo the media URL here: CDN links may be signed.
-        return Err(format!("Download failed ({})", output.status));
-    }
+        .map_err(|e| format!("Download failed ({})", e.split(':').next().unwrap_or("error")))?;
+    std::fs::write(dest, &bytes).map_err(|e| format!("Failed to store downloaded GIF: {e}"))?;
     utils::set_file_mode(dest, 0o600);
     Ok(())
+}
+
+/// Removes expired and surplus files from the GIF download cache.
+fn prune_gif_cache(dir: &Path, max_age: std::time::Duration, max_total: u64) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        let expired = now.duration_since(modified).map(|a| a > max_age).unwrap_or(false);
+        if expired {
+            let _ = std::fs::remove_file(entry.path());
+        } else {
+            files.push((modified, meta.len(), entry.path()));
+        }
+    }
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort_by_key(|f| f.0);
+    for (_, len, path) in files {
+        if total <= max_total {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+/// Evicts old GIF cache entries (14 days / 256 MiB). Safe to call repeatedly;
+/// runs once per process.
+pub(crate) fn prune_gif_cache_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        prune_gif_cache(
+            &gif_cache_dir(),
+            std::time::Duration::from_secs(14 * 24 * 3600),
+            256 * 1024 * 1024,
+        );
+    });
 }
 
 fn effective_limit(limit: usize) -> usize {
@@ -1098,6 +1305,8 @@ pub(crate) fn download_gif_to_temp(
 
     let dir = gif_cache_dir();
     ensure_private_dir(&dir)?;
+    prune_gif_cache_once();
+    let scope = scope_for_item_url(item, url);
     let cache_key = format!("{}|{url}", item.id);
     let dest = dir.join(format!(
         "gif-{}.{}",
@@ -1117,7 +1326,7 @@ pub(crate) fn download_gif_to_temp(
             .create_new(true)
             .mode(0o600)
             .open(&tmp_path);
-        if let Err(e) = curl_download_to_file(url, &tmp_path) {
+        if let Err(e) = curl_download_to_file(url, &tmp_path, scope) {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(e);
         }
@@ -1180,11 +1389,18 @@ pub(crate) fn load_gif_preview_into_picture(picture: &gtk::Picture, item: &GifIt
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return;
     }
+    if let Err(e) = validate_http_url(&url) {
+        log::warn!("Skipping GIF preview: {e}");
+        return;
+    }
+    let scope_item = item.clone();
     utils::spawn(clone!(@weak picture => async move {
         let fetch_url = url.clone();
-        let fetched =
-            gio::spawn_blocking(move || curl_fetch_bytes(&fetch_url, "", false, 10, 5_242_880))
-                .await;
+        let fetched = gio::spawn_blocking(move || {
+            let scope = scope_for_item_url(&scope_item, &fetch_url);
+            curl_fetch_bytes_scoped(&fetch_url, "", false, 10, MAX_GIF_PREVIEW_BYTES, scope)
+        })
+        .await;
         if let Ok(Ok(bytes)) = fetched {
             if let Ok(tex) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
                 picture.set_paintable(Some(&tex));
@@ -1812,7 +2028,14 @@ mod tests {
         assert!(validate_repo_endpoint(&CustomJson, &format!("http://{ip_172_priv}/gifs")).is_ok());
         assert!(validate_repo_endpoint(&CustomJson, &format!("http://{ip_172_pub}/gifs")).is_err());
         assert!(validate_repo_endpoint(&CustomJson, &format!("http://{ip_cgnat}/gifs")).is_ok());
-        assert!(validate_repo_endpoint(&CustomJson, "http://media.local/gifs").is_ok());
+        assert!(validate_repo_endpoint(&CustomJson, "http://media.local/gifs").is_err());
+        assert!(validate_repo_endpoint(&CustomJson, "http://127.0.0.1.attacker.com/gifs").is_err());
+        let private_v4 = std::net::Ipv4Addr::new(10, 0, 0, 1);
+        let ula = std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+        assert!(validate_repo_endpoint(&CustomJson, &format!("http://{private_v4}.evil.com/gifs")).is_err());
+        assert!(validate_repo_endpoint(&CustomJson, &format!("http://[{ula}]/gifs")).is_ok());
+        assert!(validate_repo_endpoint(&CustomJson, "http://0.0.0.0/gifs").is_err());
+        assert!(validate_repo_endpoint(&CustomJson, "https://evil.example\\@localhost/gifs").is_err());
         assert!(validate_repo_endpoint(&CustomJson, "ftp://example.com/gifs").is_err());
         assert!(validate_repo_endpoint(&CustomJson, "").is_err());
         assert!(validate_repo_endpoint(&LocalFolder, "").is_err());
@@ -2005,4 +2228,53 @@ mod tests {
         assert_eq!(percent_encode("cat & dog!"), "cat%20%26%20dog%21");
     }
 
+}
+
+#[cfg(test)]
+mod fetch_policy_tests {
+    use super::*;
+
+    #[test]
+    fn host_and_port_extraction() {
+        assert_eq!(url_host_port("https://example.com/a"), Some(("example.com".into(), 443)));
+        assert_eq!(url_host_port("http://127.0.0.1:8080/a"), Some(("127.0.0.1".into(), 8080)));
+        assert_eq!(url_host_port("http://[::1]:9000/a"), Some(("::1".into(), 9000)));
+        let ula = std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1).to_string();
+        assert_eq!(url_host_port(&format!("http://[{ula}]/a")), Some((ula.clone(), 80)));
+        let with_userinfo = format!("https://{}@example.com:444/a", "u:p");
+        assert_eq!(url_host_port(&with_userinfo), Some(("example.com".into(), 444)));
+    }
+
+    #[test]
+    fn public_scope_refuses_local_literals_before_any_request() {
+        let private_v4 = std::net::Ipv4Addr::new(10, 1, 2, 3);
+        let metadata = std::net::Ipv4Addr::new(169, 254, 169, 254);
+        for url in [
+            "http://127.0.0.1/x.gif".to_string(),
+            format!("http://{private_v4}/x.gif"),
+            "http://[::1]/x.gif".to_string(),
+            format!("https://{metadata}/x"),
+            "https://0.0.0.0/x".to_string(),
+        ] {
+            let err = curl_single_hop(&url, "", false, 2, 1024, FetchScope::PublicOnly);
+            assert!(err.is_err(), "{url} must be refused");
+        }
+        assert!(validate_http_url("http://evil.example\\@localhost/x").is_err());
+    }
+
+    #[test]
+    fn cache_pruning_removes_surplus_files() {
+        let dir = std::env::temp_dir().join(format!("apsis-gif-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..4 {
+            std::fs::write(dir.join(format!("f{i}")), vec![0u8; 100]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        prune_gif_cache(&dir, std::time::Duration::from_secs(3600), 250);
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(left, 2);
+        prune_gif_cache(&dir, std::time::Duration::from_secs(0), u64::MAX);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

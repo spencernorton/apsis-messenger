@@ -46,7 +46,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageSticker {
-        const NAME: &'static str = "PaplMessageSticker";
+        const NAME: &'static str = "ApsisMessageSticker";
         type Type = super::MessageSticker;
         type ParentType = ui::MessageBase;
 

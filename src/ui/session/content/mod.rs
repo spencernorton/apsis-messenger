@@ -18,6 +18,7 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::background::Background;
 pub(crate) use self::chat_action_bar::ChatActionBar;
+pub(crate) use self::chat_action_bar::MentionCandidate;
 pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;
 pub(crate) use self::chat_info_window::ChatInfoWindow;
@@ -37,6 +38,8 @@ pub(crate) use self::message_row::MessageAudio;
 pub(crate) use self::message_row::MessageBase;
 pub(crate) use self::message_row::MessageBaseExt;
 pub(crate) use self::message_row::MessageBaseImpl;
+pub(crate) use self::message_row::draw_chamfer_surface;
+pub(crate) use self::message_row::draw_prism_specular_rim;
 pub(crate) use self::message_row::MessageBubble;
 pub(crate) use self::message_row::MessageDocument;
 pub(crate) use self::message_row::MessageDocumentStatusIndicator;
@@ -138,6 +141,10 @@ impl Content {
 
     pub(crate) fn handle_paste_action(&self) {
         self.imp().chat_history.handle_paste_action();
+    }
+
+    pub(crate) fn insert_composer_text(&self, text: &str) {
+        self.imp().chat_history.insert_composer_text(text);
     }
 
     pub(crate) fn jump_to_message(&self, message_id: i64) {

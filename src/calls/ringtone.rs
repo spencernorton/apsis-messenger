@@ -20,6 +20,12 @@ pub(crate) struct RingtonePlayer {
 
 impl RingtonePlayer {
     pub(crate) fn start(kind: RingtoneKind) -> Self {
+        Self::start_on(kind, None)
+    }
+
+    /// Starts the tone on `output_device` (a sound server sink name), or on
+    /// the default output when there is none or it cannot be used.
+    pub(crate) fn start_on(kind: RingtoneKind, output_device: Option<&str>) -> Self {
         if gst::init().is_err() {
             return Self {
                 pipeline: None,
@@ -77,10 +83,14 @@ impl RingtonePlayer {
             };
         };
 
-        let sink = gst::ElementFactory::make("pipewiresink")
-            .name("ringtone-sink")
-            .property("async", false)
-            .build()
+        let sink = configured_sink(output_device)
+            .ok_or(())
+            .or_else(|_| {
+                gst::ElementFactory::make("pipewiresink")
+                    .name("ringtone-sink")
+                    .property("async", false)
+                    .build()
+            })
             .or_else(|_| {
                 gst::ElementFactory::make("pulsesink")
                     .name("ringtone-sink")
@@ -170,6 +180,18 @@ impl Drop for RingtonePlayer {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The sink for the call output device the user chose, if one is set. The
+/// sound server's sink names are the ones the call devices list holds.
+fn configured_sink(device: Option<&str>) -> Option<gst::Element> {
+    let device = device.map(str::trim).filter(|device| !device.is_empty())?;
+    gst::ElementFactory::make("pulsesink")
+        .name("ringtone-sink")
+        .property("device", device)
+        .property("async", false)
+        .build()
+        .ok()
 }
 
 fn initial_freq(kind: RingtoneKind) -> f64 {

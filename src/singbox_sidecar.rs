@@ -1208,8 +1208,7 @@ fn runtime_config_dir() -> PathBuf {
 // ---------------------------------------------------------------------------
 
 struct SpawnRequest {
-    bin: PathBuf,
-    config_path: PathBuf,
+    cmd: Command,
     reply: mpsc::SyncSender<Result<Child, String>>,
 }
 
@@ -1222,6 +1221,22 @@ extern "C" {
 }
 
 fn spawn_on_supervisor(bin: PathBuf, config_path: PathBuf) -> Result<Child, String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["run", "-c"])
+        .arg(config_path)
+        // Redirect stdio to /dev/null: avoids pipe-fill deadlocks, unbounded reader buffers,
+        // and any possibility of child stderr leaking short/escaped credentials into UI or logs.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    spawn_with_pdeathsig(cmd)
+}
+
+/// Spawns `cmd` from the application-lifetime supervisor thread with
+/// `PR_SET_PDEATHSIG(SIGTERM)`, so the child dies with the application even if
+/// it is never reaped (the signal tracks the spawning thread, which therefore
+/// must not be a short-lived worker).
+pub(crate) fn spawn_with_pdeathsig(cmd: Command) -> Result<Child, String> {
     let tx = {
         let mut guard = SUPERVISOR_TX.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = guard.as_ref() {
@@ -1235,37 +1250,27 @@ fn spawn_on_supervisor(bin: PathBuf, config_path: PathBuf) -> Result<Child, Stri
                     // Linux `PR_SET_PDEATHSIG(SIGTERM)` fires ONLY when the process dies,
                     // never when a short-lived caller thread (e.g. gio::spawn_blocking) exits.
                     while let Ok(req) = rx.recv() {
-                        let res = spawn_singbox_direct(&req.bin, &req.config_path);
+                        let res = spawn_direct(req.cmd);
                         let _ = req.reply.send(res);
                     }
                 })
-                .map_err(|e| format!("Failed starting sing-box supervisor thread: {e}"))?;
+                .map_err(|e| format!("Failed starting child supervisor thread: {e}"))?;
             *guard = Some(tx.clone());
             tx
         }
     };
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     tx.send(SpawnRequest {
-        bin,
-        config_path,
+        cmd,
         reply: reply_tx,
     })
-    .map_err(|_| "sing-box supervisor thread is unavailable".to_string())?;
+    .map_err(|_| "Child supervisor thread is unavailable".to_string())?;
     reply_rx
         .recv()
-        .map_err(|_| "sing-box supervisor did not answer".to_string())?
+        .map_err(|_| "Child supervisor did not answer".to_string())?
 }
 
-fn spawn_singbox_direct(bin: &PathBuf, config_path: &PathBuf) -> Result<Child, String> {
-    let mut cmd = Command::new(bin);
-    cmd.args(["run", "-c"])
-        .arg(config_path)
-        // Redirect stdio to /dev/null: avoids pipe-fill deadlocks, unbounded reader buffers,
-        // and any possibility of child stderr leaking short/escaped credentials into UI or logs.
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
+fn spawn_direct(mut cmd: Command) -> Result<Child, String> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -1288,8 +1293,9 @@ fn spawn_singbox_direct(bin: &PathBuf, config_path: &PathBuf) -> Result<Child, S
         }
     }
 
+    let program = cmd.get_program().to_string_lossy().into_owned();
     cmd.spawn()
-        .map_err(|e| format!("Could not start {}: {e}", bin.display()))
+        .map_err(|e| format!("Could not start {program}: {e}"))
 }
 
 // ---------------------------------------------------------------------------

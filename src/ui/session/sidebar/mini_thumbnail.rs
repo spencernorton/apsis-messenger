@@ -15,7 +15,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MiniThumbnail {
-        const NAME: &'static str = "PaplSidebarMiniThumbnail";
+        const NAME: &'static str = "ApsisSidebarMiniThumbnail";
         type Type = super::MiniThumbnail;
         type ParentType = gtk::Widget;
 

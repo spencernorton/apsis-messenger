@@ -46,6 +46,7 @@ use gtk::glib;
 
 use super::adapt;
 use super::adapt::NetworkSample;
+use super::route;
 use super::signaling;
 use super::signaling::SignalingMessage;
 
@@ -152,6 +153,8 @@ pub(crate) enum EngineEvent {
     },
     /// Live local camera preview frame for the PiP view.
     LocalVideoFrame(gdk::MemoryTexture),
+    /// The camera preview (not the call) failed and stopped; the camera is free again.
+    PreviewFailed(String),
     /// Live remote video frame for the main stage.
     RemoteVideoFrame(gdk::MemoryTexture),
     /// Human-readable transport state, e.g. "Connected (DTLS-SRTP)".
@@ -162,7 +165,13 @@ pub(crate) enum EngineEvent {
     AudioLevels {
         local_level: f64,
         remote_level: f64,
+        /// Which chain this reading came from; the other level is the last one cached.
+        fresh: LevelSource,
     },
+    /// A recording that was waiting for the other person's audio has started.
+    RecordingStarted(String),
+    /// What the peer told us about its microphone and camera.
+    PeerMediaState(signaling::MediaState),
     /// Non-fatal media error worth surfacing in the UI.
     Error(String),
 }
@@ -177,6 +186,19 @@ pub(crate) struct P2pCallConfig {
     pub(crate) dsp: AudioDspConfig,
     pub(crate) prefer_hw_h264: bool,
     pub(crate) impairment: Option<NetworkImpairment>,
+    /// How the call's media may leave this machine (see [`route`]).
+    pub(crate) route: route::CallRoute,
+    /// Telegram's peer-to-peer privacy result for this call.
+    pub(crate) allow_p2p: bool,
+}
+
+/// The ICE restrictions of one engine.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct IceSetup {
+    /// Only relayed candidates are offered or used.
+    pub(crate) relay_only: bool,
+    /// The relay connections go through this proxy.
+    pub(crate) proxy: Option<route::RelayProxy>,
 }
 
 #[derive(Default)]
@@ -186,6 +208,60 @@ pub(crate) struct GroupCallConfig {
     pub(crate) audio_output_device: Option<String>,
     pub(crate) video_device: Option<String>,
     pub(crate) dsp: AudioDspConfig,
+}
+
+/// The kernel's `struct v4l2_capability`: driver[16], card[32], bus_info[32], version,
+/// capabilities, device_caps, reserved[3] (104 bytes).
+#[repr(C)]
+struct V4l2Capability {
+    driver: [u8; 16],
+    card: [u8; 32],
+    bus_info: [u8; 32],
+    version: u32,
+    capabilities: u32,
+    device_caps: u32,
+    reserved: [u32; 3],
+}
+
+/// Whether the V4L2 node at `path` captures video (`VIDIOC_QUERYCAP`). Metadata nodes, output
+/// devices and nodes that cannot be opened do not.
+fn is_video_capture_device(path: &str) -> bool {
+    use std::os::fd::AsRawFd;
+    const VIDIOC_QUERYCAP: std::ffi::c_ulong = 0x8068_5600; // _IOR('V', 0, struct v4l2_capability)
+    const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
+    const V4L2_CAP_VIDEO_CAPTURE_MPLANE: u32 = 0x0000_1000;
+    const V4L2_CAP_DEVICE_CAPS: u32 = 0x8000_0000;
+    extern "C" {
+        fn ioctl(fd: std::ffi::c_int, request: std::ffi::c_ulong, ...) -> std::ffi::c_int;
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .or_else(|_| std::fs::File::open(path))
+    else {
+        return false;
+    };
+    // SAFETY: the struct matches the kernel's `v4l2_capability` (104 bytes, checked in a test);
+    // the kernel writes into it and the fd lives until the end of this function.
+    let mut cap: V4l2Capability = unsafe { std::mem::zeroed() };
+    let rc = unsafe { ioctl(file.as_raw_fd(), VIDIOC_QUERYCAP, &mut cap as *mut V4l2Capability) };
+    if rc != 0 {
+        return false;
+    }
+    let caps = if cap.capabilities & V4L2_CAP_DEVICE_CAPS != 0 {
+        cap.device_caps
+    } else {
+        cap.capabilities
+    };
+    caps & (V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_VIDEO_CAPTURE_MPLANE) != 0
+}
+
+/// The audio chain a level reading came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LevelSource {
+    Microphone,
+    Speaker,
 }
 
 fn ensure_gst_init() -> Result<(), String> {
@@ -199,12 +275,47 @@ fn ensure_gst_init() -> Result<(), String> {
 // Device enumeration
 // ---------------------------------------------------------------------------
 
+/// How long a helper program (`pactl`) may take before it is given up on.
+const HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Runs a helper and returns its output, or `None` when it fails or takes
+/// longer than [`HELPER_TIMEOUT`] (a sound server that hangs must not hang the
+/// caller). Blocking: call it from a worker thread, never from the main loop.
 fn run_capture(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program).args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    use std::io::Read;
+
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stdout.read_to_end(&mut text);
+        text
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < HELPER_TIMEOUT => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
+    };
+    let bytes = reader.join().ok()?;
+    status
+        .success()
+        .then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Parses `pactl list short sources|sinks` output into (name, label) pairs.
@@ -357,14 +468,14 @@ struct RawVideoFrame {
 
 struct RecordingState {
     path: PathBuf,
-    /// `Some` when recording through the `gst-launch` monitor fallback.
-    fallback_child: Option<std::process::Child>,
 }
 
 struct Inner {
     pipeline: gst::Pipeline,
     webrtcbin: gst::Element,
     mode: EngineMode,
+    /// Only relayed ICE candidates may be sent (see [`IceSetup`]).
+    relay_only: bool,
     is_caller: bool,
     event_tx: async_channel::Sender<EngineEvent>,
     raw_frame_tx: async_channel::Sender<RawVideoFrame>,
@@ -416,6 +527,14 @@ struct Inner {
     record_tail: Mutex<Vec<gst::Element>>,
     record_filesink: Mutex<Option<gst::Element>>,
     recording: Mutex<Option<RecordingState>>,
+    /// Recording was asked for before the other person's audio arrived; it
+    /// starts with that audio.
+    record_armed: AtomicBool,
+    /// Serializes arming, starting, cancelling and publishing a recording, so a
+    /// cancel can never interleave with a start and leave the valve open.
+    record_op: Mutex<()>,
+    /// The last recording's tail is still being flushed to its file.
+    record_finishing: Arc<AtomicBool>,
     local_vu_milli: AtomicU32,
     remote_vu_milli: AtomicU32,
     outgoing_candidates: Mutex<Vec<signaling::IceCandidate>>,
@@ -803,6 +922,10 @@ fn make_frame_appsink(
                 let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
                 let caps = sample.caps().ok_or(gst::FlowError::Error)?;
                 let info = gst_video::VideoInfo::from_caps(caps).map_err(|_| gst::FlowError::Error)?;
+                if !local && !remote_frame_size_ok(info.width(), info.height()) {
+                    // Never copy a frame a peer made enormous.
+                    return Ok(gst::FlowSuccess::Ok);
+                }
                 let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
                 let frame = RawVideoFrame {
                     width: info.width() as i32,
@@ -819,6 +942,33 @@ fn make_frame_appsink(
             .build(),
     );
     Ok(element)
+}
+
+/// The largest remote video picture that is decoded and shown.
+const MAX_REMOTE_VIDEO_WIDTH: u32 = 1920;
+const MAX_REMOTE_VIDEO_HEIGHT: u32 = 1080;
+
+fn remote_frame_size_ok(width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && width <= MAX_REMOTE_VIDEO_WIDTH
+        && height <= MAX_REMOTE_VIDEO_HEIGHT
+}
+
+/// A scaler and a size limit in front of the colour conversion, so a peer
+/// that sends a huge picture is shrunk before the RGBA copy is made.
+fn remote_video_limit(seq: u32) -> Result<[gst::Element; 2], String> {
+    let scale = make_element("videoscale", &format!("call-remote-video-scale-{seq}"))?;
+    let caps = gst::Caps::builder("video/x-raw")
+        .field("width", gst::IntRange::new(1, MAX_REMOTE_VIDEO_WIDTH as i32))
+        .field("height", gst::IntRange::new(1, MAX_REMOTE_VIDEO_HEIGHT as i32))
+        .build();
+    let limit = gst::ElementFactory::make("capsfilter")
+        .name(format!("call-remote-video-limit-{seq}"))
+        .property("caps", &caps)
+        .build()
+        .map_err(|_| "GStreamer element capsfilter is not available".to_string())?;
+    Ok([scale, limit])
 }
 
 fn video_caps_filter(
@@ -1009,7 +1159,52 @@ fn set_ice_controlled(webrtcbin: &gst::Element) {
     }
 }
 
-fn configure_ice_local_addresses(webrtcbin: &gst::Element) {
+/// Whether the ICE library can send its relay connections through a proxy.
+pub(crate) fn library_supports_proxy() -> bool {
+    if ensure_gst_init().is_err() {
+        return false;
+    }
+    let Ok(webrtcbin) = gst::ElementFactory::make("webrtcbin").build() else {
+        return false;
+    };
+    ice_objects(&webrtcbin)
+        .and_then(|(_, agent)| agent)
+        .is_some_and(|agent| agent.find_property("proxy-type").is_some())
+}
+
+/// libnice's numeric `NICE_PROXY_TYPE_*` value for a proxy scheme.
+fn proxy_type_value(scheme: route::ProxyScheme) -> u32 {
+    match scheme {
+        route::ProxyScheme::Socks5 => 1,
+        route::ProxyScheme::Http => 2,
+    }
+}
+
+/// Points the ICE agent's TCP connections (TCP and TLS relays) at `proxy`.
+fn apply_agent_proxy(webrtcbin: &gst::Element, proxy: &route::RelayProxy) -> Result<(), String> {
+    let agent = ice_objects(webrtcbin)
+        .and_then(|(_, agent)| agent)
+        .filter(|agent| agent.find_property("proxy-type").is_some())
+        .ok_or_else(|| "this GStreamer build cannot route calls through a proxy".to_string())?;
+    let ip = proxy
+        .ip()
+        .ok_or_else(|| "the proxy address is not an IP address".to_string())?;
+    // `proxy-type` is a plain guint in libnice (NiceProxyType: 1 = SOCKS5, 2 = HTTP),
+    // not a registered enum, so it cannot be set from a string.
+    agent.set_property("proxy-type", proxy_type_value(proxy.scheme));
+    agent.set_property("proxy-ip", ip.to_string());
+    agent.set_property("proxy-port", u32::from(proxy.port));
+    if let Some(user) = &proxy.username {
+        agent.set_property("proxy-username", user);
+    }
+    if let Some(pass) = &proxy.password {
+        agent.set_property("proxy-password", pass);
+    }
+    log::info!("call engine: relay connections go through the app's proxy");
+    Ok(())
+}
+
+fn configure_ice_local_addresses(webrtcbin: &gst::Element, relay_only: bool) {
     let Some((ice, agent)) = ice_objects(webrtcbin) else {
         return;
     };
@@ -1020,7 +1215,12 @@ fn configure_ice_local_addresses(webrtcbin: &gst::Element) {
     if let Some(agent) = agent.filter(|agent| agent.find_property("upnp").is_some()) {
         agent.set_property("upnp", false);
     }
-    let ips = discover_safe_ice_local_ips();
+    let mut ips = discover_safe_ice_local_ips();
+    if relay_only {
+        // Only the route-backed address the relays are reached from: no
+        // further LAN or VPN address is gathered.
+        ips.truncate(1);
+    }
     let mut added = 0usize;
     for ip in &ips {
         if ice.emit_by_name::<bool>("add-local-ip-address", &[ip]) {
@@ -1057,6 +1257,140 @@ fn configure_webrtc_transceivers(webrtcbin: &gst::Element) {
 
 /// Builds, adds and links the camera sender chain, returning its elements
 /// so the chain can be torn down when the camera is toggled off.
+/// The camera source for `device` (a `/dev/videoN` path, "videotestsrc", or none for the first
+/// capture device), with a label for the logs.
+fn camera_source(device: Option<&str>, name: &str) -> Result<(gst::Element, String), String> {
+    let v4l2 = |path: &str| {
+        gst::ElementFactory::make("v4l2src")
+            .name(name)
+            .property("device", path)
+            .build()
+            .map_err(|_| "GStreamer element v4l2src is not available".to_string())
+    };
+    let test = || {
+        gst::ElementFactory::make("videotestsrc")
+            .name(name)
+            .property("is-live", true)
+            .build()
+            .map_err(|_| "no camera device or videotestsrc is available".to_string())
+    };
+    match device {
+        Some("videotestsrc") => Ok((test()?, "videotestsrc".into())),
+        Some(path) if Path::new(path).exists() => Ok((v4l2(path)?, path.to_string())),
+        configured => {
+            if let Some(path) = configured {
+                log::warn!("call camera: configured device {path} is missing, using the first camera");
+            }
+            match CallEngine::enumerate_video_devices().into_iter().next() {
+                Some((path, label)) => Ok((v4l2(&path)?, format!("{path} ({label})"))),
+                None => {
+                    log::warn!("call engine: no V4L2 camera device found, falling back to videotestsrc");
+                    Ok((test()?, "videotestsrc (no camera found)".into()))
+                }
+            }
+        }
+    }
+}
+
+/// Turns the RGBA frames an appsink hands over into textures on the GTK main thread and sends
+/// them as `LocalVideoFrame` or `RemoteVideoFrame` events.
+fn spawn_frame_bridge(
+    raw_frame_rx: async_channel::Receiver<RawVideoFrame>,
+    event_tx: async_channel::Sender<EngineEvent>,
+) {
+    glib::spawn_future_local(async move {
+        while let Ok(frame) = raw_frame_rx.recv().await {
+            if frame.width <= 0 || frame.height <= 0 {
+                continue;
+            }
+            let bytes = glib::Bytes::from_owned(frame.data);
+            let texture = gdk::MemoryTexture::new(
+                frame.width,
+                frame.height,
+                gdk::MemoryFormat::R8g8b8a8,
+                &bytes,
+                frame.stride,
+            );
+            let event = if frame.local {
+                EngineEvent::LocalVideoFrame(texture)
+            } else {
+                EngineEvent::RemoteVideoFrame(texture)
+            };
+            if event_tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// The camera on its own, shown before a call's media runs: while a video call rings, or when
+/// the camera is switched on before the call is connected. It must be stopped before the call
+/// engine opens the same device, since a V4L2 camera streams to one pipeline at a time.
+pub(crate) struct CameraPreview {
+    pipeline: gst::Pipeline,
+    /// Removes the bus watch when the preview goes.
+    _bus_watch: gst::bus::BusWatchGuard,
+}
+
+impl CameraPreview {
+    pub(crate) fn start(
+        video_device: Option<String>,
+        event_tx: async_channel::Sender<EngineEvent>,
+    ) -> Result<Self, String> {
+        ensure_gst_init()?;
+        let pipeline = gst::Pipeline::with_name("call-camera-preview");
+        let (source, label) = camera_source(non_empty(&video_device).as_deref(), "call-preview-camera")?;
+        let (raw_frame_tx, raw_frame_rx) = async_channel::bounded::<RawVideoFrame>(4);
+        let elements = [
+            source,
+            make_element("videoconvert", "call-preview-convert")?,
+            make_element("videoscale", "call-preview-scale")?,
+            video_caps_filter("call-preview-caps", 640, 480, 30, None)?,
+            make_element("videoconvert", "call-preview-rgba-convert")?,
+            rgba_caps_filter("call-preview-rgba")?,
+            make_frame_appsink("call-preview-sink", true, raw_frame_tx)?,
+        ];
+        let refs: Vec<&gst::Element> = elements.iter().collect();
+        add_all(&pipeline, &refs)?;
+        link_all(&refs)?;
+        spawn_frame_bridge(raw_frame_rx, event_tx.clone());
+
+        let bus = pipeline.bus().ok_or("camera preview pipeline has no bus")?;
+        let watch_label = label.clone();
+        let weak_pipeline = pipeline.downgrade();
+        let watch = bus
+            .add_watch_local(move |_, message| {
+                if let gst::MessageView::Error(err) = message.view() {
+                    log::warn!(
+                        "call camera: preview of {watch_label} failed: {} ({:?})",
+                        err.error(),
+                        err.debug()
+                    );
+                    // GStreamer does not stop a pipeline on an error: free the camera here.
+                    if let Some(pipeline) = weak_pipeline.upgrade() {
+                        let _ = pipeline.set_state(gst::State::Null);
+                    }
+                    let _ = event_tx.try_send(EngineEvent::PreviewFailed(err.error().to_string()));
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            })
+            .map_err(|e| format!("camera preview bus watch failed: {e}"))?;
+        pipeline
+            .set_state(gst::State::Playing)
+            .map_err(|_| format!("could not start the camera ({label})"))?;
+        log::info!("call camera: preview from {label}");
+        Ok(Self { pipeline, _bus_watch: watch })
+    }
+}
+
+impl Drop for CameraPreview {
+    fn drop(&mut self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+        log::info!("call camera: preview stopped");
+    }
+}
+
 fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
     let device = inner
         .video_device
@@ -1065,38 +1399,8 @@ fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
         .clone();
     let device = non_empty(&device);
 
-    let source = match &device {
-        Some(path) if path == "videotestsrc" => gst::ElementFactory::make("videotestsrc")
-            .name("call-camera-test")
-            .property("is-live", true)
-            .build()
-            .map_err(|_| "GStreamer element videotestsrc is not available".to_string())?,
-        Some(path) if Path::new(path).exists() => gst::ElementFactory::make("v4l2src")
-            .name("call-camera")
-            .property("device", path)
-            .build()
-            .map_err(|_| "GStreamer element v4l2src is not available".to_string())?,
-        _ => {
-            let detected = CallEngine::enumerate_video_devices()
-                .into_iter()
-                .map(|(p, _)| p)
-                .find(|p| Path::new(p).exists());
-            if let Some(path) = detected {
-                gst::ElementFactory::make("v4l2src")
-                    .name("call-camera")
-                    .property("device", &path)
-                    .build()
-                    .map_err(|_| "GStreamer element v4l2src is not available".to_string())?
-            } else {
-                log::warn!("call engine: no V4L2 camera device found, falling back to videotestsrc");
-                gst::ElementFactory::make("videotestsrc")
-                    .name("call-camera-test")
-                    .property("is-live", true)
-                    .build()
-                    .map_err(|_| "no camera device or videotestsrc is available".to_string())?
-            }
-        }
-    };
+    let (source, label) = camera_source(device.as_deref(), "call-camera")?;
+    log::info!("call camera: sending from {label}");
 
     let convert = make_element("videoconvert", "call-camera-convert")?;
     let scale = make_element("videoscale", "call-camera-scale")?;
@@ -1157,14 +1461,36 @@ fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
     Ok(elements)
 }
 
-fn build_screen_share(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
-    let source = match gst::ElementFactory::make("ximagesrc")
-        .name("call-screen")
-        .property("use-damage", false)
-        .build()
-    {
-        Ok(source) => source,
-        Err(_) => make_element("pipewiresrc", "call-screen")?,
+/// Where a screen share is read from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScreenSource {
+    /// An X11 session: the root window.
+    X11,
+    /// A Wayland session: a PipeWire stream the desktop portal opened (the
+    /// descriptor stays open for as long as the share runs).
+    Portal { fd: i32, node_id: u32 },
+}
+
+fn build_screen_share(inner: &Arc<Inner>, origin: ScreenSource) -> Result<Vec<gst::Element>, String> {
+    let source = match origin {
+        ScreenSource::X11 => gst::ElementFactory::make("ximagesrc")
+            .name("call-screen")
+            .property("use-damage", false)
+            .build()
+            .map_err(|_| "GStreamer element ximagesrc is not available".to_string())?,
+        ScreenSource::Portal { fd, node_id } => {
+            let source = make_element("pipewiresrc", "call-screen")?;
+            source.set_property("fd", fd);
+            source.set_property("path", node_id.to_string());
+            // Shared-memory frames, not DMA buffers the scaler cannot read.
+            if source.find_property("always-copy").is_some() {
+                source.set_property("always-copy", true);
+            }
+            if source.find_property("do-timestamp").is_some() {
+                source.set_property("do-timestamp", true);
+            }
+            source
+        }
     };
     let convert = make_element("videoconvert", "call-screen-convert")?;
     let scale = make_element("videoscale", "call-screen-scale")?;
@@ -1208,25 +1534,43 @@ fn ensure_recordings_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// `call-<milliseconds>[-<n>].ogg`: unique per attempt, never a name that exists.
+fn recording_file_name(stamp_ms: u128, attempt: u32) -> String {
+    if attempt == 0 {
+        format!("call-{stamp_ms}.ogg")
+    } else {
+        format!("call-{stamp_ms}-{attempt}.ogg")
+    }
+}
+
 fn new_recording_path() -> Result<PathBuf, String> {
+    new_recording_path_in(&ensure_recordings_dir()?)
+}
+
+fn new_recording_path_in(dir: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let dir = ensure_recordings_dir()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
+        .map(|duration| duration.as_millis())
         .unwrap_or(0);
-    let path = dir.join(format!("call-{stamp}.ogg"));
-    // Create with 0600 up-front so the file is private from the first byte;
-    // GStreamer's filesink then truncates and writes into it.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| format!("could not create call recording file: {e}"))?;
-    Ok(path)
+    for attempt in 0..1000 {
+        let path = dir.join(recording_file_name(stamp, attempt));
+        // Created with 0600 up-front, and only if it is new: an earlier
+        // recording is never truncated. GStreamer's filesink then writes
+        // into this (empty) file.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not create call recording file: {e}")),
+        }
+    }
+    Err("could not find a free call recording file name".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1645,6 +1989,10 @@ fn build_remote_audio(inner: &Arc<Inner>, pad: &gst::Pad) -> Result<(), String> 
             .record_tail
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = vec![
+            // The queue and the converter carry the end-of-stream mark of the
+            // last recording until they are reset with the rest.
+            branch[1].clone(),
+            branch[2].clone(),
             branch[3].clone(),
             branch[4].clone(),
             branch[5].clone(),
@@ -1686,6 +2034,18 @@ fn build_remote_audio(inner: &Arc<Inner>, pad: &gst::Pad) -> Result<(), String> 
     // The new speaker and echo reference only learn the pipeline latency when
     // it is redistributed; the bus watch does that on this message.
     let _ = sink.post_message(gst::message::Latency::builder().src(&sink).build());
+    {
+        // Holding the lock from consuming the flag to publishing the state means
+        // a cancel either comes first (nothing is armed) or finds the recording.
+        let _op = inner.record_op.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.record_armed.swap(false, Ordering::AcqRel) {
+            match start_recording(inner) {
+                Ok(Some(path)) => inner.send(EngineEvent::RecordingStarted(path.to_string_lossy().into_owned())),
+                Ok(None) => {}
+                Err(error) => inner.send_error(error),
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1733,6 +2093,7 @@ fn build_remote_video(inner: &Arc<Inner>, pad: &gst::Pad, encoding: &str) -> Res
         }
     }
     elements.append(&mut mid);
+    elements.extend(remote_video_limit(seq)?);
     elements.extend([convert, caps, sink]);
     let refs: Vec<&gst::Element> = elements.iter().collect();
     add_all(&inner.pipeline, &refs)?;
@@ -1903,6 +2264,9 @@ fn write_offer(inner: &Arc<Inner>) {
         .emit_by_name::<()>("create-offer", &[&None::<gst::Structure>, &promise]);
 }
 
+/// Remote candidates kept while the remote description is not set yet.
+const MAX_PENDING_REMOTE_CANDIDATES: usize = 64;
+
 fn add_ice_candidate(inner: &Arc<Inner>, candidate: &str) {
     let candidate = candidate.trim().trim_start_matches("a=").to_string();
     if candidate.is_empty() {
@@ -2046,15 +2410,27 @@ impl CallEngine {
                     .is_some_and(|suffix| suffix.chars().all(|c| c.is_ascii_digit()))
             })
             .collect();
-        names.sort();
+        // /dev/video2 before /dev/video10.
+        names.sort_by_key(|name| name[5..].parse::<u32>().unwrap_or(u32::MAX));
         for name in names {
             let path = format!("/dev/{name}");
+            // A camera also has metadata nodes; those give no picture.
+            if !is_video_capture_device(&path) {
+                continue;
+            }
             let label = std::fs::read_to_string(format!("/sys/class/video4linux/{name}/name"))
                 .ok()
                 .map(|text| text.trim().to_string())
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| path.clone());
             devices.push((path, label));
+        }
+        // Two capture nodes of one camera share its name: tell them apart by path.
+        let labels: Vec<String> = devices.iter().map(|(_, label)| label.clone()).collect();
+        for (path, label) in &mut devices {
+            if labels.iter().filter(|other| *other == label).count() > 1 {
+                *label = format!("{label} ({path})");
+            }
         }
         devices
     }
@@ -2063,9 +2439,23 @@ impl CallEngine {
         config: P2pCallConfig,
         event_tx: async_channel::Sender<EngineEvent>,
     ) -> Result<Self, String> {
-        let (stun, turns) = ice_uris_from_servers(&config.servers);
+        let (stun, mut turns) = ice_uris_from_servers(&config.servers);
+        let ice = IceSetup {
+            relay_only: config.route.relay_only(config.allow_p2p),
+            proxy: config.route.proxy.clone(),
+        };
+        // A STUN reply would reveal the public address for nothing when only
+        // relays may be used; a proxy can only carry the TCP and TLS relays.
+        let stun = if ice.relay_only { None } else { stun };
+        if ice.proxy.is_some() {
+            turns = route::keep_tunnelable(turns);
+            if turns.is_empty() {
+                return Err("Telegram offered no relay that a proxy can carry".to_string());
+            }
+        }
         Self::start(
             EngineMode::P2p,
+            ice,
             config.is_outgoing,
             config.with_video,
             stun,
@@ -2086,6 +2476,7 @@ impl CallEngine {
     ) -> Result<Self, String> {
         Self::start(
             EngineMode::Group,
+            IceSetup::default(),
             true,
             config.with_video,
             None,
@@ -2103,6 +2494,7 @@ impl CallEngine {
     #[allow(clippy::too_many_arguments)]
     fn start(
         mode: EngineMode,
+        ice: IceSetup,
         is_caller: bool,
         with_video: bool,
         stun: Option<String>,
@@ -2130,7 +2522,13 @@ impl CallEngine {
         let webrtcbin = webrtc_builder
             .build()
             .map_err(|_| "GStreamer element webrtcbin is not available".to_string())?;
-        configure_ice_local_addresses(&webrtcbin);
+        configure_ice_local_addresses(&webrtcbin, ice.relay_only);
+        if ice.relay_only && webrtcbin.find_property("ice-transport-policy").is_some() {
+            webrtcbin.set_property_from_str("ice-transport-policy", "relay");
+        }
+        if let Some(proxy) = &ice.proxy {
+            apply_agent_proxy(&webrtcbin, proxy)?;
+        }
         drop_unclaimed_dtls_data(&webrtcbin);
         for turn in &turns {
             let accepted = webrtcbin.emit_by_name::<bool>("add-turn-server", &[turn]);
@@ -2142,30 +2540,7 @@ impl CallEngine {
         // Raw frames cross from streaming threads; textures are created on
         // the GTK main thread in this bridge future.
         let (raw_frame_tx, raw_frame_rx) = async_channel::bounded::<RawVideoFrame>(4);
-        let bridge_tx = event_tx.clone();
-        glib::spawn_future_local(async move {
-            while let Ok(frame) = raw_frame_rx.recv().await {
-                if frame.width <= 0 || frame.height <= 0 {
-                    continue;
-                }
-                let bytes = glib::Bytes::from_owned(frame.data);
-                let texture = gdk::MemoryTexture::new(
-                    frame.width,
-                    frame.height,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &bytes,
-                    frame.stride,
-                );
-                let event = if frame.local {
-                    EngineEvent::LocalVideoFrame(texture)
-                } else {
-                    EngineEvent::RemoteVideoFrame(texture)
-                };
-                if bridge_tx.send(event).await.is_err() {
-                    break;
-                }
-            }
-        });
+        spawn_frame_bridge(raw_frame_rx, event_tx.clone());
 
         // The echo canceller's far-end reference. webrtcdsp binds it by name
         // when it starts; it joins the pipeline as soon as remote audio
@@ -2238,6 +2613,7 @@ impl CallEngine {
             pipeline: pipeline.clone(),
             webrtcbin: webrtcbin.clone(),
             mode,
+            relay_only: ice.relay_only,
             is_caller,
             event_tx,
             raw_frame_tx,
@@ -2278,6 +2654,9 @@ impl CallEngine {
             record_tail: Mutex::new(Vec::new()),
             record_filesink: Mutex::new(None),
             recording: Mutex::new(None),
+            record_armed: AtomicBool::new(false),
+            record_op: Mutex::new(()),
+            record_finishing: Arc::new(AtomicBool::new(false)),
             local_vu_milli: AtomicU32::new(0),
             remote_vu_milli: AtomicU32::new(0),
             outgoing_candidates: Mutex::new(Vec::new()),
@@ -2380,7 +2759,16 @@ fn wire_signals(inner: &Arc<Inner>) {
         let candidate_inner = candidate_weak.upgrade()?;
         // args: (element, mlineindex: u32, candidate: String)
         let candidate = args.get(2).and_then(|value| value.get::<String>().ok());
-        if let Some(candidate) = candidate {
+        if let Some(mut candidate) = candidate {
+            if candidate_inner.relay_only {
+                if !route::is_relay_candidate(&candidate) {
+                    // Host and server-reflexive candidates carry this machine's addresses.
+                    return None;
+                }
+                // A relayed candidate still names the local socket it was
+                // allocated from in its related address.
+                candidate = route::anonymize_related_address(&candidate);
+            }
             if candidate_inner.mode == EngineMode::P2p {
                 let mut flush_now: Option<Vec<signaling::IceCandidate>> = None;
                 {
@@ -2507,13 +2895,19 @@ fn watch_bus(inner: &Arc<Inner>) {
         return;
     };
     let bus_weak = Arc::downgrade(inner);
+    let mut errors_reported = 0u32;
     if let Ok(guard) = bus.add_watch(move |_bus, message| {
         let Some(bus_inner) = bus_weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
         use gst::MessageView;
         match message.view() {
+            MessageView::Error(error) if errors_reported >= 8 => {
+                log::debug!("call engine: further pipeline error: {}", error.error());
+                glib::ControlFlow::Continue
+            }
             MessageView::Error(error) => {
+                errors_reported += 1;
                 bus_inner.send_error(format!(
                     "media pipeline error from {}: {}",
                     message
@@ -2522,7 +2916,8 @@ fn watch_bus(inner: &Arc<Inner>) {
                         .unwrap_or_else(|| "pipeline".to_string()),
                     error.error()
                 ));
-                glib::ControlFlow::Break
+                // The watch stays: later level and latency messages still matter.
+                glib::ControlFlow::Continue
             }
             MessageView::Element(elem) => {
                 if let Some(structure) = elem.structure() {
@@ -2535,11 +2930,15 @@ fn watch_bus(inner: &Arc<Inner>) {
                             if let Some(db) = rms_list.iter().find_map(|v| v.get::<f64>().ok()) {
                                 let unit = db_to_unit_level(db);
                                 let milli = (unit * 1000.0).round() as u32;
-                                if src_name == "call-mic-level" {
+                                let fresh = if src_name == "call-mic-level" {
                                     bus_inner.local_vu_milli.store(milli, Ordering::Relaxed);
+                                    LevelSource::Microphone
                                 } else if src_name.starts_with("call-remote-level") {
                                     bus_inner.remote_vu_milli.store(milli, Ordering::Relaxed);
-                                }
+                                    LevelSource::Speaker
+                                } else {
+                                    return glib::ControlFlow::Continue;
+                                };
                                 let local_level =
                                     f64::from(bus_inner.local_vu_milli.load(Ordering::Relaxed)) / 1000.0;
                                 let remote_level =
@@ -2547,6 +2946,7 @@ fn watch_bus(inner: &Arc<Inner>) {
                                 bus_inner.send(EngineEvent::AudioLevels {
                                     local_level,
                                     remote_level,
+                                    fresh,
                                 });
                             }
                         }
@@ -2614,36 +3014,35 @@ impl CallEngine {
         audio_output: Option<String>,
         video_device: Option<String>,
     ) {
-        if let Some(dev) = non_empty(&audio_input) {
-            if self.inner.mic_source.find_property("device").is_some() {
-                let src = self.inner.mic_source.clone();
-                std::thread::spawn(move || {
-                    let _ = src.set_state(gst::State::Ready);
-                    src.set_property("device", &dev);
-                    let _ = src.sync_state_with_parent();
-                });
-            }
+        // "" is the system default: the device property goes back to unset.
+        let dev = non_empty(&audio_input);
+        if self.inner.mic_source.find_property("device").is_some() {
+            let src = self.inner.mic_source.clone();
+            std::thread::spawn(move || {
+                let _ = src.set_state(gst::State::Ready);
+                src.set_property("device", dev.as_deref());
+                let _ = src.sync_state_with_parent();
+            });
         }
+        let output = non_empty(&audio_output);
         *self
             .inner
             .audio_output_device
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = audio_output.clone();
-        if let Some(dev) = non_empty(&audio_output) {
-            let sink_opt = self
-                .inner
-                .speaker_sink
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            if let Some(sink) = sink_opt {
-                if sink.find_property("device").is_some() {
-                    std::thread::spawn(move || {
-                        let _ = sink.set_state(gst::State::Ready);
-                        sink.set_property("device", &dev);
-                        let _ = sink.sync_state_with_parent();
-                    });
-                }
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = output.clone();
+        let sink_opt = self
+            .inner
+            .speaker_sink
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(sink) = sink_opt {
+            if sink.find_property("device").is_some() {
+                std::thread::spawn(move || {
+                    let _ = sink.set_state(gst::State::Ready);
+                    sink.set_property("device", output.as_deref());
+                    let _ = sink.sync_state_with_parent();
+                });
             }
         }
         *self
@@ -2695,13 +3094,17 @@ impl CallEngine {
         }
     }
 
-    pub(crate) fn set_screen_share_enabled(&self, enabled: bool) -> Result<(), String> {
+    pub(crate) fn set_screen_share_enabled(
+        &self,
+        enabled: bool,
+        origin: ScreenSource,
+    ) -> Result<(), String> {
         let inner = &self.inner;
         if enabled {
             if inner.screen_enabled.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
-            match build_screen_share(inner) {
+            match build_screen_share(inner, origin) {
                 Ok(elements) => {
                     *inner
                         .screen_elements
@@ -2774,11 +3177,13 @@ impl CallEngine {
                     if inner.remote_description_set.load(Ordering::SeqCst) {
                         add_ice_candidate(inner, &candidate.sdp_string);
                     } else {
-                        inner
+                        let mut pending = inner
                             .pending_remote_candidates
                             .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .push(candidate.sdp_string.clone());
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if pending.len() < MAX_PENDING_REMOTE_CANDIDATES {
+                            pending.push(candidate.sdp_string.clone());
+                        }
                     }
                 }
             }
@@ -2789,6 +3194,7 @@ impl CallEngine {
                     state.video_state,
                     state.screencast_state
                 );
+                inner.send(EngineEvent::PeerMediaState(state.clone()));
             }
         }
     }
@@ -2871,143 +3277,28 @@ impl CallEngine {
             .clone()
     }
 
-    pub(crate) fn is_recording(&self) -> bool {
-        self.inner
-            .recording
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
-    }
-
-    /// Starts or stops recording remote call audio to a private `0600`
-    /// Ogg/Opus file. Returns the recording path when starting (and when
-    /// stopping, the finished file's path).
+    /// Starts or stops recording the other person's call audio to a private
+    /// `0600` Ogg/Opus file (the local microphone is not mixed in). Returns
+    /// the file's path when it starts and when it is finished. Asked before
+    /// the other person's audio has arrived, it waits for it and returns
+    /// `None`; [`EngineEvent::RecordingStarted`] then names the file.
     pub(crate) fn toggle_recording(&self, enable: bool) -> Result<Option<String>, String> {
         let inner = &self.inner;
+        let _op = inner.record_op.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !enable {
+            inner.record_armed.store(false, Ordering::Release);
             let state = inner
                 .recording
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
-            let Some(mut state) = state else {
+            let Some(state) = state else {
                 return Ok(None);
             };
-            if let Some(child) = state.fallback_child.as_mut() {
-                // SIGINT lets gst-launch -e flush the Ogg trailer.
-                let _ = std::process::Command::new("kill")
-                    .args(["-INT", &child.id().to_string()])
-                    .status();
-                let _ = child.wait();
-            } else {
-                if let Some(valve) = inner
-                    .record_valve
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .as_ref()
-                {
-                    valve.set_property("drop", true);
-                    if let Some(peer_sink) = valve.static_pad("src").and_then(|p| p.peer()) {
-                        let _ = peer_sink.send_event(gst::event::Eos::new());
-                    }
-                }
-                let tail = inner
-                    .record_tail
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clone();
-                // Flush EOS and reset recording tail off the GTK main thread so UI never stalls.
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(120));
-                    for elem in tail.iter().rev() {
-                        let _ = elem.set_state(gst::State::Null);
-                    }
-                });
-            }
+            finish_recording(inner, || {});
             return Ok(Some(state.path.to_string_lossy().into_owned()));
         }
-
-        if self.is_recording() {
-            let recording = inner
-                .recording
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            return Ok(recording
-                .as_ref()
-                .map(|state| state.path.to_string_lossy().into_owned()));
-        }
-
-        let path = new_recording_path()?;
-        let valve = inner
-            .record_valve
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let filesink = inner
-            .record_filesink
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-
-        let tail = inner
-            .record_tail
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let state = match (valve, filesink) {
-            (Some(valve), Some(filesink)) => {
-                valve.set_property("drop", true);
-                for elem in tail.iter().rev() {
-                    let _ = elem.set_state(gst::State::Null);
-                }
-                filesink.set_property("location", path.to_string_lossy().as_ref());
-                for elem in &tail {
-                    let _ = elem.sync_state_with_parent();
-                }
-                valve.set_property("drop", false);
-                RecordingState {
-                    path: path.clone(),
-                    fallback_child: None,
-                }
-            }
-            _ => {
-                // Remote audio has not arrived yet (or the in-pipeline
-                // branch is unavailable): record the default sink monitor.
-                let monitor = run_capture("pactl", &["get-default-sink"])
-                    .map(|sink| format!("{}.monitor", sink.trim()))
-                    .unwrap_or_else(|| "@DEFAULT_MONITOR@".to_string());
-                let child = std::process::Command::new("gst-launch-1.0")
-                    .args([
-                        "-e",
-                        "pulsesrc",
-                        &format!("device={monitor}"),
-                        "!",
-                        "audioconvert",
-                        "!",
-                        "opusenc",
-                        "!",
-                        "oggmux",
-                        "!",
-                        "filesink",
-                        &format!("location={}", path.to_string_lossy()),
-                    ])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                    .map_err(|e| format!("could not start the fallback call recorder: {e}"))?;
-                RecordingState {
-                    path: path.clone(),
-                    fallback_child: Some(child),
-                }
-            }
-        };
-
-        *inner
-            .recording
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(state);
-        Ok(Some(path.to_string_lossy().into_owned()))
+        Ok(start_recording(inner)?.map(|path| path.to_string_lossy().into_owned()))
     }
 
     /// The delay this engine adds between receiving media and playing it
@@ -3090,9 +3381,19 @@ impl CallEngine {
     pub(crate) fn stop(&self) {
         self.set_mic_muted(true);
         self.set_speaker_muted(true);
-        if self.is_recording() {
-            let _ = self.toggle_recording(false);
-        }
+        let recording = {
+            let _op = self
+                .inner
+                .record_op
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.inner.record_armed.store(false, Ordering::Release);
+            self.inner
+                .recording
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+        };
         let _ = self
             .inner
             .bus_watch
@@ -3100,9 +3401,25 @@ impl CallEngine {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         let pipeline = self.inner.pipeline.clone();
-        std::thread::spawn(move || {
+        let stop_pipeline = move || {
             let _ = pipeline.set_state(gst::State::Null);
-        });
+        };
+        if recording.is_some() {
+            // The pipeline keeps running until the recording's end is in its file.
+            finish_recording(&self.inner, stop_pipeline);
+        } else {
+            let finishing = self.inner.record_finishing.clone();
+            std::thread::spawn(move || {
+                // An earlier recording may still be flushing into its file.
+                let waited = std::time::Instant::now();
+                while finishing.load(Ordering::Acquire)
+                    && waited.elapsed() < RECORDING_FLUSH_TIMEOUT + std::time::Duration::from_secs(1)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                stop_pipeline();
+            });
+        }
     }
 }
 
@@ -3123,6 +3440,120 @@ impl Drop for CallEngine {
 /// repeats our transport, which helps a call whose peer never got it (7.0.0
 /// signaling is not resent), and reports where the path stands. A real
 /// restart needs nice_agent_restart plus a credential exchange with the peer.
+/// Starts writing the remote audio to a new file. `Ok(None)`: there is no
+/// remote audio yet; recording is armed and starts when it arrives.
+fn start_recording(inner: &Arc<Inner>) -> Result<Option<PathBuf>, String> {
+    if let Some(state) = inner
+        .recording
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        return Ok(Some(state.path.clone()));
+    }
+    let valve = inner
+        .record_valve
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let filesink = inner
+        .record_filesink
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let (Some(valve), Some(filesink)) = (valve, filesink) else {
+        // Never a fallback that records whatever the sound card plays.
+        inner.record_armed.store(true, Ordering::Release);
+        return Ok(None);
+    };
+    if inner.record_finishing.load(Ordering::Acquire) {
+        return Err("The previous recording is still being saved".to_string());
+    }
+    let tail = inner
+        .record_tail
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let path = new_recording_path()?;
+    valve.set_property("drop", true);
+    for elem in tail.iter().rev() {
+        let _ = elem.set_state(gst::State::Null);
+    }
+    filesink.set_property("location", path.to_string_lossy().as_ref());
+    for elem in &tail {
+        let _ = elem.sync_state_with_parent();
+    }
+    valve.set_property("drop", false);
+    *inner
+        .recording
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(RecordingState { path: path.clone() });
+    Ok(Some(path))
+}
+
+/// How long the end of a recording may take to reach its file.
+const RECORDING_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Ends the recording stream, waits (off the main thread) until the file has
+/// seen the end of it, then releases the tail elements.
+fn finish_recording(inner: &Arc<Inner>, then: impl FnOnce() + Send + 'static) {
+    let valve = inner
+        .record_valve
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let filesink = inner
+        .record_filesink
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let tail = inner
+        .record_tail
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let sink_pad = filesink.as_ref().and_then(|sink| sink.static_pad("sink"));
+    if let Some(sink_pad) = sink_pad.clone() {
+        let done_tx = Mutex::new(done_tx);
+        sink_pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_pad, info| {
+            if let Some(gst::PadProbeData::Event(ref event)) = info.data {
+                if event.type_() == gst::EventType::Eos {
+                    if let Ok(tx) = done_tx.lock() {
+                        let _ = tx.send(());
+                    }
+                    return gst::PadProbeReturn::Remove;
+                }
+            }
+            gst::PadProbeReturn::Ok
+        });
+    }
+    if let Some(valve) = valve {
+        valve.set_property("drop", true);
+        if let Some(peer_sink) = valve.static_pad("src").and_then(|pad| pad.peer()) {
+            let _ = peer_sink.send_event(gst::event::Eos::new());
+        }
+    }
+    inner.record_finishing.store(true, Ordering::Release);
+    let finishing = inner.record_finishing.clone();
+    std::thread::spawn(move || {
+        if done_rx.recv_timeout(RECORDING_FLUSH_TIMEOUT).is_err() {
+            log::warn!("call engine: a recording did not finish flushing in time");
+        } else if let Some(pad) = sink_pad.as_ref() {
+            // The probe runs as the end of stream reaches the file sink, before the sink has
+            // written out what it buffered. GStreamer holds the pad's stream lock while it
+            // handles the event, so taking it here waits until the file is complete; stopping
+            // the sink earlier aborts that last write and loses the recording.
+            let _complete = pad.stream_lock();
+        }
+        for elem in tail.iter().rev() {
+            let _ = elem.set_state(gst::State::Null);
+        }
+        finishing.store(false, Ordering::Release);
+        then();
+    });
+}
+
 fn trigger_ice_restart(inner: &Arc<Inner>) {
     let setup = inner
         .tgcalls
@@ -3384,6 +3815,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn proxy_type_matches_libnice_values() {
+        assert_eq!(proxy_type_value(route::ProxyScheme::Socks5), 1);
+        assert_eq!(proxy_type_value(route::ProxyScheme::Http), 2);
+    }
+
+    #[test]
+    fn v4l2_capability_matches_the_kernel_struct() {
+        assert_eq!(std::mem::size_of::<V4l2Capability>(), 104);
+        // No such node: not a camera.
+        assert!(!is_video_capture_device("/dev/video-none"));
+    }
+
+    #[test]
     fn turn_uri_percent_encodes_credentials() {
         assert_eq!(
             build_turn_uri("user:name", "p@ss/word", "203.0.113.7", 3478),
@@ -3466,6 +3910,15 @@ mod tests {
     }
 
     #[test]
+    fn remote_video_size_is_capped() {
+        assert!(remote_frame_size_ok(1920, 1080));
+        assert!(remote_frame_size_ok(640, 360));
+        assert!(!remote_frame_size_ok(1921, 1080));
+        assert!(!remote_frame_size_ok(7680, 4320));
+        assert!(!remote_frame_size_ok(0, 100));
+    }
+
+    #[test]
     fn opus_packet_length_from_toc() {
         assert_eq!(opus_packet_ms(&[0x78]), Some(20)); // hybrid fullband 20 ms, one frame
         assert_eq!(opus_packet_ms(&[0x79]), Some(40)); // two frames
@@ -3497,7 +3950,21 @@ mod tests {
     }
 
     #[test]
-    fn recordings_dir_is_under_paper_plane() {
+    fn recording_files_never_collide() {
+        assert_eq!(recording_file_name(1234, 0), "call-1234.ogg");
+        assert_eq!(recording_file_name(1234, 2), "call-1234-2.ogg");
+        let dir = std::env::temp_dir().join(format!("apsis-rec-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = new_recording_path_in(&dir).unwrap();
+        std::fs::write(&first, b"earlier call").unwrap();
+        let second = new_recording_path_in(&dir).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"earlier call");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recordings_dir_is_under_the_app_data_dir() {
         let dir = recordings_dir().to_string_lossy().into_owned();
         assert!(dir.ends_with("apsis-messenger/call-recordings"), "got {dir}");
     }

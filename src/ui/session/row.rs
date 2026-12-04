@@ -36,7 +36,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Row {
-        const NAME: &'static str = "PaplSessionRow";
+        const NAME: &'static str = "ApsisSessionRow";
         type Type = super::Row;
         type ParentType = gtk::Widget;
 
@@ -113,7 +113,7 @@ impl Row {
             dialog.set_default_response(Some("cancel"));
             dialog.set_response_appearance("log-out", adw::ResponseAppearance::Destructive);
 
-            if dialog.choose_future().await == "log-out" {
+            if dialog.choose_future().await == "log-out" && !crate::ui::app_is_locked() {
                 let imp = self.imp();
 
                 imp.stack.set_visible_child(&imp.spinner.get());

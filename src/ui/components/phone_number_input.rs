@@ -52,7 +52,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for PhoneNumberInput {
-        const NAME: &'static str = "PaplPhoneNumberInput";
+        const NAME: &'static str = "ApsisPhoneNumberInput";
         type Type = super::PhoneNumberInput;
         type ParentType = gtk::Widget;
         type Interfaces = (gtk::Editable,);

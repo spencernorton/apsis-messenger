@@ -109,7 +109,66 @@ impl ClientStateAuth {
             WaitRegistration(registration) => {
                 model::ClientStateAuthRegistration::new(self, registration).upcast()
             }
-            other => unreachable!("Unsupported state during auth: {other:?}"),
+            WaitEmailAddress(_) => match self
+                .state()
+                .and_then(|state| state.downcast::<model::ClientStateAuthEmailAddress>().ok())
+            {
+                Some(state) => state,
+                None => model::ClientStateAuthEmailAddress::from(self),
+            }
+            .upcast(),
+
+            WaitEmailCode(data) => match self
+                .state()
+                .and_then(|state| state.downcast::<model::ClientStateAuthEmailCode>().ok())
+            {
+                Some(state) => {
+                    state.set_data(model::BoxedAuthorizationStateWaitEmailCode(data));
+                    state
+                }
+                None => model::ClientStateAuthEmailCode::new(self, data),
+            }
+            .upcast(),
+
+            // Anything else (a Premium purchase, or a step a newer TDLib adds) cannot be
+            // completed here: say so instead of leaving the user on a stale page.
+            other => {
+                log::warn!("Unsupported login step: {}", authorization_state_name(&other));
+                model::ClientStateAuthUnsupported::from(self).upcast()
+            }
         }));
+    }
+}
+
+/// The variant name of an authorization state, for logs. The state itself can hold
+/// private data, so it is never printed.
+fn authorization_state_name(state: &tdlib::enums::AuthorizationState) -> String {
+    let debug = format!("{state:?}");
+    debug
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_name_omits_the_payload() {
+        let state = tdlib::enums::AuthorizationState::WaitPremiumPurchase(
+            tdlib::types::AuthorizationStateWaitPremiumPurchase {
+                store_product_id: "secret-id".into(),
+                premium_day_count: 0,
+                support_email_address: "a@b.c".into(),
+                support_email_subject: String::new(),
+            },
+        );
+        assert_eq!(authorization_state_name(&state), "WaitPremiumPurchase");
+        assert_eq!(
+            authorization_state_name(&tdlib::enums::AuthorizationState::WaitPhoneNumber),
+            "WaitPhoneNumber"
+        );
     }
 }

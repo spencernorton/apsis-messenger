@@ -3,6 +3,7 @@
 #![allow(clippy::format_push_string)]
 
 mod ai_local;
+mod net_guard;
 mod api_credentials;
 mod application;
 mod calls;
@@ -12,7 +13,6 @@ mod ui;
 mod config;
 mod connection;
 mod connection_dialog;
-mod migration;
 mod package_install;
 mod expressions;
 mod i18n;
@@ -28,6 +28,7 @@ mod proxy_links;
 mod proxy_bridge;
 mod proxy_manager;
 mod secret_chat;
+mod qa_chat;
 mod qa_sandbox;
 mod sticker_sets;
 mod snippets;
@@ -41,6 +42,7 @@ mod theme;
 mod singbox_sidecar;
 mod tor_sidecar;
 mod types;
+mod unsent_store;
 mod utils;
 
 use std::borrow::Cow;
@@ -62,6 +64,8 @@ pub(crate) static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 fn main() -> ! {
     // First, while no other thread exists: remove_var races with getenv elsewhere.
     let env_api = (take_env("TG_API_ID"), take_env("TG_API_HASH"));
+    // Still single-threaded: setlocale reads the environment unsynchronized.
+    init_i18n();
     let app = setup_cli(Application::default());
 
     // Command line handling
@@ -81,9 +85,13 @@ fn main() -> ! {
         let is_isolated_qa = dict.contains("smoke-test")
             || dict.lookup::<String>("qa-sandbox").ok().flatten().is_some()
             || dict.lookup::<String>("showcase-screenshots").ok().flatten().is_some();
-        let skip_migration = is_isolated_qa || dict.contains("doctor") || dict.contains("hw-probe");
-        if !skip_migration {
-            migration::migrate_legacy_state_if_needed();
+
+        if dict.contains("client-secret") {
+            // Command-line arguments are readable by every local user (`/proc/<pid>/cmdline`).
+            eprintln!(
+                "warning: --client-secret exposes the Telegram API hash to other local users; \
+                 prefer TG_API_HASH in the environment or ~/.config/apsis-messenger/api.env"
+            );
         }
 
         let api = api_credentials::resolve_initial(
@@ -104,17 +112,9 @@ fn main() -> ! {
             }
             ui::init();
 
-            // Prepare i18n
-            gettextrs::setlocale(LocaleCategory::LcAll, "");
-            gettextrs::bindtextdomain(config::GETTEXT_PACKAGE, config::LOCALEDIR)
-                .expect("Unable to bind the text domain");
-            gettextrs::textdomain(config::GETTEXT_PACKAGE)
-                .expect("Unable to switch to the text domain");
-
             glib::set_application_name("Apsis Messenger");
 
             let resources_file = std::env::var_os("APSIS_RESOURCES_FILE")
-                .or_else(|| std::env::var_os("PAPER_PLANE_RESOURCES_FILE"))
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(config::RESOURCES_FILE));
@@ -122,7 +122,6 @@ fn main() -> ! {
                 &gio::Resource::load(&resources_file).expect("Could not load gresource file"),
             );
             let ui_resources_file = std::env::var_os("APSIS_UI_RESOURCES_FILE")
-                .or_else(|| std::env::var_os("PAPER_PLANE_UI_RESOURCES_FILE"))
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(config::UI_RESOURCES_FILE));
@@ -139,8 +138,21 @@ fn main() -> ! {
 
             let mut application_opts = ApplicationOptions::default();
 
-            std::env::set_var("RUST_LOG", log_level.as_str());
-            pretty_env_logger::init();
+            // Calls log their states, signaling and camera at info by default: a call that fails
+            // with another app leaves a trace in the journal to read afterwards.
+            let filter = if log_level < log::Level::Info {
+                format!(
+                    "{},apsis_messenger::calls=info,apsis_messenger::ui::session::call_window=info",
+                    log_level.as_str()
+                )
+            } else {
+                log_level.as_str().to_string()
+            };
+            // Configured directly: setting RUST_LOG here would write the environment while
+            // GTK's threads may read it.
+            pretty_env_logger::formatted_builder()
+                .parse_filters(&filter)
+                .init();
 
             if dict.contains("test-dc") {
                 application_opts.test_dc = true;
@@ -163,6 +175,18 @@ fn main() -> ! {
                 app.set_flags(app.flags() | gio::ApplicationFlags::NON_UNIQUE);
                 if let Some(temp) = TEMP_DIR.get() {
                     application_opts.data_dir = temp.join("qa-sandbox-data");
+                }
+                // The offline real-data probe reads a snapshot of an account (in a sandbox
+                // without network). Never the live data directory: two clients on one key
+                // make Telegram invalidate the session.
+                if let Some(snapshot) = std::env::var_os("APSIS_QA_DATA_DIR").map(PathBuf::from) {
+                    match qa_snapshot_dir(&snapshot) {
+                        Ok(dir) => application_opts.data_dir = dir,
+                        Err(e) => {
+                            eprintln!("APSIS_QA_DATA_DIR refused: {e}");
+                            std::process::exit(2);
+                        }
+                    }
                 }
             }
 
@@ -256,6 +280,19 @@ impl Default for ApplicationOptions {
     }
 }
 
+/// Locale and translation domain. Must run before any other thread exists: `setlocale`
+/// reads the environment without synchronization.
+fn init_i18n() {
+    // SAFETY: called at the top of `main`, before GLib/GTK or anything else starts a
+    // thread, so nothing can modify or read the environment concurrently.
+    unsafe {
+        gettextrs::setlocale(LocaleCategory::LcAll, "");
+    }
+    gettextrs::bindtextdomain(config::GETTEXT_PACKAGE, config::LOCALEDIR)
+        .expect("Unable to bind the text domain");
+    gettextrs::textdomain(config::GETTEXT_PACKAGE).expect("Unable to switch to the text domain");
+}
+
 /// Takes a variable out of the environment, so programs Apsis Messenger starts
 /// (ffmpeg, ssh, WebKit, a browser for a link) don't inherit it. Empty counts as unset.
 fn take_env(name: &str) -> Option<String> {
@@ -297,7 +334,7 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         b's'.into(),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        &gettext("Telegram API hash (overrides ~/.config/apsis-messenger/api.env)"),
+        &gettext("Telegram API hash (visible to other local users: prefer TG_API_HASH or ~/.config/apsis-messenger/api.env)"),
         None,
     );
 
@@ -324,7 +361,7 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         b'q'.into(),
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
-        &gettext("Cleanly quit any running Messenger instance and exit"),
+        &gettext("Cleanly quit any running Apsis Messenger instance and exit"),
         None,
     );
 
@@ -471,5 +508,123 @@ mod tests {
         let params = gtk_action_activate_params("quit");
         assert_eq!(params.type_().as_str(), "(sava{sv})");
         assert_eq!(params.child_value(0).get::<String>().as_deref(), Some("quit"));
+    }
+}
+
+
+/// A QA snapshot of account data: a real directory holding the `APSIS_QA_SNAPSHOT`
+/// marker the probe script writes, and not the live data directory under any spelling
+/// (`..`, symlinks): compared by canonical path against the live directory of both the
+/// current `HOME` and the account's home in the password database.
+fn qa_snapshot_dir(snapshot: &std::path::Path) -> Result<PathBuf, String> {
+    let mut live_dirs = vec![
+        glib::user_data_dir().join("apsis-messenger"),
+        glib::home_dir().join(".local/share/apsis-messenger"),
+    ];
+    if let Some(home) = passwd_home() {
+        live_dirs.push(home.join(".local/share/apsis-messenger"));
+    }
+    check_qa_snapshot(snapshot, &live_dirs)
+}
+
+fn check_qa_snapshot(snapshot: &std::path::Path, live_dirs: &[PathBuf]) -> Result<PathBuf, String> {
+    let canonical = std::fs::canonicalize(snapshot).map_err(|e| format!("{}: {e}", snapshot.display()))?;
+    if !canonical.join("APSIS_QA_SNAPSHOT").is_file() {
+        return Err(format!("{} has no APSIS_QA_SNAPSHOT marker", canonical.display()));
+    }
+    // A link inside the copy (a database directory pointing at the live one) would make
+    // TDLib open live data: the snapshot must be plain files and directories.
+    match first_symlink(&canonical, 0) {
+        Ok(None) => {}
+        Ok(Some(link)) => {
+            return Err(format!("{} contains a symbolic link ({})", canonical.display(), link.display()));
+        }
+        Err(e) => return Err(format!("{} cannot be checked: {e}", canonical.display())),
+    }
+    for live in live_dirs {
+        let live = std::fs::canonicalize(live).unwrap_or_else(|_| live.clone());
+        if canonical == live || canonical.starts_with(&live) || live.starts_with(&canonical) {
+            return Err(format!("{} is (or contains) the live data directory", canonical.display()));
+        }
+    }
+    Ok(canonical)
+}
+
+/// The first symbolic link under `dir`, or an error for anything that cannot be read
+/// (an unreadable directory could hide a link to live data).
+fn first_symlink(dir: &std::path::Path, depth: u32) -> std::io::Result<Option<PathBuf>> {
+    if depth > 8 {
+        return Err(std::io::Error::other(format!("{} is nested too deeply", dir.display())));
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Ok(Some(path));
+        }
+        if meta.is_dir() {
+            if let Some(link) = first_symlink(&path, depth + 1)? {
+                return Ok(Some(link));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The account's home directory from the password database (HOME may be a sandbox's).
+fn passwd_home() -> Option<PathBuf> {
+    let uid = std::fs::metadata("/proc/self").ok().map(|m| std::os::unix::fs::MetadataExt::uid(&m))?;
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split(':').collect();
+        (fields.len() > 5 && fields[2].parse::<u32>().ok() == Some(uid)).then(|| PathBuf::from(fields[5]))
+    })
+}
+
+#[cfg(test)]
+mod qa_snapshot_tests {
+    use super::check_qa_snapshot;
+    use std::path::PathBuf;
+
+    #[test]
+    fn snapshot_guard_refuses_the_live_directory_under_any_spelling() {
+        let root = std::env::temp_dir().join(format!("apsis-qa-guard-{}", std::process::id()));
+        let live = root.join("home/.local/share/apsis-messenger");
+        let snap = root.join("snap/apsis-messenger");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::create_dir_all(&snap).unwrap();
+        let lives = vec![live.clone()];
+
+        // Without the marker even a snapshot is refused; with it, it is accepted.
+        assert!(check_qa_snapshot(&snap, &lives).is_err());
+        std::fs::write(snap.join("APSIS_QA_SNAPSHOT"), "").unwrap();
+        assert_eq!(check_qa_snapshot(&snap, &lives).unwrap(), std::fs::canonicalize(&snap).unwrap());
+
+        // The live directory, even carrying a marker, by alias, symlink or parent.
+        std::fs::write(live.join("APSIS_QA_SNAPSHOT"), "").unwrap();
+        assert!(check_qa_snapshot(&live, &lives).is_err());
+        assert!(check_qa_snapshot(&live.join("../apsis-messenger"), &lives).is_err());
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&live, &link).unwrap();
+        assert!(check_qa_snapshot(&link, &lives).is_err());
+        let parent = root.join("home/.local/share");
+        std::fs::write(parent.join("APSIS_QA_SNAPSHOT"), "").unwrap();
+        assert!(check_qa_snapshot(&parent, &lives).is_err());
+        assert!(check_qa_snapshot(&PathBuf::from("/nonexistent/apsis"), &lives).is_err());
+        // A marked copy whose database directory links to the live one.
+        std::os::unix::fs::symlink(&live, snap.join("db1")).unwrap();
+        assert!(check_qa_snapshot(&snap, &lives).is_err());
+        std::fs::remove_file(snap.join("db1")).unwrap();
+        // A directory that cannot be listed could hide one: refused too. Root lists it
+        // whatever its mode (container builds run the tests as root), and then scans it.
+        let hidden = snap.join("db2");
+        std::fs::create_dir(&hidden).unwrap();
+        std::fs::set_permissions(&hidden, std::os::unix::fs::PermissionsExt::from_mode(0o100)).unwrap();
+        let listable = std::fs::read_dir(&hidden).is_ok();
+        assert_eq!(check_qa_snapshot(&snap, &lives).is_ok(), listable);
+        std::fs::set_permissions(&hidden, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        assert!(check_qa_snapshot(&snap, &lives).is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

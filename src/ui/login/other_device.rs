@@ -27,7 +27,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for OtherDevice {
-        const NAME: &'static str = "PaplLoginOtherDevice";
+        const NAME: &'static str = "ApsisLoginOtherDevice";
         type Type = super::OtherDevice;
         type ParentType = gtk::Widget;
 

@@ -4,6 +4,7 @@ Priority: optional
 Maintainer: NorviTech <apt@globalentry.systems>
 Build-Depends:
  debhelper-compat (= 13),
+ appstream,
  blueprint-compiler,
  build-essential,
  cargo,
@@ -27,7 +28,7 @@ Build-Depends:
  patch,
  pkg-config,
  python3,
- rustc (>= 1.85),
+ rustc (>= 1.88),
  zlib1g-dev
 Standards-Version: 4.7.2
 Homepage: https://norvitech.com/apsis-messenger/

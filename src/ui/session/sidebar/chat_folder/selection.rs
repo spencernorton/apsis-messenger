@@ -26,7 +26,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Selection {
-        const NAME: &'static str = "PaplSidebarChatFolderSelection";
+        const NAME: &'static str = "ApsisSidebarChatFolderSelection";
         type Type = super::Selection;
         type Interfaces = (gio::ListModel, gtk::SelectionModel);
     }
@@ -181,8 +181,11 @@ mod imp {
                     self.item_position.set(new_item_position);
 
                     if new_item_position == gtk::INVALID_LIST_POSITION {
-                        self.selected_chat_list.set(None);
-                        obj.notify_selected_chat_list();
+                        // A reorder removes and re-adds the folder in two signals: only
+                        // forget the selection when it is still gone once they were handled.
+                        glib::idle_add_local_once(clone!(@weak obj => move || {
+                            obj.imp().drop_selection_if_gone(&chat_list);
+                        }));
                     }
                 } else {
                     self.item_position
@@ -191,6 +194,21 @@ mod imp {
             }
 
             obj.items_changed(position, removed, added);
+        }
+
+        fn drop_selection_if_gone(&self, chat_list: &model::ChatList) {
+            let obj = &*self.obj();
+            if obj.selected_chat_list().as_ref() != Some(chat_list) {
+                return;
+            }
+            let position = obj.find_item_position(chat_list, 0, self.n_items());
+            if position == gtk::INVALID_LIST_POSITION {
+                self.selected_chat_list.set(None);
+                obj.notify_selected_chat_list();
+            } else if self.item_position.get() != position {
+                self.item_position.set(position);
+                obj.selection_changed(0, self.n_items());
+            }
         }
 
         fn disconnect_model_signal(&self) {

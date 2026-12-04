@@ -3,6 +3,7 @@ mod secret_inspector;
 
 use std::cell::Cell;
 use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -34,6 +35,7 @@ mod imp {
         pub(super) admin_section_added: Cell<bool>,
         pub(super) group_mgmt_added: Cell<bool>,
         pub(super) secret_section_added: Cell<bool>,
+        pub(super) members: RefCell<MemberPager>,
         #[template_child]
         pub(super) toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
@@ -47,7 +49,11 @@ mod imp {
         #[template_child]
         pub(super) members_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
+        pub(super) members_search_entry: TemplateChild<gtk::SearchEntry>,
+        #[template_child]
         pub(super) members_list: TemplateChild<gtk::ListBox>,
+        #[template_child]
+        pub(super) members_more_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub(super) shared_media_list: TemplateChild<gtk::ListBox>,
         #[template_child]
@@ -58,7 +64,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ChatInfoWindow {
-        const NAME: &'static str = "PaplChatInfoWindow";
+        const NAME: &'static str = "ApsisChatInfoWindow";
         type Type = super::ChatInfoWindow;
         type ParentType = adw::Window;
 
@@ -475,7 +481,7 @@ impl ChatInfoWindow {
 
         self.append_group_admin_section(description);
         self.append_group_management_rows(None);
-        self.populate_member_rows(basic_group_full_info.members);
+        self.start_member_browser(MemberSource::BasicGroup(basic_group_full_info.members));
         self.update_info_list_visibility();
     }
 
@@ -512,19 +518,9 @@ impl ChatInfoWindow {
             {
                 obj.setup_supergroup_full_info(full_info);
             }
-            if !is_channel {
-                if let Ok(tdlib::enums::ChatMembers::ChatMembers(members)) =
-                    tdlib::functions::get_supergroup_members(
-                        supergroup_id,
-                        Some(tdlib::enums::SupergroupMembersFilter::Recent),
-                        0,
-                        40,
-                        client_id,
-                    )
-                    .await
-                {
-                    obj.populate_member_rows(members.members);
-                }
+            // Channels only list their members to administrators.
+            if !is_channel || obj.current_user_can_admin() {
+                obj.start_member_browser(MemberSource::Supergroup(supergroup_id));
             }
         }));
     }
@@ -546,30 +542,153 @@ impl ChatInfoWindow {
         self.update_info_list_visibility();
     }
 
-    pub(super) fn populate_member_rows(&self, members: Vec<tdlib::types::ChatMember>) {
+    /// Starts listing the members of the chat: a first page, then more on demand and a search.
+    pub(super) fn start_member_browser(&self, source: MemberSource) {
+        let imp = self.imp();
+        imp.members.borrow_mut().source = Some(source);
+        if !imp.members.borrow().wired {
+            imp.members.borrow_mut().wired = true;
+            imp.members_search_entry
+                .connect_search_changed(clone!(@weak self as obj => move |entry| {
+                    obj.imp().members.borrow_mut().query = entry.text().trim().to_string();
+                    obj.reload_members();
+                }));
+            imp.members_more_button
+                .connect_clicked(clone!(@weak self as obj => move |_| {
+                    obj.load_more_members();
+                }));
+        }
+        self.reload_members();
+    }
+
+    /// Lists the members again from the start (after a search or a role change).
+    pub(super) fn reload_members(&self) {
+        let imp = self.imp();
+        {
+            let mut pager = imp.members.borrow_mut();
+            pager.offset = 0;
+            pager.seq = pager.seq.wrapping_add(1);
+            pager.loading = false;
+        }
+        imp.members_more_button.set_visible(false);
+        self.load_more_members();
+    }
+
+    fn load_more_members(&self) {
+        let Some(chat) = self.chat().cloned() else {
+            return;
+        };
+        let imp = self.imp();
+        let (source, offset, query, seq) = {
+            let mut pager = imp.members.borrow_mut();
+            if pager.loading {
+                return;
+            }
+            let Some(source) = pager.source.clone() else {
+                return;
+            };
+            pager.loading = true;
+            (source, pager.offset, pager.query.clone(), pager.seq)
+        };
+        let client_id = chat.session_().client_().id();
+        imp.members_more_button.set_sensitive(false);
+
+        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+            let page: Result<Vec<tdlib::types::ChatMember>, String> = match source {
+                MemberSource::BasicGroup(all) => {
+                    let session = chat.session_();
+                    let q = query.to_lowercase();
+                    Ok(all
+                        .into_iter()
+                        .filter(|m| {
+                            q.is_empty()
+                                || match &m.member_id {
+                                    tdlib::enums::MessageSender::User(u) => session
+                                        .try_user(u.user_id)
+                                        .is_some_and(|user| {
+                                            strings::user_display_name(&user, true)
+                                                .to_lowercase()
+                                                .contains(&q)
+                                        }),
+                                    _ => false,
+                                }
+                        })
+                        .skip(offset as usize)
+                        .take(MEMBER_PAGE_SIZE as usize)
+                        .collect())
+                }
+                MemberSource::Supergroup(supergroup_id) => {
+                    let filter = if query.is_empty() {
+                        tdlib::enums::SupergroupMembersFilter::Recent
+                    } else {
+                        tdlib::enums::SupergroupMembersFilter::Search(
+                            tdlib::types::SupergroupMembersFilterSearch { query },
+                        )
+                    };
+                    tdlib::functions::get_supergroup_members(
+                        supergroup_id,
+                        Some(filter),
+                        offset,
+                        MEMBER_PAGE_SIZE,
+                        client_id,
+                    )
+                    .await
+                    .map(|tdlib::enums::ChatMembers::ChatMembers(m)| m.members)
+                    .map_err(|e| e.message)
+                }
+            };
+
+            let imp = obj.imp();
+            if imp.members.borrow().seq != seq {
+                // A newer search or reload took over.
+                return;
+            }
+            imp.members.borrow_mut().loading = false;
+            imp.members_more_button.set_sensitive(true);
+            match page {
+                Ok(members) => {
+                    let fetched = members.len() as i32;
+                    if offset == 0 {
+                        while let Some(child) = imp.members_list.first_child() {
+                            imp.members_list.remove(&child);
+                        }
+                    }
+                    obj.append_member_rows(members);
+                    imp.members.borrow_mut().offset = offset + fetched;
+                    imp.members_more_button
+                        .set_visible(fetched >= MEMBER_PAGE_SIZE);
+                    let searching = !imp.members.borrow().query.is_empty();
+                    imp.members_group
+                        .set_visible(imp.members_list.first_child().is_some() || searching);
+                }
+                Err(message) => {
+                    log::warn!("Could not load chat members: {message}");
+                    imp.members_more_button.set_visible(offset > 0);
+                    obj.imp()
+                        .toast_overlay
+                        .add_toast(adw::Toast::new(&message));
+                }
+            }
+        }));
+    }
+
+    fn append_member_rows(&self, members: Vec<tdlib::types::ChatMember>) {
         let Some(chat) = self.chat() else {
             return;
         };
         let session = chat.session_();
         let imp = self.imp();
-        let can_admin = self.current_user_can_admin();
+        let own_status = self.own_member_status();
         let own_user_id = session.me_().id();
-        let mut added = 0usize;
 
-        for member in members.into_iter().take(40) {
+        for member in members {
             let tdlib::enums::MessageSender::User(u) = member.member_id else {
                 continue;
             };
-            let user = session.user(u.user_id);
+            let Some(user) = session.try_user(u.user_id) else {
+                continue;
+            };
             let name = strings::user_display_name(&user, true);
-            let member_is_creator = matches!(
-                member.status,
-                tdlib::enums::ChatMemberStatus::Creator(_)
-            );
-            let member_is_admin = matches!(
-                member.status,
-                tdlib::enums::ChatMemberStatus::Administrator(_)
-            );
             // An admin's custom title is the member's tag now.
             let tag = member.tag.trim();
             let role = match &member.status {
@@ -601,15 +720,18 @@ impl ChatInfoWindow {
                     }));
                 }
             }));
-            if can_admin && !member_is_creator && user_id != own_user_id {
-                let admin_button = self.build_member_admin_button(&row, user_id, member_is_admin);
-                row.add_suffix(&admin_button);
+            if user_id != own_user_id {
+                let actions = own_status
+                    .as_ref()
+                    .map(|own| admin::member_actions(own, &member.status))
+                    .unwrap_or_default();
+                if actions.any() {
+                    let admin_button = self.build_member_admin_button(&row, user_id, &name, actions, &member.status);
+                    row.add_suffix(&admin_button);
+                }
             }
             imp.members_list.append(&row);
-            added += 1;
         }
-
-        imp.members_group.set_visible(added > 0);
     }
 
     pub(super) fn append_qr_code_row(&self, link_url: &str) {
@@ -742,6 +864,7 @@ impl ChatInfoWindow {
             chat_id,
             client_id,
             tdlib::enums::SearchMessagesFilter::PhotoAndVideo,
+            0,
             &self.imp().shared_media_list,
             &gettext("No shared photos or videos"),
         );
@@ -749,6 +872,7 @@ impl ChatInfoWindow {
             chat_id,
             client_id,
             tdlib::enums::SearchMessagesFilter::Document,
+            0,
             &self.imp().shared_files_list,
             &gettext("No shared documents"),
         );
@@ -756,6 +880,7 @@ impl ChatInfoWindow {
             chat_id,
             client_id,
             tdlib::enums::SearchMessagesFilter::Url,
+            0,
             &self.imp().shared_links_list,
             &gettext("No shared links"),
         );
@@ -766,6 +891,7 @@ impl ChatInfoWindow {
         chat_id: i64,
         client_id: i32,
         filter: tdlib::enums::SearchMessagesFilter,
+        from_message_id: i64,
         list_box: &gtk::ListBox,
         empty_text: &str,
     ) {
@@ -777,10 +903,10 @@ impl ChatInfoWindow {
                     None,
                     String::new(),
                     None,
-                    0,
+                    from_message_id,
                     0,
                     40,
-                    Some(filter),
+                    Some(filter.clone()),
                     client_id,
                 )
                 .await
@@ -788,7 +914,7 @@ impl ChatInfoWindow {
                 return;
             };
 
-            if found.messages.is_empty() {
+            if found.messages.is_empty() && from_message_id == 0 {
                 let row = adw::ActionRow::builder()
                     .title(utils::escape(&empty_str))
                     .sensitive(false)
@@ -829,6 +955,29 @@ impl ChatInfoWindow {
                     }
                 }));
                 list_box.append(&row);
+            }
+
+            // More results exist: offer the next page below the last row.
+            if found.next_from_message_id != 0 {
+                let next_from = found.next_from_message_id;
+                let more_row = adw::ActionRow::builder()
+                    .title(gettext("Show More"))
+                    .activatable(true)
+                    .build();
+                more_row.add_suffix(&gtk::Image::from_icon_name("view-more-symbolic"));
+                let empty_for_next = empty_str.clone();
+                more_row.connect_activated(clone!(@weak obj, @weak list_box => move |row| {
+                    list_box.remove(row);
+                    obj.load_filtered_messages(
+                        chat_id,
+                        client_id,
+                        filter.clone(),
+                        next_from,
+                        &list_box,
+                        &empty_for_next,
+                    );
+                }));
+                list_box.append(&more_row);
             }
         }));
     }
@@ -1051,3 +1200,25 @@ pub(super) fn show_demo_qr_dialog(parent: &gtk::Window, url: &str, _toast_overla
     ui::helpers::show_qr_modal(Some(parent), &gettext("Invite Link QR Code"), url, "invite_qr.png");
 }
 
+
+const MEMBER_PAGE_SIZE: i32 = 40;
+
+/// Where the member list comes from: a basic group sends them all with its full info, a
+/// supergroup is paged from the server.
+#[derive(Clone, Debug)]
+pub(super) enum MemberSource {
+    BasicGroup(Vec<tdlib::types::ChatMember>),
+    Supergroup(i64),
+}
+
+/// State of the paged, searchable member list.
+#[derive(Debug, Default)]
+pub(super) struct MemberPager {
+    source: Option<MemberSource>,
+    offset: i32,
+    query: String,
+    /// Bumped by every reload so an older answer is dropped.
+    seq: u64,
+    loading: bool,
+    wired: bool,
+}

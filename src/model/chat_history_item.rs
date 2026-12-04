@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use glib::prelude::*;
 use glib::subclass::prelude::*;
+use glib::subclass::Signal;
 use gtk::glib;
 
 use crate::model;
@@ -34,6 +35,13 @@ mod imp {
     }
 
     impl ObjectImpl for ChatHistoryItem {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            // A bound row keeps the same item when only its neighbours change, so GTK
+            // does not rebind it; this tells the row its cluster position changed.
+            SIGNALS.get_or_init(|| vec![Signal::builder("grouping-changed").build()])
+        }
+
         fn properties() -> &'static [glib::ParamSpec] {
             static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
             PROPERTIES.get_or_init(|| {
@@ -117,7 +125,9 @@ impl ChatHistoryItem {
     }
 
     pub(crate) fn set_grouped_with_older(&self, grouped: bool) {
-        self.imp().grouped_with_older.set(grouped);
+        if self.imp().grouped_with_older.replace(grouped) != grouped {
+            self.emit_by_name::<()>("grouping-changed", &[]);
+        }
     }
 
     pub(crate) fn grouped_with_newer(&self) -> bool {
@@ -125,7 +135,19 @@ impl ChatHistoryItem {
     }
 
     pub(crate) fn set_grouped_with_newer(&self, grouped: bool) {
-        self.imp().grouped_with_newer.set(grouped);
+        if self.imp().grouped_with_newer.replace(grouped) != grouped {
+            self.emit_by_name::<()>("grouping-changed", &[]);
+        }
+    }
+
+    pub(crate) fn connect_grouping_changed<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("grouping-changed", true, move |values| {
+            f(&values[0].get::<Self>().unwrap());
+            None
+        })
     }
 
     /// Marks this item as a freshly sent/received message that should play its

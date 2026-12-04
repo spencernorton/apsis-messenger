@@ -12,6 +12,8 @@ use gtk::glib;
 use crate::model;
 use crate::utils;
 
+use super::LottieAnimation;
+
 /// Decoders that emoji drawn inside text (`set_inline`) may hold in the whole app at one
 /// time. Every emoji has one of its own, except video emoji, which share one player per
 /// file. An emoji that finds no place keeps its fallback until a place frees up.
@@ -187,7 +189,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Sticker {
-        const NAME: &'static str = "PaplSticker";
+        const NAME: &'static str = "ApsisSticker";
         type Type = super::Sticker;
         type ParentType = gtk::Widget;
     }
@@ -684,7 +686,7 @@ impl Sticker {
         let imp = self.imp();
         imp.paused_by_visibility.set(true);
         if let Some(child) = &*imp.child.borrow() {
-            if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
+            if let Some(animation) = child.downcast_ref::<LottieAnimation>() {
                 if animation.is_playing() {
                     animation.pause();
                 }
@@ -716,7 +718,7 @@ impl Sticker {
             imp.want_play.set(true);
             if imp.shared_video_key.borrow().is_none() {
                 if let Some(child) = &*imp.child.borrow() {
-                    if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
+                    if let Some(animation) = child.downcast_ref::<LottieAnimation>() {
                         if !animation.is_playing() {
                             animation.set_property("progress", 0.0_f64);
                         }
@@ -767,7 +769,7 @@ impl Sticker {
         }
 
         if let Some(child) = &*imp.child.borrow() {
-            if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
+            if let Some(animation) = child.downcast_ref::<LottieAnimation>() {
                 if should_run {
                     imp.paused_by_visibility.set(false);
                     if !animation.is_playing() {
@@ -807,7 +809,7 @@ impl Sticker {
         imp.want_play.set(true);
         if imp.shared_video_key.borrow().is_none() {
             if let Some(child) = &*imp.child.borrow() {
-                if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
+                if let Some(animation) = child.downcast_ref::<LottieAnimation>() {
                     if !animation.is_playing() && !imp.looped.get() {
                         animation.set_property("progress", 0.0_f64);
                     }
@@ -837,7 +839,7 @@ impl Sticker {
 
     pub(crate) fn qa_is_animating(&self) -> bool {
         self.imp().child.borrow().as_ref().is_some_and(|child| {
-            if let Some(animation) = child.downcast_ref::<rlt::Animation>() {
+            if let Some(animation) = child.downcast_ref::<LottieAnimation>() {
                 animation.is_playing()
             } else if let Some(media) = child
                 .downcast_ref::<gtk::Picture>()
@@ -872,7 +874,7 @@ impl Sticker {
         let mut shared_key: Option<(String, bool)> = None;
         let widget: gtk::Widget = match format {
             tdlib::enums::StickerFormat::Tgs => {
-                let animation = rlt::Animation::from_filename(&path);
+                let animation = LottieAnimation::from_filename(&path);
                 animation.set_loop(looped);
                 animation.use_cache(looped);
                 animation.upcast()
@@ -958,7 +960,7 @@ impl Sticker {
                 }
             }
         };
-        if let Some(animation) = widget.downcast_ref::<rlt::Animation>() {
+        if let Some(animation) = widget.downcast_ref::<LottieAnimation>() {
             animation.connect_notify_local(Some("playing"), move |a, _| {
                 if !a.is_playing() {
                     done();

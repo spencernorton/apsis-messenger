@@ -173,11 +173,12 @@ impl ChatFolderList {
                     self.delegate_items_changed(old_position as u32, 1, 0);
 
                     let mut order = imp.list.borrow_mut();
-                    order.insert(position as usize, chat_list.clone());
+                    let new_position = (position as usize).min(order.len());
+                    order.insert(new_position, chat_list.clone());
 
                     drop(order);
 
-                    self.delegate_items_changed(position, 0, 1);
+                    self.delegate_items_changed(new_position as u32, 0, 1);
                 }
 
                 chat_list
@@ -217,32 +218,29 @@ impl ChatFolderList {
         if let tdlib::enums::Update::ChatFolders(update) = update {
             let imp = self.imp();
 
-            let mut order = self.imp().list.borrow_mut();
-
-            let mut removed_positions = Vec::new();
-            order
+            // Remove the folders that are gone, highest index first so that the indices
+            // still to be removed stay valid, announcing each removal on its own.
+            let old_ids = self
+                .imp()
+                .list
+                .borrow()
                 .iter()
-                .map(|chat_list| chat_list.list_type().chat_folder_id().unwrap())
-                .collect::<Vec<_>>()
+                .filter_map(|chat_list| chat_list.list_type().chat_folder_id())
+                .collect::<Vec<_>>();
+            let new_ids = update
+                .chat_folders
                 .iter()
-                .enumerate()
-                .for_each(|(position, old_id)| {
-                    if !update
-                        .chat_folders
-                        .iter()
-                        .map(|info| info.id)
-                        .any(|new_id| &new_id == old_id)
-                    {
-                        order.remove(position);
-                        removed_positions.push(position);
-                    }
-                });
-
-            drop(order);
-
-            removed_positions.into_iter().for_each(|position| {
-                self.delegate_items_changed(position as u32, 1, 0);
-            });
+                .map(|info| info.id)
+                .collect::<Vec<_>>();
+            for position in removed_folder_positions(&old_ids, &new_ids) {
+                let removed = {
+                    let mut order = self.imp().list.borrow_mut();
+                    (position < order.len()).then(|| order.remove(position))
+                };
+                if removed.is_some() {
+                    self.delegate_items_changed(position as u32, 1, 0);
+                }
+            }
 
             update
                 .chat_folders
@@ -257,5 +255,43 @@ impl ChatFolderList {
 
             imp.set_main_chat_list_position(update.main_chat_list_position);
         }
+    }
+}
+
+/// The positions in `old_ids` of the folders that are not in `new_ids`, highest first.
+fn removed_folder_positions(old_ids: &[ChatFolderId], new_ids: &[ChatFolderId]) -> Vec<usize> {
+    old_ids
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| !new_ids.contains(id))
+        .map(|(position, _)| position)
+        .rev()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Applies the removals the way `handle_update` does and returns what is left.
+    fn apply(old: &[i32], new: &[i32]) -> Vec<i32> {
+        let mut list = old.to_vec();
+        for position in removed_folder_positions(old, new) {
+            list.remove(position);
+        }
+        list
+    }
+
+    #[test]
+    fn removes_several_folders_without_stale_indices() {
+        assert_eq!(apply(&[1, 2, 3, 4, 5], &[2, 4]), vec![2, 4]);
+        assert_eq!(apply(&[1, 2, 3, 4], &[]), Vec::<i32>::new());
+        assert_eq!(apply(&[1, 2, 3], &[3, 2, 1]), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn positions_are_descending() {
+        assert_eq!(removed_folder_positions(&[1, 2, 3, 4], &[2]), vec![3, 2, 0]);
+        assert!(removed_folder_positions(&[1, 2], &[1, 2, 3]).is_empty());
     }
 }

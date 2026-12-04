@@ -50,7 +50,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ChatArt {
-        const NAME: &'static str = "PaplChatArt";
+        const NAME: &'static str = "ApsisChatArt";
         type Type = super::ChatArt;
         type ParentType = adw::Bin;
     }
@@ -122,7 +122,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for FrostBin {
-        const NAME: &'static str = "PaplFrostBin";
+        const NAME: &'static str = "ApsisFrostBin";
         type Type = super::FrostBin;
         type ParentType = adw::Bin;
     }

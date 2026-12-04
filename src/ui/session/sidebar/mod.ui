@@ -52,7 +52,24 @@
     </section>
   </menu>
 
-  <template class="PaplSidebar" parent="GtkWidget">
+  <menu id="compose_menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">New _Message…</attribute>
+        <attribute name="action">session.new-message</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">New _Secret Chat…</attribute>
+        <attribute name="action">session.new-secret-chat</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">New _Group / Channel…</attribute>
+        <attribute name="action">sidebar.new-group-channel</attribute>
+      </item>
+    </section>
+  </menu>
+
+  <template class="ApsisSidebar" parent="GtkWidget">
     <property name="layout-manager">
       <object class="GtkBinLayout"/>
     </property>
@@ -85,11 +102,11 @@
                             </accessibility>
 
                             <child>
-                              <object class="PaplAvatar">
+                              <object class="ApsisAvatar">
                                 <property name="size">24</property>
                                 <binding name="item">
                                   <lookup name="me" type="ClientStateSession">
-                                    <lookup name="session">PaplSidebar</lookup>
+                                    <lookup name="session">ApsisSidebar</lookup>
                                   </lookup>
                                 </binding>
                               </object>
@@ -247,6 +264,17 @@
                         </child>
 
                         <child type="start">
+                          <object class="GtkMenuButton" id="compose_button">
+                            <property name="icon-name">document-edit-symbolic</property>
+                            <property name="menu-model">compose_menu</property>
+                            <property name="tooltip-text" translatable="yes">New Message, Secret Chat or Group</property>
+                            <accessibility>
+                              <property name="label" translatable="yes">Compose</property>
+                            </accessibility>
+                          </object>
+                        </child>
+
+                        <child type="start">
                           <object class="GtkButton">
                             <property name="action-name">sidebar.start-search</property>
                             <property name="icon-name">system-search-symbolic</property>
@@ -261,7 +289,7 @@
                     </child>
 
                     <child type="overlay">
-                      <object class="PaplSnow" id="snow">
+                      <object class="ApsisSnow" id="snow">
                         <property name="sensitive">False</property>
                       </object>
                     </child>
@@ -270,10 +298,10 @@
                 </child>
 
                 <child type="top">
-                  <object class="PaplSidebarChatFolderBar" id="folder_bar">
+                  <object class="ApsisSidebarChatFolderBar" id="folder_bar">
                     <binding name="chat-folder-list">
                       <lookup name="chat-folder-list" type="ClientStateSession">
-                        <lookup name="session">PaplSidebar</lookup>
+                        <lookup name="session">ApsisSidebar</lookup>
                       </lookup>
                     </binding>
 
@@ -286,12 +314,12 @@
                     <property name="hscrollbar-policy">never</property>
 
                     <child>
-                      <object class="PaplSidebarChatList">
+                      <object class="ApsisSidebarChatList">
                         <binding name="chat-list">
                           <lookup name="selected-chat-list">folder_bar</lookup>
                         </binding>
-                        <property name="selected-chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
-                        <property name="compact" bind-source="PaplSidebar" bind-property="compact" bind-flags="sync-create"/>
+                        <property name="selected-chat" bind-source="ApsisSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
+                        <property name="compact" bind-source="ApsisSidebar" bind-property="compact" bind-flags="sync-create"/>
                       </object>
                     </child>
 
@@ -310,9 +338,9 @@
             <property name="title" translatable="yes">Search</property>
 
             <child>
-              <object class="PaplSidebarSearch" id="search">
+              <object class="ApsisSidebarSearch" id="search">
                 <binding name="session">
-                  <lookup name="session">PaplSidebar</lookup>
+                  <lookup name="session">ApsisSidebar</lookup>
                 </binding>
                 <signal name="close" handler="close_search" swapped="true"/>
               </object>
@@ -327,11 +355,11 @@
             <property name="title" translatable="yes">Sessions</property>
 
             <child>
-              <object class="PaplSessionSwitcher">
+              <object class="ApsisSessionSwitcher">
                 <binding name="client-manager">
                   <lookup name="client-manager" type="Client">
                     <lookup name="client" type="ClientStateSession">
-                      <lookup name="session">PaplSidebar</lookup>
+                      <lookup name="session">ApsisSidebar</lookup>
                     </lookup>
                   </lookup>
                 </binding>
@@ -359,14 +387,14 @@
                     <property name="hscrollbar-policy">never</property>
 
                     <child>
-                      <object class="PaplSidebarChatList">
+                      <object class="ApsisSidebarChatList">
                         <binding name="chat-list">
                           <lookup name="archive-chat-list" type="ClientStateSession">
-                            <lookup name="session">PaplSidebar</lookup>
+                            <lookup name="session">ApsisSidebar</lookup>
                           </lookup>
                         </binding>
-                        <property name="selected-chat" bind-source="PaplSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
-                        <property name="compact" bind-source="PaplSidebar" bind-property="compact" bind-flags="sync-create"/>
+                        <property name="selected-chat" bind-source="ApsisSidebar" bind-property="selected-chat" bind-flags="sync-create|bidirectional"/>
+                        <property name="compact" bind-source="ApsisSidebar" bind-property="compact" bind-flags="sync-create"/>
                       </object>
                     </child>
 

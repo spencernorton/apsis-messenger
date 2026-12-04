@@ -23,17 +23,20 @@
       <stop offset="100%" stop-color="#FD8024" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <!-- GNOME HIG rounded squircle base -->
-  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
-  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="25.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
-  <!-- Elliptical orbital apsis track -->
-  <ellipse cx="64" cy="66" rx="45" ry="23" transform="rotate(-28 64 66)" fill="none" stroke="url(#orbit)" stroke-width="3.25" stroke-linecap="round"/>
-  <!-- Glowing apsis orbital point -->
-  <circle cx="98" cy="40" r="13" fill="url(#apsis-glow)"/>
-  <circle cx="98" cy="40" r="5.5" fill="#FD8024"/>
-  <circle cx="96.5" cy="38.5" r="1.8" fill="#FFF3E6" opacity="0.85"/>
-  <!-- Stylized geometric message dart poised along the orbit -->
-  <path d="M27 63.5 L88 37.5 C90.6 36.4 93 38.9 91.8 41.5 L67.8 93.8 C66.6 96.4 62.9 96.4 61.7 93.8 L51.4 72.1 L27.6 69.2 C24.7 68.8 24.3 64.7 27 63.5 Z" fill="url(#wing-top)"/>
-  <path d="M91.4 39.0 C92.3 39.7 92.3 40.6 91.8 41.5 L67.8 93.8 C66.6 96.4 62.9 96.4 61.7 93.8 L51.4 72.1 Z" fill="url(#wing-fold)"/>
-  <path d="M90.5 39.2 L51.4 72.1 L42.5 71.0 Z" fill="#1D4ED8" opacity="0.28"/>
+  <!-- Scale the artwork so the squircle fills ~97% of the canvas (was 87.5%), matching the other dock icons -->
+  <g transform="translate(64 64) scale(1.107) translate(-64 -64)">
+    <!-- GNOME HIG rounded squircle base -->
+    <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+    <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="25.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+    <!-- Elliptical orbital apsis track -->
+    <ellipse cx="64" cy="66" rx="45" ry="23" transform="rotate(-28 64 66)" fill="none" stroke="url(#orbit)" stroke-width="3.25" stroke-linecap="round"/>
+    <!-- Glowing apsis orbital point -->
+    <circle cx="98" cy="40" r="13" fill="url(#apsis-glow)"/>
+    <circle cx="98" cy="40" r="5.5" fill="#FD8024"/>
+    <circle cx="96.5" cy="38.5" r="1.8" fill="#FFF3E6" opacity="0.85"/>
+    <!-- Stylized geometric message dart poised along the orbit -->
+    <path d="M27 63.5 L88 37.5 C90.6 36.4 93 38.9 91.8 41.5 L67.8 93.8 C66.6 96.4 62.9 96.4 61.7 93.8 L51.4 72.1 L27.6 69.2 C24.7 68.8 24.3 64.7 27 63.5 Z" fill="url(#wing-top)"/>
+    <path d="M91.4 39.0 C92.3 39.7 92.3 40.6 91.8 41.5 L67.8 93.8 C66.6 96.4 62.9 96.4 61.7 93.8 L51.4 72.1 Z" fill="url(#wing-fold)"/>
+    <path d="M90.5 39.2 L51.4 72.1 L42.5 71.0 Z" fill="#1D4ED8" opacity="0.28"/>
+  </g>
 </svg>

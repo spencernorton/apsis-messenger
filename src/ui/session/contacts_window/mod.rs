@@ -55,9 +55,10 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for ContactsWindow {
-        const NAME: &'static str = "PaplContactsWindow";
+        const NAME: &'static str = "ApsisContactsWindow";
         type Type = super::ContactsWindow;
-        type ParentType = adw::Window;
+        /// An in-window dialog: it animates in and becomes a bottom sheet on narrow windows.
+        type ParentType = adw::Dialog;
 
         fn class_init(klass: &mut Self::Class) {
             klass.bind_template();
@@ -137,8 +138,7 @@ mod imp {
     }
 
     impl WidgetImpl for ContactsWindow {}
-    impl WindowImpl for ContactsWindow {}
-    impl AdwWindowImpl for ContactsWindow {}
+    impl AdwDialogImpl for ContactsWindow {}
 
     #[gtk::template_callbacks]
     impl ContactsWindow {
@@ -167,14 +167,13 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct ContactsWindow(ObjectSubclass<imp::ContactsWindow>)
-        @extends gtk::Widget, gtk::Window, adw::Window;
+        @extends gtk::Widget, adw::Dialog;
 }
 
 impl ContactsWindow {
-    pub(crate) fn new(parent: Option<&gtk::Window>, session: ui::Session) -> Self {
-        let obj: Self = glib::Object::builder()
-            .property("transient-for", parent)
-            .build();
+    /// Shown with `present(Some(parent))`.
+    pub(crate) fn new(session: ui::Session) -> Self {
+        let obj: Self = glib::Object::new();
 
         obj.imp().session.set(session).unwrap();
 
@@ -185,13 +184,19 @@ impl ContactsWindow {
         obj
     }
 
+    /// The contacts the picker shows, once `getContacts` answered (QA).
+    pub(crate) fn loaded_contacts(&self) -> Option<gio::ListStore> {
+        self.imp().contacts.borrow().clone()
+    }
+
     fn model_session(&self) -> Option<model::ClientStateSession> {
         self.imp().session.get().and_then(|s| s.model())
     }
 
-    async fn fetch_contacts(&self) {
+    /// Reloads the contact list; false when it could not be loaded.
+    async fn fetch_contacts(&self) -> bool {
         let Some(session) = self.model_session() else {
-            return;
+            return false;
         };
 
         match session.fetch_contacts().await {
@@ -201,19 +206,23 @@ impl ContactsWindow {
 
                 self.imp().filter_model.set_model(Some(&list));
                 self.imp().contacts.replace(Some(list));
+                true
             }
             Err(e) => {
-                log::warn!("Error fetching contacts: {:?}", e)
+                log::warn!("Error fetching contacts: {:?}", e);
+                false
             }
         }
     }
 
     fn refresh_contacts(&self) {
         utils::spawn(clone!(@weak self as obj => async move {
-            obj.fetch_contacts().await;
-            obj.imp()
-                .toast_overlay
-                .add_toast(adw::Toast::new(&gettext("Contacts refreshed")));
+            let ok = obj.fetch_contacts().await;
+            obj.imp().toast_overlay.add_toast(adw::Toast::new(&if ok {
+                gettext("Contacts refreshed")
+            } else {
+                gettext("Could not refresh contacts")
+            }));
         }));
     }
 
@@ -242,8 +251,8 @@ impl ContactsWindow {
                 "{name} will be removed from your Telegram contacts.",
                 &[("name", &user_name)],
             ))
-            .transient_for(self)
             .build();
+        dialog.set_transient_for(self.host_window().as_ref());
         dialog.add_responses(&[
             ("cancel", &gettext("_Cancel")),
             ("remove", &gettext("_Remove")),
@@ -298,9 +307,9 @@ impl ContactsWindow {
         let dialog = adw::Window::builder()
             .title(gettext("Add Contact"))
             .modal(true)
-            .transient_for(self)
             .default_width(420)
             .build();
+        dialog.set_transient_for(self.host_window().as_ref());
 
         let toast_overlay = adw::ToastOverlay::new();
         let toolbar_view = adw::ToolbarView::new();
@@ -463,6 +472,20 @@ impl ContactsWindow {
         dialog.add_controller(key_controller);
         dialog.present();
         first_row.grab_focus();
+    }
+
+    /// Used to pick someone to write to (New Message, New Secret Chat): only the list,
+    /// search and refresh; managing contacts stays in the Contacts dialog.
+    pub(crate) fn set_picker(&self, title: &str) {
+        let imp = self.imp();
+        self.set_title(title);
+        imp.add_button.set_visible(false);
+        imp.remove_button.set_visible(false);
+    }
+
+    /// The window this dialog is shown in (nested windows are transient for it).
+    fn host_window(&self) -> Option<gtk::Window> {
+        self.root().and_downcast::<gtk::Window>()
     }
 
     pub(crate) fn connect_contact_activated<F: Fn(&Self, i64) + 'static>(

@@ -28,7 +28,7 @@ override_dh_auto_build:
 	ninja -C $(MESON_BUILD)
 
 override_dh_auto_test:
-	meson test -C $(MESON_BUILD) validate-desktop validate-gschema
+	meson test -C $(MESON_BUILD) validate-desktop validate-gschema validate-appdata
 
 override_dh_auto_install:
 	meson install --no-rebuild -C $(MESON_BUILD) --destdir $(CURDIR)/debian/apsis-messenger
@@ -36,6 +36,9 @@ override_dh_auto_install:
 	install -m 0644 $(PRIVATE_GTK_DIR)/libgtk-4.so.1.2200.4 $(STAGE_LIB)/libgtk-4.so.1.2200.4
 	ln -sf libgtk-4.so.1.2200.4 $(STAGE_LIB)/libgtk-4.so.1
 	install -m 0644 $(TDLIB_PREFIX)/lib/libtdjson.so.1.8.71 $(STAGE_LIB)/libtdjson.so.1.8.71
+	# Copyright and licence notices of the Rust crates linked into the binary.
+	python3 scripts/third-party-licenses.py --offline \
+		--out $(CURDIR)/debian/apsis-messenger/usr/share/doc/apsis-messenger/third-party-crates.txt
 
 override_dh_makeshlibs:
 	dh_makeshlibs -X$(PRIVATE_LIBDIR)

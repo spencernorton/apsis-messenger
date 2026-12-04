@@ -1,6 +1,6 @@
 [package]
 name = "apsis-messenger"
-version = "0.22.1"
+version = "0.25.1"
 license = "GPL-3.0-or-later"
 authors = ["Spencer Norton", "Marco Melorio", "Marcus Behrendt"]
 edition = "2021"
@@ -15,7 +15,8 @@ base64 = "0.22"
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 ctr = "0.9"
 futures = { version = "0.3", default-features = false }
-gettext-rs = { version = "0.7", features = ["gettext-system"] }
+gettext-rs = { version = "0.8", features = ["gettext-system"] }
+flate2 = "1"
 gstreamer = "0.22"
 gstreamer-app = "0.22"
 gstreamer-sdp = "0.22"
@@ -24,12 +25,12 @@ gstreamer-webrtc = "0.22"
 gtk = { version = "0.8", package = "gtk4", features = ["gnome_45", "blueprint"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 indexmap = "2"
+libc = "0.2"
 locale_config = "0.3"
 log = "0.4"
-ori = { git = "https://github.com/paper-plane-developers/origami.git", tag="v0.8.1", package = "origami" }
 pretty_env_logger = "0.5"
 qrcode-generator = { version = "4", default-features = false }
-rlt = { package = "gtk-rlottie", git = "https://github.com/paper-plane-developers/gtk-rlottie-rs.git", tag = "v0.8.1" }
+rlottie = "0.5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde_json = "1"

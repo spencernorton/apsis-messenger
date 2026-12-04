@@ -1,6 +1,8 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::hash::Hasher;
 
@@ -148,7 +150,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for InlineThread {
-        const NAME: &'static str = "PaplInlineThread";
+        const NAME: &'static str = "ApsisInlineThread";
         type Type = super::InlineThread;
         type ParentType = gtk::Widget;
     }
@@ -359,6 +361,7 @@ impl InlineThread {
         let spine_count = gtk::Label::builder()
             .xalign(0.0)
             .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         spine_count.add_css_class("inline-thread-count");
         toggle_inner.append(&spine_count);
@@ -383,6 +386,7 @@ impl InlineThread {
             .xalign(1.0)
             .hexpand(true)
             .single_line_mode(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .visible(false)
             .build();
         spine_last_time.add_css_class("inline-spine-last-time");
@@ -405,8 +409,11 @@ impl InlineThread {
             .build();
         quick_reply_bar.add_css_class("inline-quick-reply");
 
+        // A small minimum: the default (about 150 px) widened every message row
+        // with a thread, and so the narrowest the window could go.
         let reply_entry = gtk::Entry::builder()
             .hexpand(true)
+            .width_chars(4)
             .placeholder_text(gettext("Reply in this thread…"))
             .has_frame(false)
             .build();
@@ -662,8 +669,8 @@ impl InlineThread {
                 .iter()
                 .take(3)
                 .map(|sender| match sender {
-                    tdlib::enums::MessageSender::User(u) => session.user(u.user_id).upcast(),
-                    tdlib::enums::MessageSender::Chat(c) => session.chat(c.chat_id).upcast(),
+                    tdlib::enums::MessageSender::User(u) => model::user_or_placeholder(&session, u.user_id).upcast(),
+                    tdlib::enums::MessageSender::Chat(c) => model::chat_or_placeholder(&session, c.chat_id).upcast(),
                 })
                 .collect();
             if let Some(b) = imp.collapsed_avatars.borrow().as_ref() {
@@ -799,7 +806,7 @@ impl InlineThread {
                 root_message_id,
             }));
 
-            let thread_chat = session.chat(thread_chat_id);
+            let thread_chat = model::chat_or_placeholder(&session, thread_chat_id);
             let fetched: Vec<model::Message> = if has_server_thread {
                 match tdlib::functions::get_message_thread_history(
                     thread_chat_id,
@@ -830,6 +837,29 @@ impl InlineThread {
                 obj.chat_history()
                     .map(|h| h.local_reply_chain_for(root_message_id))
                     .unwrap_or_default()
+            };
+
+            // The server thread is this message's own only for a channel post (its
+            // comments) or a message that starts the thread. A message inside a forum topic
+            // or inside another message's thread belongs to that topic or thread, whose
+            // history is everything posted there before and around it: show only the
+            // messages that answer this one, directly or through other replies.
+            let thread_is_own =
+                has_server_thread && (thread_chat_id != chat_id || thread_id == root_message_id);
+            let fetched = if has_server_thread && !thread_is_own {
+                let mut candidates = fetched;
+                for local in obj
+                    .chat_history()
+                    .map(|h| h.local_reply_chain_for(root_message_id))
+                    .unwrap_or_default()
+                {
+                    if !candidates.iter().any(|m| m.id() == local.id()) {
+                        candidates.push(local);
+                    }
+                }
+                replies_to_resolving_ancestors(root_message_id, chat_id, client_id, candidates).await
+            } else {
+                fetched
             };
 
             if obj.imp().load_seq.get() != seq {
@@ -1166,8 +1196,141 @@ fn build_sub_bubble_widget(
     bubble
 }
 
+/// The id of the message `message` replies to in the same chat, if any.
+fn replied_message_id(message: &model::Message, chat_id: i64) -> Option<i64> {
+    message.reply_to().and_then(|r| match r.0 {
+        tdlib::enums::MessageReplyTo::Message(ref m) if m.chat_id == chat_id && m.message_id != 0 => {
+            Some(m.message_id)
+        }
+        _ => None,
+    })
+}
+
+/// At most this many ancestors are fetched to tell whether thread messages answer a message.
+const MAX_ANCESTOR_FETCHES: usize = 40;
+
+/// Splits `candidates` by whether their reply chain reaches `root`, using `parents` (a known
+/// message's id → the id it replies to in the same chat). Returns the ids that answer `root`
+/// and the unknown ancestors that must be fetched to decide the rest. A reply is always newer
+/// (a larger id) than what it answers, so a chain that passes below `root` cannot reach it and
+/// needs nothing fetched.
+fn classify_replies(
+    root: i64,
+    candidates: &[i64],
+    parents: &HashMap<i64, Option<i64>>,
+) -> (HashSet<i64>, HashSet<i64>) {
+    let mut accepted = HashSet::new();
+    let mut missing = HashSet::new();
+    for &id in candidates {
+        let mut current = id;
+        // Bounded walk: ids strictly decrease along a chain.
+        for _ in 0..=candidates.len() + MAX_ANCESTOR_FETCHES {
+            match parents.get(&current) {
+                None => {
+                    missing.insert(current);
+                    break;
+                }
+                Some(None) => break,
+                Some(Some(parent)) if *parent == root => {
+                    accepted.insert(id);
+                    break;
+                }
+                Some(Some(parent)) if *parent < root || *parent >= current => break,
+                Some(Some(parent)) => current = *parent,
+            }
+        }
+    }
+    (accepted, missing)
+}
+
+/// The id a TDLib message replies to in the same chat, if any.
+fn td_replied_message_id(message: &tdlib::types::Message, chat_id: i64) -> Option<i64> {
+    match &message.reply_to {
+        Some(tdlib::enums::MessageReplyTo::Message(m)) if m.chat_id == chat_id && m.message_id != 0 => {
+            Some(m.message_id)
+        }
+        _ => None,
+    }
+}
+
+/// The messages that answer `root`, oldest first. Intermediate replies that are not among
+/// `messages` (older than the fetched page) are looked up, so a nested reply is never dropped
+/// only because the reply it answers was not loaded.
+async fn replies_to_resolving_ancestors(
+    root: i64,
+    chat_id: i64,
+    client_id: i32,
+    messages: Vec<model::Message>,
+) -> Vec<model::Message> {
+    let ids: Vec<i64> = messages.iter().map(model::Message::id).collect();
+    let mut parents: HashMap<i64, Option<i64>> = messages
+        .iter()
+        .map(|m| (m.id(), replied_message_id(m, chat_id)))
+        .collect();
+    let mut fetched = 0;
+    loop {
+        let (_, missing) = classify_replies(root, &ids, &parents);
+        if missing.is_empty() || fetched >= MAX_ANCESTOR_FETCHES {
+            break;
+        }
+        for id in missing {
+            if fetched >= MAX_ANCESTOR_FETCHES {
+                break;
+            }
+            fetched += 1;
+            // A message that cannot be read (deleted) ends its chain.
+            let parent = match tdlib::functions::get_message(chat_id, id, client_id).await {
+                Ok(tdlib::enums::Message::Message(m)) => td_replied_message_id(&m, chat_id),
+                Err(_) => None,
+            };
+            parents.insert(id, parent);
+        }
+    }
+    let (keep, _) = classify_replies(root, &ids, &parents);
+    let mut replies: Vec<model::Message> =
+        messages.into_iter().filter(|m| keep.contains(&m.id())).collect();
+    replies.sort_unstable_by_key(model::Message::id);
+    replies
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn replies_to_a_message_inside_a_topic_are_only_its_answers() {
+        // A topic: 10 is the expanded message; 11 answers it, 12 answers 11, 13 answers an
+        // older message, 14 answers 13, 9 came before it all.
+        let parents: HashMap<i64, Option<i64>> = [
+            (9, None),
+            (11, Some(10)),
+            (12, Some(11)),
+            (13, Some(5)),
+            (14, Some(13)),
+            (15, Some(12)),
+        ]
+        .into_iter()
+        .collect();
+        let ids = [9, 11, 12, 13, 14, 15];
+        let (accepted, missing) = classify_replies(10, &ids, &parents);
+        let mut accepted: Vec<i64> = accepted.into_iter().collect();
+        accepted.sort_unstable();
+        assert_eq!(accepted, vec![11, 12, 15]);
+        // 13's chain passes below the root: nothing to fetch for it.
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn a_nested_reply_whose_parent_is_not_loaded_asks_for_that_parent() {
+        // root 10 → 20 (not loaded) → 30 (fetched): 20 must be looked up, not 30 dropped.
+        let mut parents: HashMap<i64, Option<i64>> = [(30, Some(20))].into_iter().collect();
+        let (accepted, missing) = classify_replies(10, &[30], &parents);
+        assert!(accepted.is_empty());
+        assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec![20]);
+        parents.insert(20, Some(10));
+        let (accepted, missing) = classify_replies(10, &[30], &parents);
+        assert_eq!(accepted.into_iter().collect::<Vec<_>>(), vec![30]);
+        assert!(missing.is_empty());
+    }
     use super::*;
 
     #[test]

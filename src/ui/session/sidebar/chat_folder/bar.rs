@@ -30,7 +30,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Bar {
-        const NAME: &'static str = "PaplSidebarChatFolderBar";
+        const NAME: &'static str = "ApsisSidebarChatFolderBar";
         type Type = super::Bar;
         type ParentType = gtk::Widget;
 

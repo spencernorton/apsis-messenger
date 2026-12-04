@@ -146,6 +146,7 @@ impl Encoder {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        crate::media_probe::die_with_parent(&mut cmd);
         cmd
     }
 }
@@ -249,7 +250,13 @@ fn video_args(enc: &Encoder, spec: &Spec) -> Vec<OsString> {
 
 fn transcode_args(enc: &Encoder, input: &Path, output: &Path, spec: &Spec) -> Vec<OsString> {
     let mut a = base_args(enc);
-    a.extend([os("-y"), os("-i"), input.as_os_str().to_owned()]);
+    a.extend([
+        os("-y"),
+        os("-protocol_whitelist"),
+        os("file"),
+        os("-i"),
+        crate::media_probe::ffmpeg_file_arg(input),
+    ]);
     a.extend(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"].iter().map(|s| os(s)));
     a.extend(video_args(enc, spec));
     a.extend(
@@ -426,18 +433,37 @@ fn run_ffmpeg(
             }
         }
     });
+    // Keep reading after the first 16 KiB: a full pipe would stall ffmpeg.
     let err_thread = std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(err) = stderr {
-            let _ = err.take(16 * 1024).read_to_string(&mut text);
+        let mut tail: Vec<u8> = Vec::new();
+        if let Some(mut err) = stderr {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > 16 * 1024 {
+                    tail.drain(..tail.len() - 8 * 1024);
+                }
+            }
         }
-        text
+        String::from_utf8_lossy(&tail).into_owned()
     });
 
+    // A wedged encoder must not hold the send flow forever.
+    let deadline = std::time::Instant::now()
+        + Duration::from_secs_f64((duration.max(1.0) * 8.0).clamp(300.0, 4.0 * 3600.0));
     let mut cancelled = false;
+    let mut timed_out = false;
     loop {
         if cancel.is_cancelled() {
             cancelled = true;
+            let _ = child.kill();
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            timed_out = true;
             let _ = child.kill();
             break;
         }
@@ -458,6 +484,10 @@ fn run_ffmpeg(
     if cancelled {
         let _ = std::fs::remove_file(output);
         return Err(Error::Cancelled);
+    }
+    if timed_out {
+        let _ = std::fs::remove_file(output);
+        return Err(Error::Failed("ffmpeg timed out".to_string()));
     }
     match status {
         Ok(s) if s.success() => Ok(()),
@@ -550,27 +580,23 @@ fn parse_probe(value: &serde_json::Value) -> Option<SourceInfo> {
 
 /// Displayed size, frame rate and duration of the first video stream.
 pub(crate) fn probe_source(path: &Path) -> Option<SourceInfo> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=width,height,r_frame_rate,duration:stream_side_data=rotation:stream_tags=rotate:format=duration",
-            "-of",
-            "json",
-        ])
-        .arg("-i")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_probe(&serde_json::from_slice(&output.stdout).ok()?)
+    let mut cmd = Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "quiet",
+        "-protocol_whitelist",
+        "file",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,r_frame_rate,duration:stream_side_data=rotation:stream_tags=rotate:format=duration",
+        "-of",
+        "json",
+        "-i",
+    ])
+    .arg(crate::media_probe::ffmpeg_file_arg(path));
+    let stdout = crate::media_probe::run_bounded(cmd, Duration::from_secs(20), 1024 * 1024)?;
+    parse_probe(&serde_json::from_slice(&stdout).ok()?)
 }
 
 #[cfg(test)]
@@ -636,7 +662,7 @@ mod tests {
         };
 
         let sw = render(Backend::Software, None);
-        assert!(has_seq(&sw, &["-i", "/tmp/in put; rm -rf.mp4"]), "path stays one argv entry");
+        assert!(has_seq(&sw, &["-i", "file:/tmp/in put; rm -rf.mp4"]), "path stays one argv entry, as a file");
         assert!(has_seq(&sw, &["-c:v", "libx264"]) && has_seq(&sw, &["-crf", "23"]));
         assert!(has_seq(&sw, &["-vf", "scale=1280:720:flags=bicubic,fps=60,format=yuv420p"]));
         assert!(has_seq(&sw, &["-c:a", "aac"]) && has_seq(&sw, &["-movflags", "+faststart"]));

@@ -13,6 +13,8 @@ pub(crate) mod adapt;
 pub(crate) mod crypto;
 pub(crate) mod engine;
 pub(crate) mod ringtone;
+pub(crate) mod route;
+pub(crate) mod screencast;
 pub(crate) mod signaling;
 
 /// Runs the call-stack self-checks used by the headless `--smoke-test`

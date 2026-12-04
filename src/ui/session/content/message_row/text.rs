@@ -28,7 +28,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageText {
-        const NAME: &'static str = "PaplMessageText";
+        const NAME: &'static str = "ApsisMessageText";
         type Type = super::MessageText;
         type ParentType = ui::MessageBase;
 
@@ -210,6 +210,7 @@ impl ui::MessageBaseExt for MessageText {
                                         chat_id,
                                         msg.id(),
                                         &lang,
+                                        &mt.text.text,
                                     ) {
                                         if cached.trim() != mt.text.text.trim() {
                                             return format!(
@@ -238,14 +239,50 @@ impl ui::MessageBaseExt for MessageText {
                         && !crate::auto_translate::should_skip_translation(&mt.text.text)
                     {
                         let lang = utils::setting_string("translate-language", "en");
-                        if crate::auto_translate::cached_translation(chat_id, msg_id, &lang).is_none()
-                            && crate::auto_translate::begin_inflight(chat_id, msg_id, &lang)
-                        {
+                        if crate::auto_translate::cached_translation(chat_id, msg_id, &lang, &mt.text.text).is_none() {
+                          if let Some(inflight) = crate::auto_translate::begin_inflight(chat_id, msg_id, &lang, &mt.text.text) {
                             let client_id = message.chat_().session_().client_().id();
                             let formatted = mt.text.clone();
                             let original_plain = mt.text.text.clone();
                             let bubble = imp.message_bubble.get();
                             utils::spawn(clone!(@weak self as obj, @weak bubble, @weak message => async move {
+                                // Released when this request ends or its row is gone.
+                                let _inflight = inflight;
+                                let request = crate::auto_translate::TranslationTarget {
+                                    client_id,
+                                    chat_id,
+                                    message_id: msg_id,
+                                    source_text: original_plain.clone(),
+                                    target_lang: lang.clone(),
+                                };
+                                // What the row displays right now, if it is still this message.
+                                let current = |obj: &Self| {
+                                    let cur = obj.imp().message.upgrade().and_downcast::<model::Message>()?;
+                                    let source_text = match cur.content().0 {
+                                        tdlib::enums::MessageContent::MessageText(mt) => mt.text.text,
+                                        _ => return None,
+                                    };
+                                    Some(crate::auto_translate::TranslationTarget {
+                                        client_id: cur.chat_().session_().client_().id(),
+                                        chat_id: cur.chat_().id(),
+                                        message_id: cur.id(),
+                                        source_text,
+                                        target_lang: utils::setting_string("translate-language", "en"),
+                                    })
+                                };
+                                // Excess requests wait here and start as slots free.
+                                let _slot = _inflight.slot().await;
+                                // Auto-translate may have been switched off for the chat (or
+                                // cloud translation disallowed) while this one waited.
+                                let still_wanted = || {
+                                    crate::auto_translate::is_chat_auto_translate_enabled(chat_id)
+                                        && crate::secret_chat::allow_cloud_translate(&message.chat_())
+                                };
+                                if !still_wanted()
+                                    || !current(&obj).is_some_and(|cur| request.still_applies_to(&cur))
+                                {
+                                    return;
+                                }
                                 let res = tdlib::functions::translate_text(
                                     formatted,
                                     lang.clone(),
@@ -260,16 +297,13 @@ impl ui::MessageBaseExt for MessageText {
                                             chat_id,
                                             msg_id,
                                             &lang,
+                                            &original_plain,
                                             translated.clone(),
                                         );
                                         if !translated.is_empty()
                                             && translated != original_plain.trim()
-                                            && obj
-                                                .imp()
-                                                .message
-                                                .upgrade()
-                                                .and_downcast::<model::Message>()
-                                                .is_some_and(|cur| cur.id() == msg_id)
+                                            && still_wanted()
+                                            && current(&obj).is_some_and(|cur| request.still_applies_to(&cur))
                                         {
                                             let base = format_message_content_text(message.content().0);
                                             bubble.set_label(format!(
@@ -280,11 +314,10 @@ impl ui::MessageBaseExt for MessageText {
                                             ));
                                         }
                                     }
-                                    Err(_) => {
-                                        crate::auto_translate::finish_inflight(chat_id, msg_id, &lang);
-                                    }
+                                    Err(_) => {}
                                 }
                             }));
+                          }
                         }
                     }
                 }

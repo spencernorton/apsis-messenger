@@ -1,7 +1,7 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplMessageSticker : $PaplMessageBase {
+template $ApsisMessageSticker : $ApsisMessageBase {
   layout-manager: BoxLayout {};
 
   Box content_box {
@@ -15,10 +15,10 @@ template $PaplMessageSticker : $PaplMessageBase {
     }
 
     Overlay sticker_overlay {
-      $PaplSticker sticker {}
+      $ApsisSticker sticker {}
     }
 
-    $PaplMessageIndicators indicators {
+    $ApsisMessageIndicators indicators {
       halign: end;
       valign: end;
     }

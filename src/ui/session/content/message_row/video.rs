@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use gettextrs::gettext;
 use glib::clone;
 use gtk::gdk;
 use gtk::gio;
@@ -30,17 +31,27 @@ thread_local! {
     static PENDING_INLINE: Cell<usize> = const { Cell::new(0) };
     /// Visible rows that wanted an inline slot while MAX_LIVE_INLINE were busy.
     static WAITING_INLINE: RefCell<Vec<glib::WeakRef<MessageVideo>>> = const { RefCell::new(Vec::new()) };
-    static SETTINGS: utils::PaperPlaneSettings = utils::PaperPlaneSettings::default();
+    static SETTINGS: utils::ApsisSettings = utils::ApsisSettings::default();
 }
 
-/// Whether a GIF or video plays muted in the chat in place of its thumbnail.
+/// Frame area (1080p with a little slack) above which nothing plays inline: a small file can
+/// still hold a huge frame, and every player decodes at full size.
+const MAX_INLINE_PIXELS: i64 = 2_304_000;
+
+/// Whether a GIF or video plays muted in the chat in place of its thumbnail. An unknown size
+/// (0) never qualifies; an unknown frame size (0) is judged by its byte size alone.
 fn plays_inline(
     is_animation: bool,
     autoplay_videos: bool,
     auto_download_ok: bool,
     size_bytes: i64,
+    pixels: i64,
 ) -> bool {
-    (is_animation || autoplay_videos) && auto_download_ok && size_bytes <= MAX_INLINE_BYTES
+    (is_animation || autoplay_videos)
+        && auto_download_ok
+        && size_bytes > 0
+        && size_bytes <= MAX_INLINE_BYTES
+        && pixels <= MAX_INLINE_PIXELS
 }
 
 /// Returns `(idle_label, playing_muted_label)` for a video indicator badge.
@@ -107,6 +118,10 @@ mod imp {
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
         pub(super) is_animation: Cell<bool>,
+        /// Frame area of the shown GIF or video, 0 when unknown.
+        pub(super) pixels: Cell<i64>,
+        /// The user tapped a spoiler open; reset when the row is bound to another message.
+        pub(super) revealed: Cell<bool>,
         pub(super) load_seq: Cell<u64>,
         /// The GIF or video that plays in place of the thumbnail while the row is in view.
         pub(super) inline_file: RefCell<Option<tdlib::types::File>>,
@@ -142,7 +157,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageVideo {
-        const NAME: &'static str = "PaplMessageVideo";
+        const NAME: &'static str = "ApsisMessageVideo";
         type Type = super::MessageVideo;
         type ParentType = ui::MessageBase;
 
@@ -189,6 +204,17 @@ mod imp {
             click.connect_released(clone!(@weak obj => move |gesture, n_press, _, _| {
                 if n_press == 1 {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
+                    // A spoiler first unveils in place; everything else opens the viewer.
+                    if obj.imp().picture.has_css_class("concealed")
+                        && obj.imp().message.upgrade().and_then(|m| utils::media_concealment(&m))
+                            == Some(utils::MediaConcealment::Spoiler)
+                    {
+                        obj.imp().revealed.set(true);
+                        if let Some(message) = obj.imp().message.upgrade() {
+                            obj.update_content(&message);
+                        }
+                        return;
+                    }
                     if let (Some(window), Some(message)) = (
                         obj.root().and_downcast::<gtk::Window>(),
                         obj.imp().message.upgrade(),
@@ -336,6 +362,7 @@ impl ui::MessageBaseExt for MessageVideo {
         }
 
         imp.message.set(Some(message));
+        imp.revealed.set(false);
         // A reused row is not held by viewers of the message it showed before.
         imp.held.set(0);
         imp.message_bubble.update_from_message(message, false);
@@ -393,13 +420,22 @@ impl MessageVideo {
         imp.inline_file.replace(None);
         imp.downloading.set(false);
         imp.content.replace(Some(message.content()));
-        // Timed, view-once and spoiler media plays only in the viewer, which opens the content.
-        let timed = message.has_timed_self_destruct();
+        // Timed, view-once and spoiler media plays only in the viewer, which opens the content;
+        // until then only the blurred minithumbnail shows.
+        let concealment = match utils::media_concealment(message) {
+            Some(utils::MediaConcealment::Spoiler) if imp.revealed.get() => None,
+            other => other,
+        };
+        let private = utils::media_concealment(message).is_some();
+        imp.picture.set_concealed(concealment.map(|c| match c {
+            utils::MediaConcealment::Spoiler => gettext("Spoiler — tap to reveal"),
+            utils::MediaConcealment::SelfDestruct => gettext("Tap to view"),
+        }).as_deref());
 
         match message.content().0 {
             tdlib::enums::MessageContent::MessageAnimation(data) => {
-                let private = timed || data.is_secret || data.has_spoiler;
                 imp.is_animation.set(true);
+                imp.pixels.set(i64::from(data.animation.width) * i64::from(data.animation.height));
                 imp.indicator_idle.replace("GIF".to_string());
                 imp.indicator_playing.replace("GIF".to_string());
                 imp.indicator.set_label("GIF");
@@ -417,10 +453,15 @@ impl MessageVideo {
                     && !file.local.path.is_empty()
                     && Path::new(&file.local.path).exists();
                 let auto_download_ok = already_local || utils::should_auto_download_video_or_gif(size);
-                imp.play_badge
-                    .set_visible(private || !plays_inline(true, true, auto_download_ok, size));
+                imp.play_badge.set_visible(
+                    concealment.is_none()
+                        && (private
+                            || !plays_inline(true, true, auto_download_ok, size, imp.pixels.get())),
+                );
                 self.set_minithumbnail(data.animation.minithumbnail);
-                self.load_static_thumbnail(data.animation.thumbnail, &session, seq);
+                if concealment.is_none() {
+                    self.load_static_thumbnail(data.animation.thumbnail, &session, seq);
+                }
                 if !private {
                     imp.inline_file.replace(Some(file));
                 }
@@ -429,10 +470,15 @@ impl MessageVideo {
                 imp.message_bubble
                     .set_label(utils::parse_formatted_text(data.caption));
                 self.set_minithumbnail(data.video.minithumbnail.clone());
-                self.load_static_thumbnail(data.video.thumbnail.clone(), &session, seq);
+                if concealment.is_none() {
+                    self.load_static_thumbnail(data.video.thumbnail.clone(), &session, seq);
+                }
                 self.show_video(&data.video);
-                if timed || data.is_secret || data.has_spoiler {
+                if private {
                     imp.inline_file.replace(None);
+                }
+                if concealment.is_some() {
+                    imp.play_badge.set_visible(false);
                 }
             }
             _ => {}
@@ -444,6 +490,7 @@ impl MessageVideo {
     fn show_video(&self, video: &tdlib::types::Video) {
         let imp = self.imp();
         imp.is_animation.set(false);
+        imp.pixels.set(i64::from(video.width) * i64::from(video.height));
         imp.play_badge.set_visible(true);
 
         imp.picture.set_media_dimensions(
@@ -498,7 +545,6 @@ impl MessageVideo {
             tdlib::enums::ThumbnailFormat::Jpeg
                 | tdlib::enums::ThumbnailFormat::Png
                 | tdlib::enums::ThumbnailFormat::Webp
-                | tdlib::enums::ThumbnailFormat::Gif
         ) {
             return;
         }
@@ -606,17 +652,26 @@ impl MessageVideo {
         let Some(file) = imp.inline_file.borrow().clone() else {
             return;
         };
-        let size = file.size.max(file.expected_size);
         let already_local = file.local.is_downloading_completed
             && !file.local.path.is_empty()
             && Path::new(&file.local.path).exists();
+        let mut size = file.size.max(file.expected_size);
+        if size <= 0 && already_local {
+            size = std::fs::metadata(&file.local.path).map_or(0, |m| m.len() as i64);
+        }
         // Read through the object that carries the changed handler, so that it keeps firing.
         let autoplay_videos = SETTINGS.with(|settings| {
             !utils::has_setting_key(settings, "autoplay-videos")
                 || settings.boolean("autoplay-videos")
         });
         let auto_download_ok = already_local || utils::should_auto_download_video_or_gif(size);
-        if !plays_inline(imp.is_animation.get(), autoplay_videos, auto_download_ok, size) {
+        if !plays_inline(
+            imp.is_animation.get(),
+            autoplay_videos,
+            auto_download_ok,
+            size,
+            imp.pixels.get(),
+        ) {
             return;
         }
         if LIVE_INLINE.with(Cell::get) + PENDING_INLINE.with(Cell::get) >= Self::MAX_LIVE_INLINE {
@@ -791,18 +846,22 @@ mod tests {
     #[test]
     fn videos_play_inline_only_when_switched_on_and_small_enough() {
         let mb = 1024 * 1024;
-        assert!(plays_inline(false, true, true, 5 * mb));
-        assert!(!plays_inline(false, false, true, 5 * mb));
+        let hd = 1920 * 1080;
+        assert!(plays_inline(false, true, true, 5 * mb, hd));
+        assert!(!plays_inline(false, false, true, 5 * mb, hd));
         // GIFs ignore the switch, as before it existed.
-        assert!(plays_inline(true, false, true, 5 * mb));
+        assert!(plays_inline(true, false, true, 5 * mb, hd));
         // Auto-download off, or the file over its limit.
-        assert!(!plays_inline(true, true, false, 5 * mb));
-        assert!(!plays_inline(false, true, false, 5 * mb));
-        assert!(plays_inline(false, true, true, 50 * mb));
-        assert!(!plays_inline(false, true, true, 50 * mb + 1));
-        assert!(!plays_inline(true, true, true, 51 * mb));
-        // Size not known yet.
-        assert!(plays_inline(false, true, true, 0));
+        assert!(!plays_inline(true, true, false, 5 * mb, hd));
+        assert!(!plays_inline(false, true, false, 5 * mb, hd));
+        assert!(plays_inline(false, true, true, 50 * mb, hd));
+        assert!(!plays_inline(false, true, true, 50 * mb + 1, hd));
+        assert!(!plays_inline(true, true, true, 51 * mb, hd));
+        // Size not known: never inline.
+        assert!(!plays_inline(false, true, true, 0, hd));
+        // A small file with a huge frame is over the pixel budget; unknown dimensions are not.
+        assert!(!plays_inline(false, true, true, 5 * mb, 4096 * 2160));
+        assert!(plays_inline(false, true, true, 5 * mb, 0));
     }
 
     #[test]

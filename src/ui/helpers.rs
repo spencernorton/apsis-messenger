@@ -47,7 +47,7 @@ pub(crate) fn show_confirm_dialog<F>(
     dialog.set_close_response("cancel");
     let cb = RefCell::new(Some(on_confirm));
     dialog.connect_response(None, move |dlg, response| {
-        if response == "confirm" {
+        if response == "confirm" && !crate::ui::app_is_locked() {
             if let Some(f) = cb.borrow_mut().take() {
                 f();
             }

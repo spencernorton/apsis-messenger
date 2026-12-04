@@ -129,7 +129,10 @@ fn parse_query_params(query: &str) -> HashMap<String, String> {
     params
 }
 
-fn percent_decode(input: &str) -> String {
+/// Lossy percent-decoding that works on raw bytes (never slices a `str` at an
+/// arbitrary offset, so multibyte input cannot panic). Malformed escapes are
+/// kept verbatim.
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -263,12 +266,32 @@ pub(crate) fn show_import_proxy_dialog(
 
     let intro = gtk::Label::builder()
         .label(gettext(
-            "Add this proxy from the link? Test & Connect pings it before switching your connection.",
+            "Add this proxy from the link? Test & Connect pings it first and switches your connection only if it answers.",
         ))
         .wrap(true)
         .xalign(0.0)
         .build();
     content.append(&intro);
+
+    // A link from a chat is untrusted: the proxy's operator sees which servers you reach
+    // and can block or delay traffic. And switching replaces the route in use now.
+    let mut caution = gettext(
+        "Only use proxies you trust. A proxy link from a chat can come from anyone; the proxy's operator can see which servers you connect to.",
+    );
+    if let Some(bridge) = crate::proxy_bridge::active_bridge_handle() {
+        caution.push_str("\n\n");
+        caution.push_str(&gettext_f(
+            "Your connection now goes through {route}. Test & Connect would replace it; Add Disabled keeps it.",
+            &[("route", &bridge.transport_label)],
+        ));
+    }
+    let caution_label = gtk::Label::builder()
+        .label(caution)
+        .wrap(true)
+        .xalign(0.0)
+        .build();
+    caution_label.add_css_class("caption");
+    content.append(&caution_label);
 
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
@@ -335,21 +358,63 @@ pub(crate) fn show_import_proxy_dialog(
                 @weak connect_button,
                 @weak disabled_button,
                 @strong on_connected => async move {
+                    // Tested before it is saved, so a failed test never touches the list
+                    // (TDLib hands back the existing entry for an identical proxy, which
+                    // must never be removed because of this test). It is added disabled and
+                    // made the route only when it answers.
+                    let candidate = tdlib::types::Proxy {
+                        server: server.clone(),
+                        port,
+                        r#type: proxy_type.clone(),
+                    };
+                    let pinged = glib::future_with_timeout(
+                        std::time::Duration::from_secs(15),
+                        tdlib::functions::ping_proxy(Some(candidate), client_id),
+                    )
+                    .await;
+                    let ms = match pinged {
+                        Ok(Ok(tdlib::enums::Seconds::Seconds(sec))) => {
+                            (sec.seconds * 1000.0).round() as i64
+                        }
+                        failure => {
+                            let message = match failure {
+                                Ok(Err(e)) => e.message,
+                                _ => gettext("no answer"),
+                            };
+                            status_label.set_label(&gettext_f(
+                                "The proxy did not answer, so it was not added: {error}",
+                                &[("error", &message)],
+                            ));
+                            connect_button.set_sensitive(true);
+                            disabled_button.set_sensitive(true);
+                            return;
+                        }
+                    };
+                    let known_before = known_proxy_ids(client_id).await;
                     match crate::proxy_manager::add_proxy(
                         server.clone(),
                         port,
-                        true,
+                        false,
                         proxy_type,
                         client_id,
                     )
                     .await
                     {
                         Ok(tdlib::enums::AddedProxy::AddedProxy(added)) => {
-                            match tdlib::functions::ping_proxy(Some(added.proxy), client_id).await {
-                                Ok(tdlib::enums::Seconds::Seconds(sec)) => {
-                                    let ms = (sec.seconds * 1000.0).round() as i64;
-                                    status_label.set_label(&format!(
-                                        "Connected via {server}:{port} · {ms} ms"
+                            match crate::connection::select(
+                                &crate::connection::EntryId::Proxy(added.id),
+                                client_id,
+                            )
+                            .await
+                            {
+                                Ok(_) => {
+                                    status_label.set_label(&gettext_f(
+                                        "Connected via {server}:{port} · {ms} ms",
+                                        &[
+                                            ("server", &server),
+                                            ("port", &port.to_string()),
+                                            ("ms", &ms.to_string()),
+                                        ],
                                     ));
                                     (*on_connected)(format!("{server}:{port}"));
                                     glib::timeout_add_local_once(
@@ -359,10 +424,14 @@ pub(crate) fn show_import_proxy_dialog(
                                         }),
                                     );
                                 }
-                                Err(e) => {
+                                Err(message) => {
+                                    if created_by_this_import(&known_before, added.id) {
+                                        let _ = tdlib::functions::remove_proxy(added.id, client_id).await;
+                                    }
+                                    crate::connection::reconcile(client_id).await;
                                     status_label.set_label(&gettext_f(
-                                        "Proxy was enabled, but the ping failed: {error}",
-                                        &[("error", &e.message)],
+                                        "Could not switch to the proxy: {error}",
+                                        &[("error", &message)],
                                     ));
                                     connect_button.set_sensitive(true);
                                     disabled_button.set_sensitive(true);
@@ -450,8 +519,33 @@ pub(crate) fn show_import_proxy_dialog(
     dialog
 }
 
+/// Ids of the proxies TDLib has saved right now; `None` when the list cannot be read.
+async fn known_proxy_ids(client_id: i32) -> Option<Vec<i32>> {
+    match tdlib::functions::get_proxies(client_id).await {
+        Ok(tdlib::enums::AddedProxies::AddedProxies(data)) => {
+            Some(data.proxies.iter().map(|p| p.id).collect())
+        }
+        Err(_) => None,
+    }
+}
+
+/// Whether `id` appeared because of this import. An unreadable list counts as "existed":
+/// leaving a stray disabled entry is harmless, deleting the user's proxy is not.
+fn created_by_this_import(known_before: &Option<Vec<i32>>, id: i32) -> bool {
+    known_before.as_ref().is_some_and(|ids| !ids.contains(&id))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::created_by_this_import;
+
+    #[test]
+    fn only_new_entries_are_removed_after_a_failed_import() {
+        assert!(created_by_this_import(&Some(vec![1, 2]), 3));
+        assert!(!created_by_this_import(&Some(vec![1, 2]), 2));
+        assert!(!created_by_this_import(&None, 3));
+    }
+
     use super::{parse_proxy_uri, proxy_share_link};
     use tdlib::enums::ProxyType;
     use tdlib::types::{Proxy, ProxyTypeHttp, ProxyTypeMtproto, ProxyTypeSocks5};
@@ -619,5 +713,13 @@ mod tests {
             ..mtproto
         };
         assert_eq!(proxy_share_link(&http), None);
+    }
+
+    #[test]
+    fn percent_decode_handles_multibyte_input() {
+        assert_eq!(super::percent_decode("%é"), "%é");
+        assert_eq!(super::percent_decode("a%\u{1F600}b"), "a%\u{1F600}b");
+        assert_eq!(super::percent_decode("%41%e2%82%ac"), "A\u{20AC}");
+        assert!(parse_proxy_uri("tg://proxy?server=h&port=1&secret=%é%é%é").is_some());
     }
 }

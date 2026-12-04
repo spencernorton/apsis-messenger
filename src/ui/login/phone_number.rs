@@ -35,7 +35,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for PhoneNumber {
-        const NAME: &'static str = "PaplLoginPhoneNumber";
+        const NAME: &'static str = "ApsisLoginPhoneNumber";
         type Type = super::PhoneNumber;
         type ParentType = gtk::Widget;
 

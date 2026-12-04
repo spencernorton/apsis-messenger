@@ -37,7 +37,7 @@ template $Session : Adw.Bin {
       };
     }
 
-    $PaplChatArt chat_art {
+    $ApsisChatArt chat_art {
       vexpand: true;
 
       child: Adw.BreakpointBin {
@@ -54,8 +54,8 @@ template $Session : Adw.Bin {
           sidebar: Adw.NavigationPage {
             title: _("Chats");
 
-            child: $PaplFrostBin {
-              child: $PaplSidebar sidebar {
+            child: $ApsisFrostBin {
+              child: $ApsisSidebar sidebar {
                 compact: bind split_view.collapsed;
                 selected-chat: bind-property content.chat bidirectional;
                 session: bind template.model;
@@ -70,8 +70,10 @@ template $Session : Adw.Bin {
           };
         };
 
+        // The chat list (at least 260 px) and the chat (about 310 px at its narrowest)
+        // fit side by side from here up; below, one pane shows at a time.
         Adw.Breakpoint {
-          condition ("max-width: 560sp")
+          condition ("max-width: 600sp")
           setters {
             split_view.collapsed: true;
           }

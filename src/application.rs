@@ -28,7 +28,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Application {
-        const NAME: &'static str = "PaplApplication";
+        const NAME: &'static str = "ApsisApplication";
         type Type = super::Application;
         type ParentType = adw::Application;
     }
@@ -137,6 +137,11 @@ impl Application {
             .build()
     }
 
+    /// Whether Quit has been requested: the main window may then really close.
+    pub(crate) fn is_quitting(&self) -> bool {
+        self.imp().quit_in_progress.get()
+    }
+
     fn ensure_main_window(&self) -> ui::Window {
         if let Some(window) = self.imp().window.borrow().upgrade() {
             return window;
@@ -158,7 +163,7 @@ impl Application {
 
         // Instantiate composite session/chat/message templates offscreen so
         // GTK/Blueprint property mismatches (e.g. GtkListView.reversed in
-        // PaplChatHistory) fail immediately even without a logged-in account.
+        // ApsisChatHistory) fail immediately even without a logged-in account.
         let content = ui::Content::new();
         let album: ui::MessageAlbum = glib::Object::new();
         let audio: ui::MessageAudio = glib::Object::new();
@@ -182,6 +187,9 @@ impl Application {
         let prefs: ui::PreferencesWindow = glib::Object::new();
         let stories_shell = ui::stories_window::build_stories_shell(None);
         let login_phone: ui::LoginPhoneNumber = glib::Object::new();
+        let login_email_address: ui::LoginEmailAddress = glib::Object::new();
+        let login_email_code: ui::LoginEmailCode = glib::Object::new();
+        let login_unsupported: ui::LoginUnsupported = glib::Object::new();
         let msg_label: ui::MessageLabel = glib::Object::new();
         msg_label.set_label("Smoke test measure cache verification".to_string());
         let m1 = msg_label.measure(gtk::Orientation::Horizontal, -1);
@@ -191,7 +199,7 @@ impl Application {
             gtk::Builder::from_resource("/com/norvitech/apsis-messenger/ui/session/content/message_menu.ui");
         let _shortcuts =
             gtk::Builder::from_resource("/com/norvitech/apsis-messenger/gtk/help-overlay.ui");
-        let wf = ai_local::encode_waveform_from_ogg_bytes(&[42u8; 512]);
+        let wf = ai_local::encode_waveform_from_levels(&[-20.0; 64]);
         let bars = ai_local::decode_5bit_waveform(&wf, 44);
         assert_eq!(bars.len(), 44);
         let qr = qrcode_generator::to_image_from_str(
@@ -204,6 +212,7 @@ impl Application {
         stories_shell.destroy();
         prefs.destroy();
         drop((content, album, audio, video, poll, login_phone, msg_label));
+        drop((login_email_address, login_email_code, login_unsupported));
 
         let ticks = Cell::new(0u32);
         glib::timeout_add_local(
@@ -262,8 +271,10 @@ impl Application {
                 let cm = window.client_manager_view().client_manager();
                 let finished = std::rc::Rc::new(Cell::new(false));
                 let finished_watchdog = finished.clone();
+                // The watchdog must outlast the slowest orderly shutdown of all accounts.
+                let watchdog = model::shutdown_budget(cm.n_items() as usize) + Duration::from_secs(2);
                 glib::timeout_add_local_once(
-                    Duration::from_secs(4),
+                    watchdog,
                     clone!(@weak app, @weak window => move || {
                         if !finished_watchdog.replace(true) {
                             log::warn!(
@@ -313,8 +324,9 @@ impl Application {
             if let Some((client_id, chat_id, notification_id)) =
                 data.and_then(|v| v.get::<(i32, i64, i32)>())
             {
-                app.withdraw_notification(&notification_id.to_string());
-                app.main_window().mark_chat_read(client_id, chat_id);
+                // Ignored while locked; withdraws the notification otherwise.
+                app.main_window()
+                    .handle_mark_read_action(client_id, chat_id, notification_id);
             }
         }));
         self.add_action(&action_mark_read);
@@ -362,11 +374,11 @@ impl Application {
             .issue_url("https://github.com/spencernorton/apsis-messenger/issues")
             .support_url("https://github.com/spencernorton/apsis-messenger/discussions")
             .developer_name("NorviTech")
-            .copyright("© 2026 Spencer Norton · Based on Paper Plane © 2021–2023 Marco Melorio")
+            .copyright("© 2026 Spencer Norton\n© 2021–2024 Marco Melorio and contributors")
             .license_type(gtk::License::Gpl30)
             .developers([
                 "Spencer Norton https://github.com/spencernorton",
-                "Marco Melorio (upstream Paper Plane) https://github.com/melix99",
+                "Marco Melorio (original author) https://github.com/melix99",
                 "Marcus Behrendt https://github.com/marhkb",
                 "Karol Lademan https://github.com/karl0d",
                 "Yuri Izmer https://github.com/yuraiz",

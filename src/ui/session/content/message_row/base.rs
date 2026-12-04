@@ -16,7 +16,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageBase {
-        const NAME: &'static str = "PaplMessageBase";
+        const NAME: &'static str = "ApsisMessageBase";
         const ABSTRACT: bool = true;
         type Type = super::MessageBase;
         type ParentType = gtk::Widget;

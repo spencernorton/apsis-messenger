@@ -47,7 +47,7 @@ menu send_options_menu {
   }
 }
 
-template $PaplChatActionBar  {
+template $ApsisChatActionBar  {
   layout-manager: BoxLayout {};
   hexpand: true;
 
@@ -151,6 +151,9 @@ template $PaplChatActionBar  {
   }
 
   Revealer top_bar_revealer {
+    transition-type: slide_up;
+    transition-duration: 220;
+
     child: Box {
       styles ["toolbar", "composer-bar-surface"]
 
@@ -249,10 +252,10 @@ template $PaplChatActionBar  {
             tooltip-text: _("Show or Hide Bot Keyboard");
           }
 
-          $PaplMessageEntry message_entry {
+          $ApsisMessageEntry message_entry {
             placeholder-text: _("Message");
             hexpand: true;
-            width-request: 150;
+            width-request: 96;
             chat: bind template.chat;
           }
 
@@ -328,6 +331,8 @@ template $PaplChatActionBar  {
         Label recording_timer_label {
           label: "0:00 — Recording Opus voice message…";
           hexpand: true;
+          // The composer shares its row with a forum's side topic list.
+          ellipsize: end;
           xalign: 0;
           valign: center;
           styles ["numeric", "bold"]
@@ -362,6 +367,22 @@ template $PaplChatActionBar  {
         child: Button {
           action-name: "chat-action-bar.unblock-chat";
           label: _("Unblock");
+
+          styles ["error", "small-pill"]
+        };
+      };
+    }
+    StackPage {
+      name: "deleted-user";
+      child: Adw.Clamp {
+        maximum-size: 360;
+        tightening-threshold: 360;
+
+        styles ["toolbar"]
+
+        child: Button {
+          action-name: "chat-action-bar.delete-chat";
+          label: _("Delete Chat");
 
           styles ["error", "small-pill"]
         };

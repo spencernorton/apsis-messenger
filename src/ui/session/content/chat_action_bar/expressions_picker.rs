@@ -840,23 +840,39 @@ impl ChatActionBar {
         vbox.upcast()
     }
 
+    /// The chat, topic and reply the composer points at right now. Senders that await something
+    /// (a download) before sending capture it at the click, not after.
+    pub(super) fn send_target(&self) -> Option<SendTarget> {
+        Some(SendTarget {
+            chat: self.chat()?,
+            thread_id: self.imp().active_thread_id.get(),
+            reply_id: self.imp().state.get().replying(),
+        })
+    }
+
     pub(super) async fn send_input_content(
         &self,
         content: tdlib::enums::InputMessageContent,
         options: Option<tdlib::types::MessageSendOptions>,
     ) {
-        let Some(chat) = self.chat() else {
-            return;
-        };
-        let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
-        let thread_id = self.imp().active_thread_id.get();
-        let reply_id = self.imp().state.get().replying();
-        let reply_to = utils::reply_to_message(reply_id);
+        if let Some(target) = self.send_target() {
+            self.send_input_content_to(target, content, options).await;
+        }
+    }
+
+    pub(super) async fn send_input_content_to(
+        &self,
+        target: SendTarget,
+        content: tdlib::enums::InputMessageContent,
+        options: Option<tdlib::types::MessageSendOptions>,
+    ) {
+        let chat_id = target.chat.id();
+        let client_id = target.chat.session_().client_().id();
+        let reply_to = utils::reply_to_message(target.reply_id);
 
         match tdlib::functions::send_message(
             chat_id,
-            utils::send_topic(thread_id, &reply_to),
+            utils::send_topic(target.thread_id, &reply_to),
             reply_to,
             options,
             content,
@@ -865,7 +881,11 @@ impl ChatActionBar {
         .await
         {
             Ok(_) => {
-                if matches!(self.imp().state.get(), ChatActionBarState::Replying(_)) {
+                // Only the composer of the chat it was sent to has a reply to clear.
+                if self.chat().as_ref() == Some(&target.chat)
+                    && target.reply_id != 0
+                    && self.imp().state.get() == ChatActionBarState::Replying(target.reply_id)
+                {
                     self.set_state(ChatActionBarState::Composing);
                 }
             }
@@ -877,9 +897,13 @@ impl ChatActionBar {
             }
         }
     }
+}
 
-
-
+/// Where a message goes, captured when the user asked for it.
+pub(super) struct SendTarget {
+    chat: model::Chat,
+    thread_id: i64,
+    reply_id: i64,
 }
 
 pub(super) fn build_saved_gif_tile(
@@ -1025,6 +1049,9 @@ pub(super) fn build_repo_gif_tile(
     btn.connect_clicked(clone!(@weak obj, @weak popover => move |_| {
         popover.popdown();
         let item = item_for_send.clone();
+        let Some(target) = obj.send_target() else {
+            return;
+        };
         utils::spawn(clone!(@weak obj => async move {
             let downloaded = gio::spawn_blocking(move || {
                 let (path, w, h, dur, thumb_path) =
@@ -1065,7 +1092,7 @@ pub(super) fn build_repo_gif_tile(
                             has_spoiler: false,
                         },
                     );
-                    obj.send_input_content(content, None).await;
+                    obj.send_input_content_to(target, content, None).await;
                 }
                 Ok(Err(e)) => utils::show_toast(&obj, e),
                 Err(_) => utils::show_toast(&obj, gettext("GIF download failed")),

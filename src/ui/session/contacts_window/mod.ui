@@ -1,11 +1,10 @@
 <interface>
-  <template class="PaplContactsWindow" parent="AdwWindow">
+  <template class="ApsisContactsWindow" parent="AdwDialog">
     <property name="title" translatable="true">Contacts</property>
-    <property name="modal">true</property>
-    <property name="default-width">400</property>
-    <property name="default-height">600</property>
+    <property name="content-width">420</property>
+    <property name="content-height">620</property>
 
-    <property name="content">
+    <property name="child">
       <object class="AdwToolbarView">
         <child type="top">
           <object class="AdwHeaderBar">
@@ -90,7 +89,7 @@
                               <interface>
                                 <template class="GtkListItem">
                                   <property name="child">
-                                    <object class="PaplContactRow">
+                                    <object class="ApsisContactRow">
                                       <binding name="user">
                                         <lookup name="item">GtkListItem</lookup>
                                       </binding>

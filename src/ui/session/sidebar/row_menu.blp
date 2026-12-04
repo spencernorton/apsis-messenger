@@ -58,6 +58,32 @@ menu model {
       hidden-when: "action-disabled";
     }
   }
+
+  section {
+    item {
+      label: _("_Clear History…");
+      action: "sidebar-row.clear-history";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Delete Chat…");
+      action: "sidebar-row.delete-chat";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Leave Group…");
+      action: "sidebar-row.leave-group";
+      hidden-when: "action-disabled";
+    }
+
+    item {
+      label: _("_Leave Channel…");
+      action: "sidebar-row.leave-channel";
+      hidden-when: "action-disabled";
+    }
+  }
 }
 
 PopoverMenu menu {

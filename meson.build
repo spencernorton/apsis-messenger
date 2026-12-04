@@ -1,7 +1,7 @@
 project(
   'apsis-messenger',
   'rust',
-  version: '0.22.1',
+  version: '0.25.1',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.59',
 )
@@ -22,6 +22,7 @@ glib_compile_resources = find_program('glib-compile-resources', required: true)
 glib_compile_schemas = find_program('glib-compile-schemas', required: true)
 desktop_file_validate = find_program('desktop-file-validate', required: false)
 appstream_util = find_program('appstream-util', required: false)
+appstreamcli = find_program('appstreamcli', required: false)
 cargo = find_program('cargo', required: true)
 
 version = meson.project_version()

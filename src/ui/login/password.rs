@@ -53,7 +53,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Password {
-        const NAME: &'static str = "PaplLoginPassword";
+        const NAME: &'static str = "ApsisLoginPassword";
         type Type = super::Password;
         type ParentType = gtk::Widget;
 

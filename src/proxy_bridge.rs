@@ -63,13 +63,14 @@ use rustls::StreamOwned;
 use serde_json::json;
 use serde_json::Value;
 
+use crate::proxy_links::percent_decode;
 use crate::security;
 use crate::utils;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(12);
 const SS_MAX_CHUNK_LEN: usize = 0x3FFF;
 const MAX_CONCURRENT_BRIDGE_CLIENTS: usize = 64;
-static PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
+static WORKER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 // ---------------------------------------------------------------------------
 // Transport definitions & URI parsing
@@ -273,23 +274,6 @@ pub(crate) fn format_spki_pin_b64(digest: &[u8; 32]) -> String {
     format!("sha256/{}", B64_STD.encode(digest))
 }
 
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(val) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
-                out.push(val);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 fn parse_query(query: &str) -> Vec<(String, String)> {
     query
@@ -344,8 +328,42 @@ fn is_safe_ssh_token(s: &str) -> bool {
         && !s.chars().any(|c| {
             c.is_control()
                 || c.is_whitespace()
-                || matches!(c, ';' | '|' | '&' | '`' | '$' | '<' | '>' | '\'' | '\"' | '\\')
+                || matches!(c, ';' | '|' | '&' | '`' | '$' | '<' | '>' | '\'' | '\"' | '\\' | '%')
         })
+}
+
+/// A user or host name as it may appear in an ssh destination: no `%` (ssh expands
+/// percent tokens), no leading `-`, nothing outside a conservative character set.
+fn is_safe_ssh_name(s: &str) -> bool {
+    is_safe_ssh_token(s)
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | ':' | '[' | ']'))
+}
+
+/// Validates an ssh `-J` list: comma-separated `[user@]host[:port]` hops, each checked
+/// on its own so a later hop cannot smuggle an option (`-oProxyCommand=...`).
+fn is_safe_ssh_jump(jump: &str) -> bool {
+    if jump.is_empty() || jump.len() > 512 {
+        return false;
+    }
+    jump.split(',').all(|hop| {
+        if hop.is_empty() || hop.starts_with('-') {
+            return false;
+        }
+        let (user, host_port) = match hop.rsplit_once('@') {
+            Some((u, hp)) => (Some(u), hp),
+            None => (None, hop),
+        };
+        if let Some(u) = user {
+            if !is_safe_ssh_name(u) || u.contains(['[', ']', ':']) {
+                return false;
+            }
+        }
+        match parse_host_port_u16(host_port, 22) {
+            Some((host, _)) => is_safe_ssh_name(&host),
+            None => false,
+        }
+    })
 }
 
 /// Parses an advanced encrypted bridge URI:
@@ -429,7 +447,11 @@ pub(crate) fn parse_bridge_uri(raw: &str) -> Result<BridgeTransport, String> {
             let (userinfo_raw, host_port_raw) = if let Some((u, hp)) = authority.rsplit_once('@') {
                 (u.to_string(), hp.to_string())
             } else {
-                let decoded = decode_base64_any(authority)
+                // Standard base64 contains '/', so the whole part before '?' is tried
+                // first (minus a trailing '/'), then the part before the first '/'.
+                let whole = authority_and_path.trim_end_matches('/');
+                let decoded = decode_base64_any(whole)
+                    .or_else(|| decode_base64_any(authority))
                     .ok_or_else(|| "Invalid base64 Shadowsocks URI".to_string())?;
                 let text = String::from_utf8(decoded)
                     .map_err(|_| "Shadowsocks URI is not valid UTF-8".to_string())?;
@@ -469,12 +491,12 @@ pub(crate) fn parse_bridge_uri(raw: &str) -> Result<BridgeTransport, String> {
                 .rsplit_once('@')
                 .ok_or_else(|| "SSH URI must include user@host".to_string())?;
             let user = percent_decode(raw_user);
-            if !is_safe_ssh_token(&user) {
+            if !is_safe_ssh_name(&user) || user.contains(['[', ']', ':']) {
                 return Err("Invalid SSH username".to_string());
             }
             let (host, port) = parse_host_port_u16(host_port, 22)
                 .ok_or_else(|| "Invalid SSH host or port".to_string())?;
-            if !is_safe_ssh_token(&host) {
+            if !is_safe_ssh_name(&host) {
                 return Err("Invalid SSH hostname".to_string());
             }
             let identity_file = get_param("key");
@@ -485,7 +507,7 @@ pub(crate) fn parse_bridge_uri(raw: &str) -> Result<BridgeTransport, String> {
             }
             let proxy_jump = get_param("jump");
             if let Some(ref j) = proxy_jump {
-                if !is_safe_ssh_token(j) {
+                if !is_safe_ssh_jump(j) {
                     return Err("Invalid SSH ProxyJump bastion".to_string());
                 }
             }
@@ -721,13 +743,29 @@ fn open_tls_stream(params: &TlsTransportParams) -> Result<StreamOwned<ClientConn
 }
 
 fn connect_host_port(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
-    let addr = (host, port)
+    let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("DNS lookup failed for {host}:{port}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("No addresses resolved for {host}:{port}"))?;
-    TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|e| format!("TCP connect failed to {host}:{port}: {e}"))
+        .take(8)
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("No addresses resolved for {host}:{port}"));
+    }
+    // Try every resolved address (a name often has an unreachable IPv6 and a working
+    // IPv4 one, or the reverse) within a bounded overall budget.
+    let budget_end = Instant::now() + timeout.saturating_mul(2);
+    let mut last_err = String::new();
+    for addr in addrs {
+        let remaining = budget_end.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&addr, timeout.min(remaining)) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("TCP connect failed to {host}:{port}: {last_err}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -965,6 +1003,8 @@ pub(crate) struct LocalBridgeHandle {
     /// can run at a time).
     pub managed_tor: bool,
     stop_flag: Arc<AtomicBool>,
+    /// Client sockets of the running workers, closed on [`Self::stop`].
+    worker_streams: Arc<Mutex<Vec<(u64, TcpStream)>>>,
     sidecar: SidecarCleanup,
     accept_thread: Mutex<Option<thread::JoinHandle<()>>>,
 }
@@ -983,6 +1023,12 @@ impl LocalBridgeHandle {
     pub(crate) fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect_timeout(&self.listen_addr, Duration::from_millis(150));
+        // Wake every worker blocked in a read so none outlives the bridge.
+        if let Ok(mut g) = self.worker_streams.lock() {
+            for (_, s) in g.drain(..) {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
         self.sidecar.stop_child();
         if let Some(handle) = self
             .accept_thread
@@ -999,6 +1045,71 @@ impl LocalBridgeHandle {
 impl Drop for LocalBridgeHandle {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Collects the first few KB of an ssh child's stderr (never forwards it to logs).
+fn collect_ssh_stderr(stderr: Option<std::process::ChildStderr>) -> Arc<Mutex<String>> {
+    let buf = Arc::new(Mutex::new(String::new()));
+    if let Some(mut pipe) = stderr {
+        let sink = buf.clone();
+        let _ = thread::Builder::new()
+            .name("messenger-ssh-stderr".into())
+            .spawn(move || {
+                let mut chunk = [0u8; 512];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Ok(mut g) = sink.lock() {
+                                if g.len() < 4096 {
+                                    g.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+    }
+    buf
+}
+
+/// Turns ssh's stderr into a message the user can act on.
+fn ssh_failure_message(stderr: &str, fallback: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    let reason = if lower.contains("host key verification failed")
+        || lower.contains("no matching host key")
+        || lower.contains("remote host identification has changed")
+    {
+        "the server's host key is unknown or has changed; connect once with ssh in a terminal to verify and accept it, then retry"
+    } else if lower.contains("passphrase") || lower.contains("incorrect passphrase") {
+        "the key needs a passphrase, which cannot be asked for here; use a key without one or load it into ssh-agent"
+    } else if lower.contains("permission denied") || lower.contains("no more authentication methods") {
+        "the server rejected the key (permission denied); check the user name and that the key is authorised"
+    } else if lower.contains("connection refused") {
+        "the server refused the connection"
+    } else if lower.contains("could not resolve hostname") || lower.contains("name or service not known") {
+        "the host name could not be resolved"
+    } else if lower.contains("timed out") || lower.contains("no route to host") {
+        "the server could not be reached"
+    } else if lower.contains("identity file") && lower.contains("not accessible") {
+        "the key file could not be read"
+    } else {
+        ""
+    };
+    if reason.is_empty() {
+        let first = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        if first.is_empty() {
+            format!("SSH tunnel failed ({fallback})")
+        } else {
+            format!("SSH tunnel failed: {}", first.chars().take(160).collect::<String>())
+        }
+    } else {
+        format!("SSH tunnel failed: {reason}")
     }
 }
 
@@ -1068,6 +1179,8 @@ fn start_local_bridge_asked_at(
                 "-o",
                 "StrictHostKeyChecking=yes",
                 "-o",
+                "LogLevel=ERROR",
+                "-o",
                 "ServerAliveInterval=15",
                 "-o",
                 "ServerAliveCountMax=3",
@@ -1080,43 +1193,63 @@ fn start_local_bridge_asked_at(
             if let Some(ref jump) = proxy_jump {
                 cmd.arg("-J").arg(jump);
             }
-            cmd.arg(format!("{user}@{host}"))
+            // `--` ends option parsing so a destination can never be read as a flag.
+            cmd.arg("--")
+                .arg(format!("{user}@{host}"))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let mut child = cmd
-                .spawn()
+                .stderr(Stdio::piped());
+            // Spawned from the application-lifetime supervisor so the tunnel dies with us.
+            let mut child = crate::singbox_sidecar::spawn_with_pdeathsig(cmd)
                 .map_err(|e| format!("Failed spawning /usr/bin/ssh tunnel: {e}"))?;
+            let ssh_errors = collect_ssh_stderr(child.stderr.take());
+            let shared: crate::tor_sidecar::SharedChild = Arc::new(Mutex::new(Some(child)));
 
-            // Wait up to 4s for SSH dynamic port to begin listening
-            let deadline = Instant::now() + Duration::from_secs(4);
+            // Wait up to 8 s for the dynamic SOCKS5 port to begin listening. Another process
+            // could have taken the port between picking it and ssh binding it, so every probe
+            // must reach a socket that our own ssh child owns.
+            let deadline = Instant::now() + Duration::from_secs(8);
             let ssh_addr: SocketAddr = format!("127.0.0.1:{ssh_port}")
                 .parse()
                 .map_err(|_| "Invalid SSH loopback address".to_string())?;
             let mut ready = false;
             while Instant::now() < deadline {
-                if let Ok(Some(status)) = child.try_wait() {
-                    return Err(format!("SSH tunnel exited prematurely ({status})"));
+                {
+                    let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(c) = guard.as_mut() {
+                        if let Ok(Some(status)) = c.try_wait() {
+                            drop(guard);
+                            // Give the stderr reader a moment to hit end-of-file.
+                            thread::sleep(Duration::from_millis(100));
+                            let text = ssh_errors.lock().map(|g| g.clone()).unwrap_or_default();
+                            return Err(ssh_failure_message(&text, &status.to_string()));
+                        }
+                    }
                 }
-                if TcpStream::connect_timeout(&ssh_addr, Duration::from_millis(120)).is_ok() {
-                    ready = true;
-                    break;
+                if let Ok(probe) = TcpStream::connect_timeout(&ssh_addr, Duration::from_millis(120)) {
+                    if crate::singbox_sidecar::verify_connected_peer_owned_by_child(&probe, &shared) {
+                        ready = true;
+                        break;
+                    }
                 }
                 thread::sleep(Duration::from_millis(80));
             }
             if !ready {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Timed out waiting for SSH dynamic SOCKS5 listener".to_string());
+                crate::tor_sidecar::stop_child(&shared);
+                let text = ssh_errors.lock().map(|g| g.clone()).unwrap_or_default();
+                return Err(ssh_failure_message(
+                    &text,
+                    "timed out waiting for the SOCKS5 listener",
+                ));
             }
             (
                 ActiveUpstream::LoopbackSocks {
                     port: ssh_port,
                     username: String::new(),
                     password: String::new(),
-                    verify_peer_child: None,
+                    verify_peer_child: Some(shared.clone()),
                 },
-                Some(Arc::new(Mutex::new(Some(child)))),
+                Some(shared),
                 Vec::new(),
             )
         }
@@ -1126,12 +1259,16 @@ fn start_local_bridge_asked_at(
                 &|pct, summary| crate::connection::report_tor_progress(pct, summary),
                 tor_epoch,
             )?;
+            // Tor does not check SOCKS credentials; random ones only give this bridge its
+            // own circuit isolation (`IsolateSOCKSAuth`). Access control is the peer check:
+            // credentials and traffic go only to a socket our own Tor process owns.
+            let verify_child = tor.child.clone();
             (
                 ActiveUpstream::LoopbackSocks {
                     port: tor.socks_port,
-                    username: String::new(),
-                    password: String::new(),
-                    verify_peer_child: None,
+                    username: security::random_hex(8)?,
+                    password: security::random_hex(16)?,
+                    verify_peer_child: Some(verify_child),
                 },
                 Some(tor.child),
                 Vec::new(),
@@ -1171,6 +1308,8 @@ fn start_local_bridge_asked_at(
     let upstream_arc = Arc::new(effective_upstream);
 
     let active_workers = Arc::new(AtomicUsize::new(0));
+    let worker_streams: Arc<Mutex<Vec<(u64, TcpStream)>>> = Arc::new(Mutex::new(Vec::new()));
+    let worker_streams_accept = worker_streams.clone();
     let accept_thread = thread::Builder::new()
         .name("messenger-bridge-accept".into())
         .spawn(move || {
@@ -1178,6 +1317,18 @@ fn start_local_bridge_asked_at(
             impl Drop for WorkerPermit {
                 fn drop(&mut self) {
                     self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+
+            struct WorkerRegistration {
+                id: u64,
+                registry: Arc<Mutex<Vec<(u64, TcpStream)>>>,
+            }
+            impl Drop for WorkerRegistration {
+                fn drop(&mut self) {
+                    if let Ok(mut g) = self.registry.lock() {
+                        g.retain(|(id, _)| *id != self.id);
+                    }
                 }
             }
 
@@ -1199,14 +1350,29 @@ fn start_local_bridge_asked_at(
                         let u = user_clone.clone();
                         let p = pass_clone.clone();
                         let up = upstream_arc.clone();
+                        let stop = stop_clone.clone();
+                        // Keep a handle so stop() can close this worker's client socket.
+                        let worker_id = WORKER_SEQ.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(clone) = stream.try_clone() {
+                            if let Ok(mut g) = worker_streams_accept.lock() {
+                                g.push((worker_id, clone));
+                            }
+                        }
+                        // Built before the spawn and moved into the closure: if the thread
+                        // cannot start, dropping the rejected closure unregisters the socket.
+                        let registered = WorkerRegistration {
+                            id: worker_id,
+                            registry: worker_streams_accept.clone(),
+                        };
                         let spawned = thread::Builder::new()
                             .name("messenger-bridge-client".into())
                             .spawn(move || {
                                 let _permit = permit;
+                                let _registered = registered;
                                 match up.as_ref() {
                                     ActiveUpstream::Direct(t) => {
                                         let _ = handle_local_socks_client(
-                                            stream, &u, &p, t, None, None,
+                                            stream, &u, &p, t, None, None, &stop,
                                         );
                                     }
                                     ActiveUpstream::LoopbackSocks {
@@ -1225,6 +1391,7 @@ fn start_local_bridge_asked_at(
                                             },
                                             Some((username.as_str(), password.as_str())),
                                             verify_peer_child.as_ref(),
+                                            &stop,
                                         );
                                     }
                                 }
@@ -1248,6 +1415,7 @@ fn start_local_bridge_asked_at(
         display_endpoint,
         managed_tor,
         stop_flag,
+        worker_streams,
         sidecar,
         accept_thread: Mutex::new(Some(accept_thread)),
     }))
@@ -1260,6 +1428,7 @@ fn handle_local_socks_client(
     transport: &BridgeTransport,
     upstream_socks_auth: Option<(&str, &str)>,
     verify_peer_child: Option<&crate::tor_sidecar::SharedChild>,
+    stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let _ = client.set_read_timeout(Some(IO_TIMEOUT));
     let _ = client.set_write_timeout(Some(IO_TIMEOUT));
@@ -1377,7 +1546,7 @@ fn handle_local_socks_client(
             client
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .map_err(|e| e.to_string())?;
-            relay_tcp_and_tls(client, tls)
+            relay_tcp_and_tls(client, tls, stop)
         }
         BridgeTransport::HttpsConnectTls(params) => {
             let mut tls = match open_tls_stream(params) {
@@ -1396,7 +1565,7 @@ fn handle_local_socks_client(
             client
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .map_err(|e| e.to_string())?;
-            relay_tcp_and_tls(client, tls)
+            relay_tcp_and_tls(client, tls, stop)
         }
         BridgeTransport::ShadowsocksAead {
             host,
@@ -1428,7 +1597,7 @@ fn handle_local_socks_client(
             client
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .map_err(|e| e.to_string())?;
-            relay_tcp_and_shadowsocks(client, upstream, *cipher, master_key, enc)
+            relay_tcp_and_shadowsocks(client, upstream, *cipher, master_key, enc, stop)
         }
         BridgeTransport::TorSocks { host, port } => {
             let mut upstream = match connect_host_port(host, *port, IO_TIMEOUT) {
@@ -1442,7 +1611,7 @@ fn handle_local_socks_client(
                 if !crate::singbox_sidecar::verify_connected_peer_owned_by_child(&upstream, child) {
                     let _ = client.write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
                     return Err(
-                        "Upstream sing-box peer ownership check failed; refusing to send credentials"
+                        "Upstream peer ownership check failed; refusing to send credentials"
                             .to_string(),
                     );
                 }
@@ -1455,7 +1624,7 @@ fn handle_local_socks_client(
             client
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .map_err(|e| e.to_string())?;
-            relay_two_tcp(client, upstream)
+            relay_two_tcp(client, upstream, stop)
         }
         BridgeTransport::SshDynamic { .. }
         | BridgeTransport::TorManaged { .. }
@@ -1568,63 +1737,206 @@ fn http_connect_client_handshake<S: Read + Write>(
 
     let mut header = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
+    let mut complete = false;
     while header.len() < 8192 {
         stream
             .read_exact(&mut byte)
             .map_err(|e| format!("HTTPS CONNECT response read failed: {e}"))?;
         header.push(byte[0]);
         if header.ends_with(b"\r\n\r\n") {
+            complete = true;
             break;
         }
     }
+    if !complete {
+        return Err("Upstream HTTPS CONNECT response headers are too large".to_string());
+    }
     let text = String::from_utf8_lossy(&header);
     let status_line = text.lines().next().unwrap_or("");
-    if !status_line.contains(" 200") {
+    if !connect_status_is_ok(status_line) {
         return Err(format!("Upstream HTTPS CONNECT rejected: {status_line}"));
     }
     Ok(())
 }
 
-fn relay_two_tcp(mut a: TcpStream, mut b: TcpStream) -> Result<(), String> {
-    let _ = a.set_read_timeout(Some(Duration::from_secs(60)));
-    let _ = b.set_read_timeout(Some(Duration::from_secs(60)));
-    let mut a2 = a.try_clone().map_err(|e| e.to_string())?;
-    let mut b2 = b.try_clone().map_err(|e| e.to_string())?;
+/// `HTTP/1.x 200 [reason]` exactly: the version is checked and the status code is the
+/// whole second token (a `200` elsewhere in the line, or `2000`, does not count).
+fn connect_status_is_ok(status_line: &str) -> bool {
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next().unwrap_or("");
+    let code = parts.next().unwrap_or("");
+    (version == "HTTP/1.1" || version == "HTTP/1.0") && code == "200"
+}
+
+/// How often a blocked relay wakes up to look at the stop flag and the idle clock.
+const RELAY_TICK_MS: i32 = 1000;
+/// A relayed connection with no bytes in either direction for this long is dropped.
+const RELAY_IDLE_LIMIT: Duration = Duration::from_secs(600);
+/// Once one side has closed, the other side gets this long to finish.
+const RELAY_HALF_CLOSE_LIMIT: Duration = Duration::from_secs(30);
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+extern "C" {
+    fn poll(fds: *mut PollFd, nfds: std::os::raw::c_ulong, timeout: i32) -> i32;
+}
+
+/// Waits up to `timeout_ms` for any of `socks` to become readable (or hung up or in
+/// error, which a following read reports). One entry per socket, in order.
+fn poll_readable(socks: &[&TcpStream], timeout_ms: i32) -> Vec<bool> {
+    use std::os::unix::io::AsRawFd;
+    const POLLIN: i16 = 0x001;
+    let mut fds: Vec<PollFd> = socks
+        .iter()
+        .map(|s| PollFd {
+            fd: s.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        })
+        .collect();
+    // SAFETY: `fds` is a valid, exclusively borrowed array of `fds.len()` pollfd structs.
+    let rc = unsafe { poll(fds.as_mut_ptr(), fds.len() as std::os::raw::c_ulong, timeout_ms) };
+    if rc <= 0 {
+        return vec![false; socks.len()];
+    }
+    fds.iter().map(|f| f.revents != 0).collect()
+}
+
+/// Activity clock shared by the two directions of one relayed connection, so the idle
+/// timeout counts silence in both directions together.
+struct RelayClock {
+    start: Instant,
+    last_ms: AtomicU64,
+    closed_at_ms: AtomicU64,
+}
+
+impl RelayClock {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            last_ms: AtomicU64::new(0),
+            closed_at_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64 + 1
+    }
+
+    fn touch(&self) {
+        self.last_ms.store(self.now_ms(), Ordering::Relaxed);
+    }
+
+    fn note_close(&self) {
+        let _ = self
+            .closed_at_ms
+            .compare_exchange(0, self.now_ms(), Ordering::Relaxed, Ordering::Relaxed);
+    }
+
+    fn expired(&self) -> bool {
+        let now = self.now_ms();
+        let closed = self.closed_at_ms.load(Ordering::Relaxed);
+        if closed != 0 && now.saturating_sub(closed) > RELAY_HALF_CLOSE_LIMIT.as_millis() as u64 {
+            return true;
+        }
+        now.saturating_sub(self.last_ms.load(Ordering::Relaxed)) > RELAY_IDLE_LIMIT.as_millis() as u64
+    }
+}
+
+/// Blocks (in one-second ticks) until `sock` has data to read. `false` when the bridge
+/// stopped or the connection has been idle for too long.
+fn wait_for_data(sock: &TcpStream, clock: &RelayClock, stop: &AtomicBool) -> bool {
+    loop {
+        if stop.load(Ordering::SeqCst) || clock.expired() {
+            return false;
+        }
+        if poll_readable(&[sock], RELAY_TICK_MS)[0] {
+            return true;
+        }
+    }
+}
+
+/// Copies `src` to `dst` until EOF, error, stop or idle expiry. A clean EOF half-closes
+/// `dst`; anything else closes both so the opposite direction ends too.
+fn pump_tcp(mut src: TcpStream, mut dst: TcpStream, clock: &RelayClock, stop: &AtomicBool) {
+    let _ = src.set_read_timeout(None);
+    let mut buf = vec![0u8; 16 * 1024];
+    let clean = loop {
+        if !wait_for_data(&src, clock, stop) {
+            break false;
+        }
+        match src.read(&mut buf) {
+            Ok(0) => break true,
+            Ok(n) => {
+                clock.touch();
+                if dst.write_all(&buf[..n]).is_err() {
+                    break false;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break false,
+        }
+    };
+    if clean {
+        clock.note_close();
+        let _ = dst.shutdown(Shutdown::Write);
+    } else {
+        let _ = src.shutdown(Shutdown::Both);
+        let _ = dst.shutdown(Shutdown::Both);
+    }
+}
+
+fn relay_two_tcp(a: TcpStream, b: TcpStream, stop: &Arc<AtomicBool>) -> Result<(), String> {
+    let clock = Arc::new(RelayClock::new());
+    clock.touch();
+    let a2 = a.try_clone().map_err(|e| e.to_string())?;
+    let b2 = b.try_clone().map_err(|e| e.to_string())?;
+    let (clock2, stop2) = (clock.clone(), stop.clone());
     let t = thread::Builder::new()
         .name("messenger-bridge-relay".into())
-        .spawn(move || {
-            let _ = std::io::copy(&mut a2, &mut b2);
-            let _ = b2.shutdown(Shutdown::Write);
-        })
+        .spawn(move || pump_tcp(a2, b2, &clock2, &stop2))
         .map_err(|e| format!("Failed starting bridge relay thread: {e}"))?;
-    let _ = std::io::copy(&mut b, &mut a);
-    let _ = a.shutdown(Shutdown::Write);
+    pump_tcp(b, a, &clock, stop);
     let _ = t.join();
     Ok(())
 }
 
-/// Multiplexes blocking `TcpStream` <-> `rustls::StreamOwned` safely without needing `try_clone` on TLS.
+/// Multiplexes a blocking `TcpStream` and a `rustls::StreamOwned` on one thread (the TLS
+/// stream cannot be cloned) by sleeping in `poll(2)` on both sockets instead of spinning.
 fn relay_tcp_and_tls(
     mut client: TcpStream,
     mut tls: StreamOwned<ClientConnection, TcpStream>,
+    stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let _ = client.set_nonblocking(true);
     let _ = tls.sock.set_nonblocking(true);
-    let mut c_buf = [0u8; 8192];
-    let mut t_buf = [0u8; 8192];
+    let clock = RelayClock::new();
+    clock.touch();
+    let mut c_buf = [0u8; 16 * 1024];
+    let mut t_buf = [0u8; 16 * 1024];
     let mut client_eof = false;
     let mut tls_eof = false;
-    let mut idle_ticks = 0u32;
 
     while !(client_eof && tls_eof) {
+        if stop.load(Ordering::SeqCst) || clock.expired() {
+            break;
+        }
         let mut progressed = false;
 
         if !client_eof {
             match client.read(&mut c_buf) {
                 Ok(0) => {
                     client_eof = true;
+                    clock.note_close();
                     tls.conn.send_close_notify();
+                    let _ = tls.sock.set_nonblocking(false);
                     let _ = tls.flush();
+                    let _ = tls.sock.set_nonblocking(true);
                     progressed = true;
                 }
                 Ok(n) => {
@@ -1645,6 +1957,7 @@ fn relay_tcp_and_tls(
             match tls.read(&mut t_buf) {
                 Ok(0) => {
                     tls_eof = true;
+                    clock.note_close();
                     let _ = client.shutdown(Shutdown::Write);
                     progressed = true;
                 }
@@ -1663,15 +1976,20 @@ fn relay_tcp_and_tls(
         }
 
         if progressed {
-            idle_ticks = 0;
+            clock.touch();
         } else {
-            idle_ticks += 1;
-            if idle_ticks > 12_000 {
-                break;
+            let mut socks: Vec<&TcpStream> = Vec::with_capacity(2);
+            if !client_eof {
+                socks.push(&client);
             }
-            thread::sleep(Duration::from_millis(2));
+            if !tls_eof {
+                socks.push(&tls.sock);
+            }
+            let _ = poll_readable(&socks, RELAY_TICK_MS);
         }
     }
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = tls.sock.shutdown(Shutdown::Both);
     Ok(())
 }
 
@@ -1681,42 +1999,65 @@ fn relay_tcp_and_shadowsocks(
     cipher: ShadowsocksCipher,
     master_key: [u8; 32],
     mut enc: SsAeadCipherState,
+    stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = upstream.set_read_timeout(Some(Duration::from_secs(30)));
-    let mut client_rd = client.try_clone().map_err(|e| e.to_string())?;
+    let _ = client.set_read_timeout(None);
+    // Reads inside one SS chunk keep a bound; waiting between chunks is done by poll.
+    let _ = upstream.set_read_timeout(Some(IO_TIMEOUT));
+    let clock = Arc::new(RelayClock::new());
+    clock.touch();
+    let client_rd = client.try_clone().map_err(|e| e.to_string())?;
     let mut upstream_wr = upstream.try_clone().map_err(|e| e.to_string())?;
 
+    let (tx_clock, tx_stop) = (clock.clone(), stop.clone());
     let tx_thread = thread::spawn(move || {
+        let mut client_rd = client_rd;
         let mut buf = vec![0u8; SS_MAX_CHUNK_LEN];
-        loop {
+        let clean = loop {
+            if !wait_for_data(&client_rd, &tx_clock, &tx_stop) {
+                break false;
+            }
             match client_rd.read(&mut buf) {
-                Ok(0) | Err(_) => {
-                    let _ = upstream_wr.shutdown(Shutdown::Write);
-                    break;
-                }
+                Ok(0) => break true,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break false,
                 Ok(n) => {
+                    tx_clock.touch();
                     let Ok(chunk) = enc.seal_chunk(&buf[..n]) else {
-                        break;
+                        break false;
                     };
                     if upstream_wr.write_all(&chunk).is_err() {
-                        break;
+                        break false;
                     }
                 }
             }
+        };
+        if clean {
+            tx_clock.note_close();
+            let _ = upstream_wr.shutdown(Shutdown::Write);
+        } else {
+            let _ = upstream_wr.shutdown(Shutdown::Both);
+            let _ = client_rd.shutdown(Shutdown::Both);
         }
     });
 
     // Server sends its 32-byte salt first
     let mut rx_salt = [0u8; 32];
-    if upstream.read_exact(&mut rx_salt).is_ok() {
+    if wait_for_data(&upstream, &clock, stop) && upstream.read_exact(&mut rx_salt).is_ok() {
         let mut dec = SsAeadCipherState::new(cipher, &master_key, &rx_salt);
-        while let Ok(Some(plain)) = dec.read_chunk(&mut upstream) {
-            if client.write_all(&plain).is_err() {
-                break;
+        while wait_for_data(&upstream, &clock, stop) {
+            match dec.read_chunk(&mut upstream) {
+                Ok(Some(plain)) => {
+                    clock.touch();
+                    if client.write_all(&plain).is_err() {
+                        break;
+                    }
+                }
+                _ => break,
             }
         }
     }
+    clock.note_close();
     let _ = client.shutdown(Shutdown::Write);
     let _ = tx_thread.join();
     Ok(())
@@ -1740,9 +2081,14 @@ pub(crate) enum EgressDecision {
     AllowDirect,
     UseProxy(String),
     BlockedByKillSwitch(String),
+    /// The route is an MTProto/web proxy that cannot carry web content.
+    TelegramOnlyProxy(String),
 }
 
 struct GlobalProxyState {
+    /// Kind of the enabled TDLib proxy when it can only carry Telegram traffic
+    /// (MTProto or a web proxy), so non-Telegram egress has no proxy to use.
+    telegram_only_proxy: Option<String>,
     active_proxy: Option<ActiveEgressProxy>,
     active_bridge: Option<Arc<LocalBridgeHandle>>,
     kill_switch_override: Option<bool>,
@@ -1754,6 +2100,7 @@ fn global_state() -> &'static RwLock<GlobalProxyState> {
         RwLock::new(GlobalProxyState {
             active_proxy: None,
             active_bridge: None,
+            telegram_only_proxy: None,
             kill_switch_override: None,
         })
     })
@@ -1773,18 +2120,6 @@ pub(crate) fn set_kill_switch_override(val: Option<bool>) {
     if let Ok(mut guard) = global_state().write() {
         guard.kill_switch_override = val;
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn is_auto_failover_enabled() -> bool {
-    utils::setting_bool("proxy-auto-failover", true)
-}
-
-pub(crate) fn active_egress_proxy() -> Option<ActiveEgressProxy> {
-    global_state()
-        .read()
-        .ok()
-        .and_then(|g| g.active_proxy.clone())
 }
 
 /// Updates the unified egress proxy from a native TDLib proxy (`SOCKS5`/`HTTP`/`MTProto`).
@@ -1847,6 +2182,17 @@ pub(crate) fn sync_active_tdlib_proxy(proxy: Option<&tdlib::types::AddedProxy>) 
         }
     });
 
+    let telegram_only = proxy.and_then(|added| {
+        if !added.is_enabled {
+            return None;
+        }
+        match &added.proxy.r#type {
+            tdlib::enums::ProxyType::Mtproto(_) => Some("MTProto".to_string()),
+            tdlib::enums::ProxyType::Web(_) => Some("Web".to_string()),
+            _ => None,
+        }
+    });
+
     if let Ok(mut guard) = global_state().write() {
         // Keep active encrypted bridge if TDLib is currently pointed at our own loopback bridge
         if let Some(ref bridge) = guard.active_bridge {
@@ -1860,6 +2206,7 @@ pub(crate) fn sync_active_tdlib_proxy(proxy: Option<&tdlib::types::AddedProxy>) 
             }
         }
         guard.active_proxy = next;
+        guard.telegram_only_proxy = telegram_only;
     }
 }
 
@@ -1885,6 +2232,7 @@ pub(crate) fn publish_bridge(handle: Arc<LocalBridgeHandle>) -> Result<(), Strin
             .write()
             .map_err(|_| "Proxy state lock poisoned".to_string())?;
         guard.active_proxy = Some(proxy);
+        guard.telegram_only_proxy = None;
         guard.active_bridge.replace(handle)
     };
     if let Some(old_bridge) = old {
@@ -1917,6 +2265,17 @@ pub(crate) fn start_replacement_bridge(
     start_local_bridge_asked_at(transport, tor_epoch)
 }
 
+/// The proxy that carries the app's own (non-TDLib) traffic now, if any.
+pub(crate) fn active_egress_proxy() -> Option<ActiveEgressProxy> {
+    global_state().read().ok().and_then(|g| g.active_proxy.clone())
+}
+
+/// Whether Telegram's traffic goes through a proxy that carries only Telegram's own protocol
+/// (MTProto or a web proxy), so nothing else can be routed through it.
+pub(crate) fn telegram_only_proxy_active() -> bool {
+    global_state().read().is_ok_and(|g| g.telegram_only_proxy.is_some())
+}
+
 pub(crate) fn clear_active_proxy() {
     let old = if let Ok(mut guard) = global_state().write() {
         guard.active_proxy = None;
@@ -1937,30 +2296,108 @@ fn percent_encode_userinfo(s: &str) -> String {
     crate::utils::percent_encode(s)
 }
 
-fn is_loopback_target_url(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else {
-        return false;
-    };
-    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let hostport = auth.rsplit('@').next().unwrap_or("");
-    let host = if let Some(s) = hostport.strip_prefix('[') {
-        s.split(']').next().unwrap_or("")
-    } else {
-        hostport.split(':').next().unwrap_or("")
-    };
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "localhost" | "127.0.0.1" | "::1"
-    )
+/// An `http(s)://` URL as the web stack will read it: parsed by GLib's URI parser (the same
+/// rules WebKit and libsoup apply), after rejecting what parsers disagree on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StrictHttpUrl {
+    pub scheme: String,
+    /// Lower-case host, IPv6 without brackets, no trailing dot.
+    pub host: String,
+    /// Explicit port, if any.
+    pub port: Option<u16>,
 }
+
+impl StrictHttpUrl {
+    /// `scheme://host[:port]`, the origin web content is held to.
+    pub(crate) fn origin(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        // The scheme's default port is dropped: WebKit canonicalizes `https://h:443` to
+        // `https://h`, so both spellings are one origin.
+        let default_port = match self.scheme.as_str() {
+            "https" => Some(443),
+            "http" => Some(80),
+            _ => None,
+        };
+        match self.port.filter(|p| Some(*p) != default_port) {
+            Some(port) => format!("{}://{host}:{port}", self.scheme),
+            None => format!("{}://{host}", self.scheme),
+        }
+    }
+}
+
+/// Parses `url` strictly. Control characters, whitespace and backslashes (which browsers
+/// treat as `/`, so `https://evil.example\@localhost/` has a different host there) are
+/// refused outright, as is any userinfo. Only `http` and `https` with a host qualify.
+pub(crate) fn strict_http_url(url: &str) -> Option<StrictHttpUrl> {
+    if url.is_empty()
+        || url.len() > 8192
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let uri = glib::Uri::parse(url, glib::UriFlags::NONE).ok()?;
+    let scheme = uri.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    if uri.userinfo().is_some_and(|u| !u.is_empty()) {
+        return None;
+    }
+    let host = uri.host()?.to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_string();
+    if host.is_empty() {
+        return None;
+    }
+    let port = u16::try_from(uri.port()).ok().filter(|p| *p != 0);
+    Some(StrictHttpUrl { scheme, host, port })
+}
+
+/// `localhost`, `*.localhost`, the IPv4 loopback /8, `::1` (also as an IPv4-mapped address).
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_loopback_target_url(url: &str) -> bool {
+    strict_http_url(url).is_some_and(|u| is_loopback_host(&u.host))
+}
+
+/// Hosts a proxied WebKit session reaches directly: loopback only.
+const WEBKIT_IGNORE_HOSTS: &[&str] = &["127.0.0.1", "localhost", "::1"];
 
 /// Decides how non-TDLib HTTP egress (Mini Apps, Custom GIF Repos) must route `target_url`.
 pub(crate) fn egress_decision_for_url(target_url: &str, allow_loopback_bypass: bool) -> EgressDecision {
     if allow_loopback_bypass && is_loopback_target_url(target_url) {
         return EgressDecision::AllowDirect;
     }
-    if let Some(active) = active_egress_proxy() {
+    let (active, telegram_only) = match global_state().read() {
+        Ok(g) => (g.active_proxy.clone(), g.telegram_only_proxy.clone()),
+        Err(_) => (None, None),
+    };
+    if let Some(active) = active {
         return EgressDecision::UseProxy(active.internal_proxy_uri);
+    }
+    if let Some(kind) = telegram_only {
+        // MTProto and web proxies speak only Telegram's protocol; this traffic cannot
+        // use them, and silently going direct would bypass the route the user chose.
+        return EgressDecision::TelegramOnlyProxy(format!(
+            "The active {kind} proxy can only carry Telegram traffic, not web content"
+        ));
     }
     if is_kill_switch_enabled() {
         return EgressDecision::BlockedByKillSwitch(
@@ -1980,7 +2417,9 @@ pub(crate) fn curl_proxy_config_stanza(target_url: &str) -> Result<Option<String
             "proxy = \"{}\"\n",
             utils::curl_config_escape(&uri)
         ))),
-        EgressDecision::BlockedByKillSwitch(reason) => Err(reason),
+        EgressDecision::BlockedByKillSwitch(reason) | EgressDecision::TelegramOnlyProxy(reason) => {
+            Err(reason)
+        }
     }
 }
 
@@ -2001,32 +2440,79 @@ pub(crate) fn webkit_proxy_uri(uri: &str) -> String {
     trimmed.to_string()
 }
 
+/// Why a WebKit session got no route.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WebkitRouteRefusal {
+    /// Never connect directly is on and no proxy carries web content.
+    KillSwitch(String),
+    /// The route is an MTProto/web proxy; direct would need the user's explicit say-so.
+    TelegramOnlyProxy(String),
+}
+
+impl WebkitRouteRefusal {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::KillSwitch(m) | Self::TelegramOnlyProxy(m) => m,
+        }
+    }
+}
+
 /// Applies the unified active proxy (or Kill-Switch blackhole) to a `webkit6::NetworkSession`.
 pub(crate) fn apply_webkit_proxy_to_session(
     session: &webkit6::NetworkSession,
     target_url: &str,
-) -> Result<String, String> {
-    match egress_decision_for_url(target_url, true) {
+) -> Result<String, WebkitRouteRefusal> {
+    apply_webkit_proxy_to_session_with(session, target_url, false)
+}
+
+/// [`apply_webkit_proxy_to_session`]; `allow_direct_for_telegram_only` lets the user's
+/// explicit choice send this session direct when the route is an MTProto/web proxy (never
+/// while Never connect directly is on).
+///
+/// The session never switches to direct mode because `target_url` looks like loopback:
+/// loopback is reachable only through the proxy's ignore-hosts list, so a later navigation
+/// to any other host still follows the route (or the blackhole).
+pub(crate) fn apply_webkit_proxy_to_session_with(
+    session: &webkit6::NetworkSession,
+    target_url: &str,
+    allow_direct_for_telegram_only: bool,
+) -> Result<String, WebkitRouteRefusal> {
+    match egress_decision_for_url(target_url, false) {
         EgressDecision::AllowDirect => {
             session.set_proxy_settings(webkit6::NetworkProxyMode::Default, None);
             Ok("direct".to_string())
         }
         EgressDecision::UseProxy(uri) => {
             let webkit_uri = webkit_proxy_uri(&uri);
-            let settings = webkit6::NetworkProxySettings::new(
-                Some(&webkit_uri),
-                &["127.0.0.1", "localhost", "::1"],
-            );
+            let settings =
+                webkit6::NetworkProxySettings::new(Some(&webkit_uri), WEBKIT_IGNORE_HOSTS);
             session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&settings));
             Ok("proxied".to_string())
         }
+        EgressDecision::TelegramOnlyProxy(reason) => {
+            if allow_direct_for_telegram_only && !is_kill_switch_enabled() {
+                session.set_proxy_settings(webkit6::NetworkProxyMode::NoProxy, None);
+                return Ok("direct-by-choice".to_string());
+            }
+            blackhole_webkit_session(session);
+            Err(WebkitRouteRefusal::TelegramOnlyProxy(reason))
+        }
         EgressDecision::BlockedByKillSwitch(reason) => {
             // Defense in depth: even if a frame tries to navigate, force unreachable loopback proxy
-            let blackhole = webkit6::NetworkProxySettings::new(Some("http://127.0.0.1:1"), &[]);
-            session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&blackhole));
-            Err(reason)
+            blackhole_webkit_session(session);
+            if is_loopback_target_url(target_url) {
+                // Local QA pages still load through the ignore list; nothing else does.
+                return Ok("loopback-only".to_string());
+            }
+            Err(WebkitRouteRefusal::KillSwitch(reason))
         }
     }
+}
+
+fn blackhole_webkit_session(session: &webkit6::NetworkSession) {
+    let blackhole =
+        webkit6::NetworkProxySettings::new(Some("http://127.0.0.1:1"), WEBKIT_IGNORE_HOSTS);
+    session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&blackhole));
 }
 
 // ---------------------------------------------------------------------------
@@ -2213,14 +2699,17 @@ fn bridge_profiles_path() -> PathBuf {
         .join("proxy_bridges.json")
 }
 
-pub(crate) fn list_bridge_profiles() -> Vec<BridgeProfile> {
-    let Ok(raw) = std::fs::read_to_string(bridge_profiles_path()) else {
-        return Vec::new();
+/// Serialises every read-modify-write of the profiles file.
+static PROFILES_LOCK: Mutex<()> = Mutex::new(());
+
+/// Parses the profiles file text. A document that is not a JSON array is an error (the
+/// caller must not overwrite it); single malformed entries are skipped.
+fn parse_bridge_profiles(raw: &str) -> Result<Vec<BridgeProfile>, String> {
+    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(raw) else {
+        return Err("not a JSON array".to_string());
     };
-    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    arr.into_iter()
+    Ok(arr
+        .into_iter()
         .filter_map(|v| {
             let obj = v.as_object()?;
             let id = obj.get("id")?.as_str()?.trim().to_string();
@@ -2237,7 +2726,36 @@ pub(crate) fn list_bridge_profiles() -> Vec<BridgeProfile> {
                 enabled,
             })
         })
-        .collect()
+        .collect())
+}
+
+/// Loads the saved profiles. A missing file is an empty list; an unreadable or corrupt
+/// file is an error, and a corrupt one is first copied to a `.bak-*` file so nothing the
+/// user saved is lost to a later write.
+fn load_bridge_profiles() -> Result<Vec<BridgeProfile>, String> {
+    let path = bridge_profiles_path();
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Saved bridge profiles could not be read: {e}")),
+    };
+    parse_bridge_profiles(&raw).map_err(|why| {
+        let suffix = security::random_hex(4).unwrap_or_else(|_| "x".to_string());
+        let mut backup = path.clone().into_os_string();
+        backup.push(format!(".bak-{suffix}"));
+        let kept = utils::write_private_file_atomic(&PathBuf::from(&backup), raw.as_bytes()).is_ok();
+        log::warn!("Saved bridge profiles are corrupt ({why}); backup kept: {kept}");
+        "Saved bridge profiles are unreadable; a backup copy was kept next to the file. Fix or remove the file to continue."
+            .to_string()
+    })
+}
+
+pub(crate) fn list_bridge_profiles() -> Vec<BridgeProfile> {
+    let _guard = PROFILES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    load_bridge_profiles().unwrap_or_else(|e| {
+        log::warn!("{e}");
+        Vec::new()
+    })
 }
 
 fn save_bridge_profiles(profiles: &[BridgeProfile]) -> Result<(), String> {
@@ -2266,13 +2784,10 @@ pub(crate) fn upsert_bridge_profile(
     }
     parse_bridge_uri(&profile.uri)?;
     if profile.id.trim().is_empty() {
-        profile.id = format!(
-            "bridge-{}-{}",
-            std::process::id(),
-            PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)
-        );
+        profile.id = format!("bridge-{}", security::random_hex(8)?);
     }
-    let mut profiles = list_bridge_profiles();
+    let _guard = PROFILES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut profiles = load_bridge_profiles()?;
     if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
         *existing = profile;
     } else {
@@ -2283,7 +2798,8 @@ pub(crate) fn upsert_bridge_profile(
 }
 
 pub(crate) fn delete_bridge_profile(id: &str) -> Result<Vec<BridgeProfile>, String> {
-    let mut profiles = list_bridge_profiles();
+    let _guard = PROFILES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut profiles = load_bridge_profiles()?;
     profiles.retain(|p| p.id != id);
     save_bridge_profiles(&profiles)?;
     Ok(profiles)
@@ -2916,6 +3432,217 @@ pub(crate) fn run_advanced_proxy_self_test() -> Result<AdvancedProxyTestReport, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multibyte_percent_input_never_panics() {
+        // A '%' followed by multibyte characters must not be sliced mid-character.
+        for input in ["%é", "%\u{1F600}ab", "a%ü%", "%é9", "é%", "%%%%é"] {
+            let _ = percent_decode(input);
+            let _ = parse_bridge_uri(&format!("socks5s://{input}@host:1080"));
+            let _ = parse_bridge_uri(&format!("ssh://{input}@host"));
+        }
+        assert_eq!(percent_decode("a%20b%zz%é"), "a b%zz%é");
+        assert_eq!(percent_decode("%e2%82%ac"), "\u{20AC}");
+    }
+
+    #[test]
+    fn ssh_jump_hops_are_validated_one_by_one() {
+        assert!(is_safe_ssh_jump("bastion"));
+        assert!(is_safe_ssh_jump("me@bastion.example:2222,other@[::1]:22"));
+        assert!(!is_safe_ssh_jump("ok,-oProxyCommand=id"));
+        assert!(!is_safe_ssh_jump("-oProxyCommand=id"));
+        assert!(!is_safe_ssh_jump("a,,b"));
+        assert!(!is_safe_ssh_jump("host%h"));
+        assert!(!is_safe_ssh_jump("us er@host"));
+        assert!(parse_bridge_uri("ssh://u@h?jump=ok,-oProxyCommand=id").is_err());
+        assert!(parse_bridge_uri("ssh://u@h?jump=bastion").is_ok());
+        assert!(parse_bridge_uri("ssh://u%25@h").is_err());
+        assert!(parse_bridge_uri("ssh://u@h%25").is_err());
+        assert!(parse_bridge_uri("ssh://u@h?key=/srv/keys/%d").is_err());
+        assert!(parse_bridge_uri("ssh://-oProxyCommand@h").is_err());
+    }
+
+    #[test]
+    fn legacy_ss_base64_with_slash_is_not_split() {
+        // base64("aes-256-gcm:pa??ss>>word@example.com:8388") contains '/' characters.
+        let payload = "aes-256-gcm:pa??ss>>word@example.com:8388";
+        let encoded = B64_STD.encode(payload);
+        assert!(encoded.contains('/'), "test needs a '/' in the base64: {encoded}");
+        for uri in [format!("ss://{encoded}"), format!("ss://{encoded}#tag")] {
+            match parse_bridge_uri(&uri) {
+                Ok(BridgeTransport::ShadowsocksAead { host, port, password, .. }) => {
+                    assert_eq!(host, "example.com");
+                    assert_eq!(port, 8388);
+                    assert_eq!(password, "pa??ss>>word");
+                }
+                other => panic!("legacy ss:// did not parse: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn connect_status_must_be_exactly_200() {
+        assert!(connect_status_is_ok("HTTP/1.1 200 Connection established"));
+        assert!(connect_status_is_ok("HTTP/1.0 200 OK"));
+        assert!(connect_status_is_ok("HTTP/1.1 200"));
+        assert!(!connect_status_is_ok("HTTP/1.1 407 Proxy Authentication Required 200"));
+        assert!(!connect_status_is_ok("HTTP/1.1 2000 nope"));
+        assert!(!connect_status_is_ok("HTTP/1.1 403 Forbidden (try 200)"));
+        assert!(!connect_status_is_ok("ICY 200 OK"));
+        assert!(!connect_status_is_ok(""));
+    }
+
+    #[test]
+    fn connect_handshake_rejects_oversized_response() {
+        struct Junk;
+        impl Read for Junk {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(b'x');
+                Ok(buf.len())
+            }
+        }
+        impl Write for Junk {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let target = TargetAddr::Domain("example.com".into(), 443);
+        assert!(http_connect_client_handshake(&mut Junk, "", "", &target).is_err());
+    }
+
+    #[test]
+    fn ssh_failures_are_explained() {
+        assert!(ssh_failure_message("Host key verification failed.\n", "x").contains("host key"));
+        assert!(ssh_failure_message("user@h: Permission denied (publickey).", "x")
+            .contains("rejected the key"));
+        assert!(ssh_failure_message("Enter passphrase for key '/k':", "x").contains("passphrase"));
+        assert!(ssh_failure_message("", "exit status: 255").contains("exit status: 255"));
+        assert!(ssh_failure_message("weird failure\nmore", "x").contains("weird failure"));
+    }
+
+    #[test]
+    fn corrupt_profiles_file_is_an_error_not_an_empty_list() {
+        assert!(parse_bridge_profiles("{ not json").is_err());
+        assert!(parse_bridge_profiles("{\"a\":1}").is_err());
+        assert_eq!(parse_bridge_profiles("[]").unwrap().len(), 0);
+        let ok = parse_bridge_profiles(
+            r#"[{"id":"a","name":"n","uri":"tor://","enabled":false},{"id":"","name":"x","uri":"y"}]"#,
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 1);
+        assert!(!ok[0].enabled);
+    }
+
+    #[test]
+    fn strict_url_rejects_ambiguous_hosts() {
+        assert!(strict_http_url("https://evil.example\\@localhost/").is_none());
+        assert!(strict_http_url(&format!("https://{}@example.com/", "user:pw")).is_none());
+        assert!(strict_http_url("https://exa mple.com/").is_none());
+        assert!(strict_http_url("https://example.com/\u{7}").is_none());
+        assert!(strict_http_url("javascript:alert(1)").is_none());
+        assert!(strict_http_url("file:///etc/passwd").is_none());
+        assert!(strict_http_url("https://").is_none());
+        let u = strict_http_url("HTTPS://Example.COM:8443/a?b#c").unwrap();
+        assert_eq!(u.host, "example.com");
+        assert_eq!(u.origin(), "https://example.com:8443");
+        let v6 = strict_http_url("http://[::1]:8080/x").unwrap();
+        assert_eq!(v6.host, "::1");
+        assert_eq!(v6.origin(), "http://[::1]:8080");
+        // Scheme-default ports are the same origin as no port at all.
+        let a = strict_http_url("https://example.com:443/x").unwrap();
+        let b = strict_http_url("https://example.com/x").unwrap();
+        assert_eq!(a.origin(), b.origin());
+        assert_eq!(a.origin(), "https://example.com");
+        let c = strict_http_url("http://localhost:80/").unwrap();
+        assert_eq!(c.origin(), strict_http_url("http://localhost/").unwrap().origin());
+        // A default port of the other scheme is not a default.
+        assert_eq!(
+            strict_http_url("https://example.com:80/").unwrap().origin(),
+            "https://example.com:80"
+        );
+        assert_ne!(
+            strict_http_url("http://example.com:443/").unwrap().origin(),
+            "http://example.com"
+        );
+    }
+
+    #[test]
+    fn loopback_hosts_are_recognised_exactly() {
+        let loopback_high = std::net::Ipv4Addr::new(127, 9, 9, 9).to_string();
+        for h in ["localhost", "LOCALHOST", "127.0.0.1", &loopback_high, "::1", "[::1]", "::ffff:127.0.0.1", "app.localhost"] {
+            assert!(is_loopback_host(h), "{h}");
+        }
+        let private_v4 = std::net::Ipv4Addr::new(10, 0, 0, 1).to_string();
+        for h in ["127.0.0.1.evil.example", "localhost.evil.example", "example.com", &private_v4, "::2", ""] {
+            assert!(!is_loopback_host(h), "{h}");
+        }
+        assert!(is_loopback_target_url("http://[::1]:8080/a"));
+        assert!(is_loopback_target_url("http://127.0.0.1:1/"));
+        assert!(!is_loopback_target_url("https://evil.example\\@localhost/"));
+        assert!(!is_loopback_target_url("https://localhost@evil.example/"));
+        assert!(!is_loopback_target_url("http://127.0.0.1@evil.example/"));
+    }
+
+    #[test]
+    fn connect_tries_every_resolved_address() {
+        // "localhost" resolves to ::1 and 127.0.0.1 on most hosts; only 127.0.0.1 listens.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = thread::spawn(move || listener.accept().is_ok());
+        let stream = connect_host_port("localhost", port, Duration::from_secs(2));
+        assert!(stream.is_ok(), "{:?}", stream.err());
+        drop(stream);
+        let _ = accepted.join();
+    }
+
+    #[test]
+    fn relay_clock_counts_both_directions_and_half_close() {
+        let clock = RelayClock::new();
+        clock.touch();
+        assert!(!clock.expired());
+        clock.note_close();
+        assert!(!clock.expired());
+    }
+
+    #[test]
+    fn relay_copies_both_ways_and_honours_stop() {
+        let echo = TcpListener::bind("127.0.0.1:0").unwrap();
+        let echo_addr = echo.local_addr().unwrap();
+        thread::spawn(move || {
+            if let Ok((mut c, _)) = echo.accept() {
+                let mut buf = [0u8; 64];
+                while let Ok(n) = c.read(&mut buf) {
+                    if n == 0 || c.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let relay_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay_addr = relay_listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_relay = stop.clone();
+        let relay = thread::spawn(move || {
+            let (client, _) = relay_listener.accept().unwrap();
+            let upstream = TcpStream::connect(echo_addr).unwrap();
+            relay_two_tcp(client, upstream, &stop_relay).unwrap();
+        });
+        let mut app = TcpStream::connect(relay_addr).unwrap();
+        app.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        app.write_all(b"ping").unwrap();
+        let mut got = [0u8; 4];
+        app.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ping");
+        // Idle but open: the relay must keep waiting, then end when the bridge stops.
+        thread::sleep(Duration::from_millis(1200));
+        stop.store(true, Ordering::SeqCst);
+        let t0 = Instant::now();
+        relay.join().unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(4));
+    }
 
     #[test]
     fn parses_all_advanced_bridge_schemes() {

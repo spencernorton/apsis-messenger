@@ -33,7 +33,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageIndicators {
-        const NAME: &'static str = "PaplMessageIndicators";
+        const NAME: &'static str = "ApsisMessageIndicators";
         type Type = super::MessageIndicators;
         type ParentType = gtk::Widget;
 

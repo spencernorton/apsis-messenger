@@ -33,6 +33,8 @@ mod imp {
         pub(super) secret_chats: RefCell<HashMap<i32, model::SecretChat>>,
         pub(super) calls: RefCell<HashMap<i32, tdlib::types::Call>>,
         pub(super) active_call_id: Cell<i32>,
+        /// Incoming calls turned away because another call was live.
+        pub(super) declined_busy_calls: RefCell<std::collections::HashSet<i32>>,
         pub(super) group_calls: RefCell<HashMap<i32, tdlib::types::GroupCall>>,
         pub(super) group_call_participants:
             RefCell<HashMap<i32, Vec<tdlib::types::GroupCallParticipant>>>,
@@ -72,6 +74,12 @@ mod imp {
             SIGNALS.get_or_init(|| {
                 vec![
                     glib::subclass::Signal::builder("call-changed").build(),
+                    // (call_id: i32) — one call changed, including the update
+                    // that ends it; `ClientStateSession::call` still returns
+                    // it while the signal is emitted.
+                    glib::subclass::Signal::builder("call-updated")
+                        .param_types([i32::static_type()])
+                        .build(),
                     // (call_id: i32, data: String base64) — encrypted tgcalls
                     // signaling payload from Update::NewCallSignalingData.
                     glib::subclass::Signal::builder("new-call-signaling-data")
@@ -204,7 +212,7 @@ impl ClientStateSession {
             .borrow_mut()
             .entry(chat.id())
             .or_insert_with(|| chat.clone());
-        Ok(self.chat(chat.id()))
+        Ok(self.try_chat(chat.id()).unwrap_or(chat))
     }
 
     /// Returns the `model::Chat` of the specified id. Panics if the chat is not present.
@@ -218,17 +226,18 @@ impl ClientStateSession {
     }
 
     pub(crate) fn upsert_user(&self, td_user: tdlib::types::User) -> model::User {
-        let mut users = self.imp().users.borrow_mut();
-
-        match users.entry(td_user.id) {
-            Entry::Occupied(entry) => {
-                let user = entry.get();
+        // The borrow must not be held while the user is updated: its property
+        // notifications run handlers that look users up in this session.
+        let existing = self.imp().users.borrow().get(&td_user.id).cloned();
+        match existing {
+            Some(user) => {
                 user.update(td_user);
-                user.to_owned()
+                user
             }
-            Entry::Vacant(entry) => {
+            None => {
+                let id = td_user.id;
                 let user = model::User::new(self, td_user);
-                entry.insert(user.clone());
+                self.imp().users.borrow_mut().insert(id, user.clone());
                 user
             }
         }
@@ -296,7 +305,11 @@ impl ClientStateSession {
 
         result.map(|data| {
             let tdlib::enums::Users::Users(users) = data;
-            users.user_ids.into_iter().map(|id| self.user(id)).collect()
+            users
+                .user_ids
+                .into_iter()
+                .filter_map(|id| self.try_user(id))
+                .collect()
         })
     }
 
@@ -452,57 +465,77 @@ impl ClientStateSession {
                 // No need to update the chat positions here, tdlib sends
                 // the correct chat positions in other updates later
                 let chat_id = data.chat.id;
-                let mut chats = self.imp().chats.borrow_mut();
-                chats
-                    .entry(chat_id)
-                    .or_insert_with(|| model::Chat::new(self, data.chat));
+                if self.try_chat(chat_id).is_none() {
+                    // Build the chat before borrowing the map: creating it parses the
+                    // last message, which looks chats up in this very map.
+                    let chat = model::Chat::new(self, data.chat);
+                    self.imp()
+                        .chats
+                        .borrow_mut()
+                        .entry(chat_id)
+                        .or_insert(chat);
+                }
             }
-            ChatTitle(ref data) => self.chat(data.chat_id).handle_update(update),
-            ChatPhoto(ref data) => self.chat(data.chat_id).handle_update(update),
-            ChatPermissions(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatTitle(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatPhoto(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatPermissions(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             ChatLastMessage(ref data) => {
-                let chat = self.chat(data.chat_id);
+                let Some(chat) = self.chat_for_update(data.chat_id) else {
+                    return;
+                };
                 for position in &data.positions {
                     self.handle_chat_position_update(&chat, position);
                 }
                 chat.handle_update(update);
             }
             ChatPosition(ref data) => {
-                self.handle_chat_position_update(&self.chat(data.chat_id), &data.position)
+                if let Some(chat) = self.chat_for_update(data.chat_id) {
+                    self.handle_chat_position_update(&chat, &data.position)
+                }
             }
-            ChatReadInbox(ref data) => self.chat(data.chat_id).handle_update(update),
-            ChatReadOutbox(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatReadInbox(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatReadOutbox(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             ChatDraftMessage(ref data) => {
-                let chat = self.chat(data.chat_id);
+                let Some(chat) = self.chat_for_update(data.chat_id) else {
+                    return;
+                };
                 for position in &data.positions {
                     self.handle_chat_position_update(&chat, position);
                 }
                 chat.handle_update(update);
             }
             ChatFolders(_) => self.chat_folder_list().handle_update(update),
-            ChatNotificationSettings(ref data) => self.chat(data.chat_id).handle_update(update),
-            ChatUnreadMentionCount(ref data) => self.chat(data.chat_id).handle_update(update),
-            ChatBlockList(ref data) => self.chat(data.chat_id).handle_update(update),
-            ChatIsMarkedAsUnread(ref data) => self.chat(data.chat_id).handle_update(update),
-            DeleteMessages(ref data) => self.chat(data.chat_id).handle_update(update),
-            ChatAction(ref data) => self.chat(data.chat_id).handle_update(update),
-            MessageContent(ref data) => self.chat(data.chat_id).handle_update(update),
+            ChatNotificationSettings(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatUnreadMentionCount(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatBlockList(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatIsMarkedAsUnread(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            DeleteMessages(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatAction(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            MessageContent(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             AnimatedEmojiMessageClicked(ref data) => {
-                self.chat(data.chat_id).handle_update(update)
+                self.with_chat(data.chat_id, |chat| chat.handle_update(update))
             }
-            MessageContentOpened(ref data) => self.chat(data.chat_id).handle_update(update),
-            MessageEdited(ref data) => self.chat(data.chat_id).handle_update(update),
-            MessageIsPinned(ref data) => self.chat(data.chat_id).handle_update(update),
-            MessageInteractionInfo(ref data) => self.chat(data.chat_id).handle_update(update),
-            MessageMentionRead(ref data) => self.chat(data.chat_id).handle_update(update),
-            MessageSendSucceeded(ref data) => self.chat(data.message.chat_id).handle_update(update),
-            NewMessage(ref data) => self.chat(data.message.chat_id).handle_update(update),
+            MessageContentOpened(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            MessageEdited(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            MessageIsPinned(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            MessageInteractionInfo(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            MessageMentionRead(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            MessageSendSucceeded(ref data) => self.with_chat(data.message.chat_id, |chat| chat.handle_update(update)),
+            NewMessage(ref data) => self.with_chat(data.message.chat_id, |chat| chat.handle_update(update)),
             BasicGroup(data) => {
-                let mut basic_groups = self.imp().basic_groups.borrow_mut();
-                match basic_groups.entry(data.basic_group.id) {
-                    Entry::Occupied(entry) => entry.get().update(data.basic_group),
-                    Entry::Vacant(entry) => {
-                        entry.insert(model::BasicGroup::from(data.basic_group));
+                // Never update while the map is borrowed: handlers look groups up.
+                let existing = self
+                    .imp()
+                    .basic_groups
+                    .borrow()
+                    .get(&data.basic_group.id)
+                    .cloned();
+                match existing {
+                    Some(group) => group.update(data.basic_group),
+                    None => {
+                        let id = data.basic_group.id;
+                        let group = model::BasicGroup::from(data.basic_group);
+                        self.imp().basic_groups.borrow_mut().insert(id, group);
                     }
                 }
             }
@@ -526,23 +559,40 @@ impl ClientStateSession {
                 }
             }
             SecretChat(data) => {
-                let mut secret_chats = self.imp().secret_chats.borrow_mut();
-                match secret_chats.entry(data.secret_chat.id) {
-                    Entry::Occupied(entry) => entry.get().update(data.secret_chat),
-                    Entry::Vacant(entry) => {
-                        entry.insert(model::SecretChat::new(
-                            self.user(data.secret_chat.user_id),
-                            data.secret_chat,
-                        ));
-                    }
+                let existing = self
+                    .imp()
+                    .secret_chats
+                    .borrow()
+                    .get(&data.secret_chat.id)
+                    .cloned();
+                match existing {
+                    Some(secret_chat) => secret_chat.update(data.secret_chat),
+                    None => match self.try_user(data.secret_chat.user_id) {
+                        Some(user) => {
+                            let id = data.secret_chat.id;
+                            let secret_chat = model::SecretChat::new(user, data.secret_chat);
+                            self.imp().secret_chats.borrow_mut().insert(id, secret_chat);
+                        }
+                        None => self.retry_after_fetching_user(
+                            data.secret_chat.user_id,
+                            SecretChat(data),
+                        ),
+                    },
                 }
             }
             Supergroup(data) => {
-                let mut supergroups = self.imp().supergroups.borrow_mut();
-                match supergroups.entry(data.supergroup.id) {
-                    Entry::Occupied(entry) => entry.get().update(data.supergroup),
-                    Entry::Vacant(entry) => {
-                        entry.insert(model::Supergroup::from(data.supergroup));
+                let existing = self
+                    .imp()
+                    .supergroups
+                    .borrow()
+                    .get(&data.supergroup.id)
+                    .cloned();
+                match existing {
+                    Some(group) => group.update(data.supergroup),
+                    None => {
+                        let id = data.supergroup.id;
+                        let group = model::Supergroup::from(data.supergroup);
+                        self.imp().supergroups.borrow_mut().insert(id, group);
                     }
                 }
             }
@@ -590,7 +640,10 @@ impl ClientStateSession {
                 self.upsert_user(data.user);
             }
             UserStatus(data) => {
-                self.user(data.user_id).update_status(data.status);
+                match self.try_user(data.user_id) {
+                    Some(user) => user.update_status(data.status),
+                    None => log::warn!("Ignoring a status update of the unknown user {}", data.user_id),
+                }
             }
             Call(data) => {
                 let call = data.call;
@@ -604,16 +657,50 @@ impl ClientStateSession {
                 let is_incoming_ringing = !call.is_outgoing
                     && matches!(call.state, tdlib::enums::CallState::Pending(ref p) if !p.is_received || !p.is_created);
 
-                if is_live {
-                    self.imp().active_call_id.set(call_id);
-                } else if self.imp().active_call_id.get() == call_id {
-                    self.imp().active_call_id.set(0);
+                let slot = call_slot(
+                    self.imp().active_call_id.get(),
+                    call_id,
+                    is_live,
+                    call.is_outgoing,
+                    self.imp().declined_busy_calls.borrow().contains(&call_id),
+                );
+                match slot {
+                    CallSlot::Primary => self.imp().active_call_id.set(call_id),
+                    CallSlot::Busy => {}
+                    CallSlot::Ended => {
+                        if self.imp().active_call_id.get() == call_id {
+                            self.imp().active_call_id.set(0);
+                        }
+                    }
                 }
 
                 let first_seen = !self.imp().calls.borrow().contains_key(&call_id);
                 self.imp().calls.borrow_mut().insert(call_id, call.clone());
 
-                if is_incoming_ringing && first_seen {
+                if slot == CallSlot::Busy {
+                    // Another call is live: turn this one away, as Telegram's
+                    // apps do, without ringing or notifying.
+                    if self.imp().declined_busy_calls.borrow_mut().insert(call_id) {
+                        log::info!("call {call_id}: declined, another call is in progress");
+                        let client_id = self.client_().id();
+                        let is_video = call.is_video;
+                        utils::spawn(async move {
+                            if let Err(e) = tdlib::functions::discard_call(
+                                call_id,
+                                false,
+                                String::new(),
+                                0,
+                                is_video,
+                                0,
+                                client_id,
+                            )
+                            .await
+                            {
+                                log::warn!("call {call_id}: could not decline: {}", e.message);
+                            }
+                        });
+                    }
+                } else if is_incoming_ringing && first_seen {
                     let caller_name = self
                         .imp()
                         .users
@@ -628,22 +715,38 @@ impl ClientStateSession {
                             gettext("Incoming Voice Call")
                         };
                         let notif = gio::Notification::new(&title);
-                        notif.set_body(Some(&caller_name));
+                        notif.set_body(Some(&if crate::ui::app_is_locked() {
+                            gettext("Locked — unlock Apsis Messenger to see who is calling")
+                        } else {
+                            caller_name
+                        }));
                         notif.set_priority(gio::NotificationPriority::Urgent);
                         let client_id = self.client_().id();
                         notif.set_default_action_and_target_value(
                             "app.select-chat",
                             Some(&(client_id, call.user_id).to_variant()),
                         );
-                        app.send_notification(Some(&format!("call-{call_id}")), &notif);
+                        let key = format!("call-{call_id}");
+                        crate::ui::track_call_notification(&key);
+                        app.send_notification(Some(&key), &notif);
                     }
                 } else if !is_live {
                     if let Some(app) = gio::Application::default() {
-                        app.withdraw_notification(&format!("call-{call_id}"));
+                        let key = format!("call-{call_id}");
+                        crate::ui::untrack_call_notification(&key);
+                        app.withdraw_notification(&key);
                     }
                 }
 
-                self.emit_by_name::<()>("call-changed", &[]);
+                if slot != CallSlot::Busy {
+                    self.emit_by_name::<()>("call-updated", &[&call_id]);
+                    self.emit_by_name::<()>("call-changed", &[]);
+                }
+                if slot == CallSlot::Ended {
+                    // An ended call is not kept: listeners saw it above.
+                    self.imp().calls.borrow_mut().remove(&call_id);
+                    self.imp().declined_busy_calls.borrow_mut().remove(&call_id);
+                }
             }
             NewCallSignalingData(data) => {
                 // Relay the encrypted tgcalls payload to the call window;
@@ -710,8 +813,66 @@ impl ClientStateSession {
 }
 
 impl ClientStateSession {
+    /// The chat an update is about. TDLib describes a chat before it refers to it, so a
+    /// miss means an update we cannot apply: it is skipped, never a crash.
+    fn chat_for_update(&self, chat_id: ChatId) -> Option<model::Chat> {
+        let chat = self.try_chat(chat_id);
+        if chat.is_none() {
+            log::warn!("Ignoring an update for the unknown chat {chat_id}");
+        }
+        chat
+    }
+
+    fn with_chat(&self, chat_id: ChatId, f: impl FnOnce(&model::Chat)) {
+        if let Some(chat) = self.chat_for_update(chat_id) {
+            f(&chat);
+        }
+    }
+
+    /// Fetches a user TDLib has not described yet, then handles `update` again. The
+    /// answer reaches us after TDLib's `updateUser` for it, so the second attempt finds it.
+    fn retry_after_fetching_user(&self, user_id: UserId, update: tdlib::enums::Update) {
+        log::warn!("An update names the unknown user {user_id}; fetching it first");
+        let client_id = self.client_().id();
+        utils::spawn(clone!(@weak self as obj => async move {
+            match tdlib::functions::get_user(user_id, client_id).await {
+                Ok(tdlib::enums::User::User(td_user)) => {
+                    obj.upsert_user(td_user);
+                    if obj.try_user(user_id).is_some() {
+                        obj.handle_update(update);
+                    }
+                }
+                Err(e) => log::warn!("Failed to fetch user {user_id}: {}", e.message),
+            }
+        }));
+    }
+
     pub(crate) fn try_user(&self, user_id: UserId) -> Option<model::User> {
         self.imp().users.borrow().get(&user_id).cloned()
+    }
+
+    /// How many users TDLib has described to this session (QA).
+    pub(crate) fn known_user_count(&self) -> usize {
+        self.imp().users.borrow().len()
+    }
+
+    /// The latest state of one call, while it is live or being announced as
+    /// ended (ended calls are dropped right after their last update).
+    pub(crate) fn call(&self, call_id: i32) -> Option<tdlib::types::Call> {
+        self.imp().calls.borrow().get(&call_id).cloned()
+    }
+
+    /// Connects to updates of one call (its id); read it with [`Self::call`].
+    pub(crate) fn connect_call_updated<F: Fn(&Self, i32) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("call-updated", true, move |values| {
+            let obj = values[0].get().unwrap();
+            let call_id: i32 = values[1].get().unwrap();
+            f(obj, call_id);
+            None
+        })
     }
 
     pub(crate) fn active_call(&self) -> Option<tdlib::types::Call> {
@@ -799,5 +960,48 @@ impl ClientStateSession {
             f(obj, group_call_id, participant_json);
             None
         })
+    }
+}
+
+/// Which slot a call update belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallSlot {
+    /// The call the banner and window follow.
+    Primary,
+    /// An incoming call arriving while another one is live: declined.
+    Busy,
+    /// The call is over.
+    Ended,
+}
+
+fn call_slot(active_id: i32, call_id: i32, is_live: bool, is_outgoing: bool, declined: bool) -> CallSlot {
+    if !is_live {
+        CallSlot::Ended
+    } else if declined {
+        CallSlot::Busy
+    } else if active_id == 0 || active_id == call_id || is_outgoing {
+        CallSlot::Primary
+    } else {
+        CallSlot::Busy
+    }
+}
+
+#[cfg(test)]
+mod call_slot_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_incoming_call_is_busy_and_stays_busy() {
+        assert_eq!(call_slot(0, 5, true, false, false), CallSlot::Primary);
+        assert_eq!(call_slot(5, 5, true, false, false), CallSlot::Primary);
+        assert_eq!(call_slot(5, 6, true, false, false), CallSlot::Busy);
+        assert_eq!(call_slot(0, 6, true, false, true), CallSlot::Busy);
+    }
+
+    #[test]
+    fn ended_calls_free_the_slot_and_own_calls_are_never_busy() {
+        assert_eq!(call_slot(5, 6, false, false, false), CallSlot::Ended);
+        assert_eq!(call_slot(5, 6, false, false, true), CallSlot::Ended);
+        assert_eq!(call_slot(5, 6, true, true, false), CallSlot::Primary);
     }
 }

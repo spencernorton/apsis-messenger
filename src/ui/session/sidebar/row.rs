@@ -11,6 +11,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 
 use crate::expressions;
+use crate::i18n::gettext_f;
 use crate::model;
 use crate::strings;
 use crate::ui;
@@ -23,6 +24,8 @@ mod imp {
     #[template(resource = "/com/norvitech/apsis-messenger/ui/session/sidebar/row.ui")]
     pub(crate) struct Row {
         pub(super) item: glib::WeakRef<model::ChatListItem>,
+        /// The unread count last shown, so a rise can pop the badge.
+        pub(super) last_unread: std::cell::Cell<i32>,
         pub(super) item_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) session_signal_group: OnceCell<glib::SignalGroup>,
@@ -52,7 +55,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Row {
-        const NAME: &'static str = "PaplSidebarRow";
+        const NAME: &'static str = "ApsisSidebarRow";
         type Type = super::Row;
         type ParentType = gtk::Widget;
 
@@ -87,6 +90,24 @@ mod imp {
             klass.install_action("sidebar-row.unmute", None, move |widget, _, _| {
                 widget.set_chat_muted(false)
             });
+            klass.install_action_async("sidebar-row.clear-history", None, |widget, _, _| async move {
+                if let Some(item) = widget.item() {
+                    let anchor = widget.action_anchor();
+                    ui::chat_actions::confirm_clear_history(&anchor, &item.chat_()).await;
+                }
+            });
+            for name in [
+                "sidebar-row.delete-chat",
+                "sidebar-row.leave-group",
+                "sidebar-row.leave-channel",
+            ] {
+                klass.install_action_async(name, None, |widget, _, _| async move {
+                    if let Some(item) = widget.item() {
+                        let anchor = widget.action_anchor();
+                        ui::chat_actions::confirm_remove_chat(&anchor, &item.chat_()).await;
+                    }
+                });
+            }
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -108,6 +129,12 @@ mod imp {
 
         fn show_menu(&self, x: i32, y: i32) {
             let obj = &*self.obj();
+            // Membership can change while the row is shown (left from another device),
+            // and TDLib's deletion flags have no update: refresh them as the menu opens.
+            obj.update_actions();
+            if let Some(item) = obj.item() {
+                ui::chat_actions::refresh_deletion_flags(&item.chat_());
+            }
             let sidebar = utils::ancestor::<_, ui::Sidebar>(obj);
             let menu = sidebar.row_menu();
 
@@ -204,9 +231,14 @@ impl Row {
 
     fn toggle_chat_is_pinned(&self) {
         if let Some(item) = self.item() {
+            let obj = self.clone();
             utils::spawn(async move {
                 if let Err(e) = item.toggle_is_pinned().await {
                     log::warn!("Error on toggling chat's pinned state: {e:?}");
+                    utils::show_toast(
+                        &obj,
+                        gettext_f("Could not change the pin: {error}", &[("error", &e.message)]),
+                    );
                 }
             });
         }
@@ -310,11 +342,20 @@ impl Row {
                 obj.update_actions();
             }),
         );
+        chat_signal_group.connect_local(
+            "deletion-flags-changed",
+            false,
+            clone!(@weak self as obj => @default-return None, move |_| {
+                obj.update_actions();
+                None
+            }),
+        );
         chat_signal_group.connect_notify_local(
             Some("unread-count"),
             clone!(@weak self as obj => move |_, _| {
                 obj.update_status_stack();
                 obj.update_actions();
+                obj.pop_badge_on_rise();
             }),
         );
         chat_signal_group.connect_notify_local(
@@ -422,8 +463,25 @@ impl Row {
         self.update_status_stack();
         self.update_unread_count_style();
         self.update_actions();
+        imp.last_unread
+            .set(item.map_or(0, |i| i.chat_().unread_count()));
+        // A chat just started, joined or written to for the first time slides in.
+        if item.is_some_and(|i| i.is_newly_listed()) {
+            crate::ui::motion::pulse_css_class(self, "chat-row-enter", 360);
+        }
 
         self.notify("item");
+    }
+
+    fn pop_badge_on_rise(&self) {
+        let Some(item) = self.item() else {
+            return;
+        };
+        let count = item.chat_().unread_count();
+        let previous = self.imp().last_unread.replace(count);
+        if count > previous && self.is_mapped() {
+            crate::ui::motion::pulse_css_class(&*self.imp().unread_count_label, "badge-pop", 420);
+        }
     }
 
     fn update_message_status_icon(&self) {
@@ -634,12 +692,41 @@ impl Row {
                 let muted = is_chat_effectively_muted(&chat);
                 self.update_mute_actions(!muted, muted);
             }
+
+            self.update_removal_actions(Some((
+                ui::chat_actions::removal_for(&chat),
+                ui::chat_actions::can_clear_history(&chat),
+            )));
         } else {
             self.update_archive_actions(false, false);
             self.update_pin_actions(false, false);
             self.update_mark_as_unread_actions(false, false);
             self.update_mute_actions(false, false);
+            self.update_removal_actions(None);
         }
+    }
+
+    /// The sidebar outlives this row, which is recycled once its chat leaves the list,
+    /// so dialogs and toasts hang off it.
+    fn action_anchor(&self) -> gtk::Widget {
+        self.ancestor(ui::Sidebar::static_type())
+            .unwrap_or_else(|| self.clone().upcast())
+    }
+
+    fn update_removal_actions(&self, removal: Option<(ui::chat_actions::Removal, bool)>) {
+        use ui::chat_actions::Removal;
+        let can_clear = removal.is_some_and(|(_, can_clear)| can_clear);
+        let removal = removal.map(|(removal, _)| removal);
+        self.action_set_enabled("sidebar-row.clear-history", can_clear);
+        self.action_set_enabled(
+            "sidebar-row.delete-chat",
+            removal == Some(Removal::DeleteChat) && can_clear,
+        );
+        self.action_set_enabled("sidebar-row.leave-group", removal == Some(Removal::LeaveGroup));
+        self.action_set_enabled(
+            "sidebar-row.leave-channel",
+            removal == Some(Removal::LeaveChannel),
+        );
     }
 
     fn update_archive_actions(&self, archive: bool, unarchive: bool) {
@@ -663,7 +750,7 @@ impl Row {
     }
 }
 
-fn is_chat_effectively_muted(chat: &model::Chat) -> bool {
+pub(crate) fn is_chat_effectively_muted(chat: &model::Chat) -> bool {
     let settings = chat.notification_settings();
     if !settings.0.use_default_mute_for {
         return settings.0.mute_for > 0;

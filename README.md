@@ -27,7 +27,7 @@
 
 *Demonstration state rendered in an isolated sandbox with synthetic messages and fixtures — nothing personal.*
 
-**Apsis Messenger** is an unofficial native **Telegram desktop client** for Linux (Ubuntu 26.04 LTS, GNOME, and Wayland), currently in **public beta** as it approaches a full `v1.0` release. It is an actively maintained continuation of [Paper Plane](https://github.com/paper-plane-developers/paper-plane) (forked from upstream commit `ab48a3e`), rebuilt around TDLib 1.8.71 with end-to-end encrypted Secret Chats, WebRTC voice and video calls, forum topics, inline expandable reply threads, in-app WebKitGTK 6 Telegram Mini Apps, and a built-in multi-protocol censorship-circumvention proxy engine. All traffic goes directly to Telegram (or through a proxy/Tor route you configure) with zero telemetry and zero embedded shared API keys.
+**Apsis Messenger** is an unofficial native **Telegram desktop client** for Linux (Ubuntu 26.04 LTS, GNOME, and Wayland), currently in **public beta** as it approaches a full `v1.0` release. It is built around TDLib 1.8.71 with end-to-end encrypted Secret Chats, WebRTC voice and video calls, forum topics, inline expandable reply threads, in-app WebKitGTK 6 Telegram Mini Apps, and a built-in multi-protocol censorship-circumvention proxy engine. All traffic goes directly to Telegram (or through a proxy/Tor route you configure) with zero telemetry and zero embedded shared API keys.
 
 ## Feature tour
 
@@ -51,7 +51,7 @@
   <tr>
     <td width="50%" align="center">
       <img alt="Native encrypted Telegram WebRTC voice and video calls with live quality indicators" src="docs/screenshots/calls-dark.png">
-      <br><sub><strong>Native WebRTC voice &amp; video calls</strong> — 1:1 and group calls with acoustic echo cancellation, 4-emoji encryption check, and local Opus recording.</sub>
+      <br><sub><strong>Native WebRTC voice &amp; video calls</strong> — 1:1 and group calls with acoustic echo cancellation, 4-emoji encryption check, relayed routing through your proxy, and local recording of the other side.</sub>
     </td>
     <td width="50%" align="center">
       <picture>
@@ -67,13 +67,13 @@
 
 **Native GTK4 & Libadwaita Telegram ergonomics.** Smooth frame-clock mouse-wheel scrolling, muted inline video autoplay, frameless direct-on-chat emoji and reaction animations, rich article cover link previews (including live composer pre-loading), customisable bubble themes, and optional desktop glass chrome when `norvi-window-glass` is installed.
 
-**End-to-end encrypted Secret Chats & WebRTC calls.** Create and manage TDLib Secret Chats with self-destruct timers and key identicons on Linux desktop, alongside native 1:1 and group WebRTC voice and video calls with acoustic echo cancellation, noise suppression, and private `0600` local Opus call recording.
+**End-to-end encrypted Secret Chats & WebRTC calls.** Create and manage TDLib Secret Chats with self-destruct timers and key identicons on Linux desktop, alongside native 1:1 and group WebRTC voice and video calls with acoustic echo cancellation, noise suppression, private `0600` local Opus recording of the other person's audio (your own microphone is not mixed in), Wayland screen sharing through the desktop portal, and calls that follow your proxy settings (relayed-only connections, with an explicit prompt if your proxy cannot carry call media).
 
 **Forum topics & inline expandable threads.** Browse Telegram forum groups with a seamless full-height topics column and cursor-anchored right-click management (`New Topic`, `Rename`, `Pin`, `Close`, `Delete`). Expand reply threads inline right inside the chat stream with a vertical spine, stacked replier avatars, and a quick-reply pill.
 
 **In-app Telegram Mini Apps & clean external links.** Run Telegram Web Apps natively inside WebKitGTK 6 with unified proxy routing, theme sync, and `TelegramWebviewProxy` IPC, while opening external hyperlinks in your desktop browser without library path leakage.
 
-**Built-in censorship circumvention & top-5 proxy switcher.** Orchestrate managed Tor (plain, `obfs4`, `snowflake`), VLESS/Reality and Hysteria2 (via optional `sing-box`), Shadowsocks AEAD, SOCKS5-over-TLS, HTTPS CONNECT, SSH dynamic tunnels, and native Telegram SOCKS5/HTTP/MTProto proxies — with a sidebar quick-switcher showing your 5 lowest-ping routes, fail-closed kill switch, and automatic failover.
+**Built-in censorship circumvention & top-5 proxy switcher.** Orchestrate managed Tor (plain, `obfs4`, `snowflake`), VLESS/Reality and Hysteria2 (via optional `sing-box`), Shadowsocks AEAD, SOCKS5-over-TLS, HTTPS CONNECT, SSH dynamic tunnels, and native Telegram SOCKS5/HTTP/MTProto proxies — with a sidebar quick-switcher showing your 5 lowest-ping routes, an opt-in kill switch ("Never connect directly"), and automatic failover. MTProto and web proxies carry only Telegram's own traffic: Mini Apps, GIF search and calls ask before connecting directly while one is your route.
 
 **Personal Telegram API key onboarding (zero shared ban risk).** Apsis Messenger ships with zero embedded API keys. On first launch, a guided 60-second setup screen walks you through registering your own free personal `api_id` and `api_hash` at `my.telegram.org` and saves them privately (`0600`) on your machine only.
 
@@ -121,13 +121,13 @@ Run `apsis-messenger --doctor` afterwards to verify patched GTK, GStreamer WebRT
 - [FORK.md](FORK.md) — fork contract, patched GTK 4.22.4 details, and Telegram API credential custody.
 - [docs/message-support.md](docs/message-support.md) — supported Telegram message types and media features.
 - [docs/scope.md](docs/scope.md) — project scope and design boundaries.
-- [NOTICE](NOTICE) — upstream Paper Plane, TDLib, GTK, and third-party licence notices.
+- [NOTICE](NOTICE) — upstream attribution, TDLib, GTK, and third-party licence notices.
 
 ## Where your data lives
 
 | Path | Purpose |
 |---|---|
-| `~/.local/share/apsis-messenger/` | TDLib account databases, managed Tor data, and private `0600` Opus call recordings |
+| `~/.local/share/apsis-messenger/` | TDLib account databases, managed Tor data, and private `0600` Opus recordings of the other person's call audio |
 | `~/.config/apsis-messenger/api.env` | Your personal Telegram `TG_API_ID` and `TG_API_HASH` (mode `0600`) |
 | `~/.config/apsis-messenger/` | Proxy bridge profiles (`0600`), custom GIF repositories, quick snippets, per-chat wallpapers, auto-translate settings |
 | `~/.cache/apsis-messenger/` | Cached GIF thumbnails and temporary media previews |

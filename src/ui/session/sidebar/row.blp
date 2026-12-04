@@ -1,7 +1,7 @@
 using Gtk 4.0;
 using Adw 1;
 
-template $PaplSidebarRow {
+template $ApsisSidebarRow {
   layout-manager:   BoxLayout {
     spacing: 12;
   };
@@ -16,7 +16,7 @@ template $PaplSidebarRow {
     pressed => $on_long_pressed() swapped;
   }
 
-  $PaplSidebarAvatar {
+  $ApsisSidebarAvatar {
     item: bind template.item as <$ChatListItem>.chat;
   }
 
@@ -71,7 +71,7 @@ template $PaplSidebarRow {
           styles ["small-body"]
         }
 
-        $PaplSidebarMiniThumbnail minithumbnail {
+        $ApsisSidebarMiniThumbnail minithumbnail {
           visible: "False";
           valign: "center";
         }

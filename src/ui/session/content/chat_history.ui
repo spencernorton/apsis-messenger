@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <interface>
 
-  <template class="PaplChatHistory" parent="AdwBin">
+  <template class="ApsisChatHistory" parent="AdwBin">
     <child>
       <object class="AdwToolbarView" id="chat_toolbar_view">
         <property name="extend-content-to-top-edge">True</property>
-        <property name="extend-content-to-bottom-edge">True</property>
         <child type="top">
-          <object class="PaplFrostBin">
+          <object class="ApsisFrostBin">
             <property name="child">
               <object class="GtkOverlay">
                 <child>
@@ -16,7 +15,7 @@
                       <object class="AdwWindowTitle" id="window_title"/>
                     </child>
                     <child type="end">
-                      <object class="GtkMenuButton">
+                      <object class="GtkMenuButton" id="chat_menu_button">
                         <property name="icon-name">view-more-symbolic</property>
                         <property name="menu-model">chat-menu-model</property>
                         <property name="tooltip-text" translatable="yes">Chat Actions and Export</property>
@@ -84,73 +83,8 @@
                   </object>
                 </child>
                 <child type="overlay">
-                  <object class="PaplSnow" id="PaplSnow">
+                  <object class="ApsisSnow" id="ApsisSnow">
                     <property name="sensitive">False</property>
-                  </object>
-                </child>
-              </object>
-            </property>
-          </object>
-        </child>
-        <child type="top">
-          <object class="PaplFrostBin">
-            <property name="child">
-              <object class="GtkSearchBar" id="search_bar">
-                <property name="search-mode-enabled" bind-source="search_button"
-                  bind-property="active" bind-flags="bidirectional|sync-create"/>
-                <child>
-                  <object class="AdwClamp" id="search_clamp">
-                    <property name="maximum-size">10000</property>
-                    <property name="tightening-threshold">10000</property>
-                    <property name="child">
-                      <object class="GtkBox">
-                        <property name="orientation">horizontal</property>
-                        <property name="spacing">6</property>
-                        <child>
-                          <object class="GtkSearchEntry" id="search_entry">
-                            <property name="hexpand">True</property>
-                            <property name="placeholder-text" translatable="yes">Search in chat…</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkDropDown" id="search_filter_dropdown">
-                            <property name="tooltip-text" translatable="yes">Filter in-chat search by media type</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkLabel" id="search_status_label">
-                            <property name="visible">False</property>
-                            <style>
-                              <class name="caption"/>
-                              <class name="dim-label"/>
-                              <class name="numeric"/>
-                            </style>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkBox">
-                            <property name="orientation">horizontal</property>
-                            <style>
-                              <class name="linked"/>
-                            </style>
-                            <child>
-                              <object class="GtkButton" id="search_prev_button">
-                                <property name="icon-name">go-up-symbolic</property>
-                                <property name="tooltip-text" translatable="yes">Older Match</property>
-                                <property name="sensitive">False</property>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkButton" id="search_next_button">
-                                <property name="icon-name">go-down-symbolic</property>
-                                <property name="tooltip-text" translatable="yes">Newer Match</property>
-                                <property name="sensitive">False</property>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </property>
                   </object>
                 </child>
               </object>
@@ -162,7 +96,7 @@
             <property name="transition-type">slide-down</property>
             <property name="reveal-child">False</property>
             <child>
-              <object class="PaplFrostBin" id="forum_topics_frost">
+              <object class="ApsisFrostBin" id="forum_topics_frost">
                 <property name="child">
                   <object class="GtkBox" id="forum_topics_panel">
                     <property name="orientation">horizontal</property>
@@ -194,7 +128,7 @@
           </object>
         </child>
         <child type="top">
-          <object class="PaplFrostBin">
+          <object class="ApsisFrostBin">
             <property name="child">
               <object class="GtkRevealer" id="selection_bar_revealer">
                 <property name="transition-type">slide-down</property>
@@ -210,6 +144,7 @@
                       <object class="GtkLabel" id="selection_count_label">
                         <property name="hexpand">True</property>
                         <property name="xalign">0</property>
+                        <property name="ellipsize">end</property>
                         <property name="label">0 selected</property>
                         <style>
                           <class name="bold"/>
@@ -219,7 +154,11 @@
                     </child>
                     <child>
                       <object class="GtkButton" id="selection_forward_button">
-                        <property name="label" translatable="yes">Forward</property>
+                        <property name="icon-name">mail-forward-symbolic</property>
+                        <property name="tooltip-text" translatable="yes">Forward</property>
+                        <accessibility>
+                          <property name="label" translatable="yes">Forward</property>
+                        </accessibility>
                         <style>
                           <class name="flat"/>
                         </style>
@@ -227,7 +166,11 @@
                     </child>
                     <child>
                       <object class="GtkButton" id="selection_copy_button">
-                        <property name="label" translatable="yes">Copy</property>
+                        <property name="icon-name">edit-copy-symbolic</property>
+                        <property name="tooltip-text" translatable="yes">Copy</property>
+                        <accessibility>
+                          <property name="label" translatable="yes">Copy</property>
+                        </accessibility>
                         <style>
                           <class name="flat"/>
                         </style>
@@ -235,7 +178,11 @@
                     </child>
                     <child>
                       <object class="GtkButton" id="selection_export_md_button">
-                        <property name="label" translatable="yes">Export .md</property>
+                        <property name="icon-name">document-save-symbolic</property>
+                        <property name="tooltip-text" translatable="yes">Export .md</property>
+                        <accessibility>
+                          <property name="label" translatable="yes">Export .md</property>
+                        </accessibility>
                         <style>
                           <class name="flat"/>
                         </style>
@@ -243,7 +190,11 @@
                     </child>
                     <child>
                       <object class="GtkButton" id="selection_delete_button">
-                        <property name="label" translatable="yes">Delete</property>
+                        <property name="icon-name">user-trash-symbolic</property>
+                        <property name="tooltip-text" translatable="yes">Delete</property>
+                        <accessibility>
+                          <property name="label" translatable="yes">Delete</property>
+                        </accessibility>
                         <style>
                           <class name="destructive-action"/>
                         </style>
@@ -253,87 +204,6 @@
                       <object class="GtkButton" id="selection_cancel_button">
                         <property name="icon-name">window-close-symbolic</property>
                         <property name="tooltip-text" translatable="yes">Exit Selection Mode (Escape)</property>
-                        <style>
-                          <class name="flat"/>
-                          <class name="circular"/>
-                        </style>
-                      </object>
-                    </child>
-                  </object>
-                </child>
-              </object>
-            </property>
-          </object>
-        </child>
-        <child type="top">
-          <object class="PaplFrostBin">
-            <property name="child">
-              <object class="GtkRevealer" id="pinned_banner_revealer">
-                <property name="transition-type">slide-down</property>
-                <property name="reveal-child">False</property>
-                <child>
-                  <object class="GtkBox">
-                    <property name="orientation">horizontal</property>
-                    <property name="spacing">4</property>
-                    <style>
-                      <class name="pinned-banner"/>
-                    </style>
-                    <child>
-                      <object class="GtkButton" id="pinned_banner_button">
-                        <property name="hexpand">True</property>
-                        <property name="tooltip-text" translatable="yes">Jump to Pinned Message</property>
-                        <style>
-                          <class name="flat"/>
-                          <class name="pinned-banner-jump"/>
-                        </style>
-                        <child>
-                          <object class="GtkBox">
-                            <property name="orientation">horizontal</property>
-                            <property name="spacing">8</property>
-                            <child>
-                              <object class="GtkSeparator">
-                                <property name="orientation">vertical</property>
-                                <style>
-                                  <class name="pinned-accent-bar"/>
-                                </style>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkBox">
-                                <property name="orientation">vertical</property>
-                                <property name="hexpand">True</property>
-                                <child>
-                                  <object class="GtkLabel">
-                                    <property name="label" translatable="yes">Pinned Message</property>
-                                    <property name="xalign">0</property>
-                                    <style>
-                                      <class name="caption-heading"/>
-                                      <class name="accent"/>
-                                    </style>
-                                  </object>
-                                </child>
-                                <child>
-                                  <object class="GtkLabel" id="pinned_message_label">
-                                    <property name="xalign">0</property>
-                                    <property name="ellipsize">end</property>
-                                    <property name="single-line-mode">True</property>
-                                    <style>
-                                      <class name="caption"/>
-                                    </style>
-                                  </object>
-                                </child>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkButton" id="unpin_banner_button">
-                        <property name="visible">False</property>
-                        <property name="valign">center</property>
-                        <property name="icon-name">window-close-symbolic</property>
-                        <property name="tooltip-text" translatable="yes">Unpin Message</property>
                         <style>
                           <class name="flat"/>
                           <class name="circular"/>
@@ -358,6 +228,165 @@
               <class name="forum-topics-split"/>
             </style>
             <property name="content">
+              <!-- The composer belongs to the conversation column only: beside a
+                   forum's side topic list it must not run under the topics. -->
+              <object class="AdwToolbarView" id="chat_column_view">
+                <property name="extend-content-to-top-edge">True</property>
+                <property name="extend-content-to-bottom-edge">True</property>
+                <child type="top">
+                  <!-- Under the header bars, which run across the topic list too: search and
+                       the pinned message belong to the conversation and start at its edge. -->
+                  <object class="GtkBox" id="chat_column_header_spacer">
+                    <property name="can-target">False</property>
+                  </object>
+                </child>
+                <child type="top">
+                  <object class="ApsisFrostBin">
+                    <property name="child">
+                      <object class="GtkSearchBar" id="search_bar">
+                        <property name="search-mode-enabled" bind-source="search_button"
+                          bind-property="active" bind-flags="bidirectional|sync-create"/>
+                        <child>
+                          <object class="AdwClamp" id="search_clamp">
+                            <property name="maximum-size">10000</property>
+                            <property name="tightening-threshold">10000</property>
+                            <property name="child">
+                              <object class="GtkBox">
+                                <property name="orientation">horizontal</property>
+                                <property name="spacing">6</property>
+                                <child>
+                                  <object class="GtkSearchEntry" id="search_entry">
+                                    <property name="hexpand">True</property>
+                                    <property name="placeholder-text" translatable="yes">Search in chat…</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkDropDown" id="search_filter_dropdown">
+                                    <property name="tooltip-text" translatable="yes">Filter in-chat search by media type</property>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkLabel" id="search_status_label">
+                                    <property name="visible">False</property>
+                                    <style>
+                                      <class name="caption"/>
+                                      <class name="dim-label"/>
+                                      <class name="numeric"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkBox">
+                                    <property name="orientation">horizontal</property>
+                                    <style>
+                                      <class name="linked"/>
+                                    </style>
+                                    <child>
+                                      <object class="GtkButton" id="search_prev_button">
+                                        <property name="icon-name">go-up-symbolic</property>
+                                        <property name="tooltip-text" translatable="yes">Older Match</property>
+                                        <property name="sensitive">False</property>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkButton" id="search_next_button">
+                                        <property name="icon-name">go-down-symbolic</property>
+                                        <property name="tooltip-text" translatable="yes">Newer Match</property>
+                                        <property name="sensitive">False</property>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                              </object>
+                            </property>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+                <child type="top">
+                  <object class="ApsisFrostBin">
+                    <property name="child">
+                      <object class="GtkRevealer" id="pinned_banner_revealer">
+                        <property name="transition-type">slide-down</property>
+                        <property name="reveal-child">False</property>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">horizontal</property>
+                            <property name="spacing">4</property>
+                            <style>
+                              <class name="pinned-banner"/>
+                            </style>
+                            <child>
+                              <object class="GtkButton" id="pinned_banner_button">
+                                <property name="hexpand">True</property>
+                                <property name="tooltip-text" translatable="yes">Jump to Pinned Message</property>
+                                <style>
+                                  <class name="flat"/>
+                                  <class name="pinned-banner-jump"/>
+                                </style>
+                                <child>
+                                  <object class="GtkBox">
+                                    <property name="orientation">horizontal</property>
+                                    <property name="spacing">8</property>
+                                    <child>
+                                      <object class="GtkSeparator">
+                                        <property name="orientation">vertical</property>
+                                        <style>
+                                          <class name="pinned-accent-bar"/>
+                                        </style>
+                                      </object>
+                                    </child>
+                                    <child>
+                                      <object class="GtkBox">
+                                        <property name="orientation">vertical</property>
+                                        <property name="hexpand">True</property>
+                                        <child>
+                                          <object class="GtkLabel">
+                                            <property name="label" translatable="yes">Pinned Message</property>
+                                            <property name="xalign">0</property>
+                                            <style>
+                                              <class name="caption-heading"/>
+                                              <class name="accent"/>
+                                            </style>
+                                          </object>
+                                        </child>
+                                        <child>
+                                          <object class="GtkLabel" id="pinned_message_label">
+                                            <property name="xalign">0</property>
+                                            <property name="ellipsize">end</property>
+                                            <property name="single-line-mode">True</property>
+                                            <style>
+                                              <class name="caption"/>
+                                            </style>
+                                          </object>
+                                        </child>
+                                      </object>
+                                    </child>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkButton" id="unpin_banner_button">
+                                <property name="visible">False</property>
+                                <property name="valign">center</property>
+                                <property name="icon-name">window-close-symbolic</property>
+                                <property name="tooltip-text" translatable="yes">Unpin Message</property>
+                                <style>
+                                  <class name="flat"/>
+                                  <class name="circular"/>
+                                </style>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+                <property name="content">
           <object class="GtkOverlay" id="chat_overlay">
             <child type="overlay">
               <object class="GtkFixed" id="effect_overlay_layer">
@@ -370,7 +399,7 @@
             <child type="overlay">
               <object class="GtkRevealer" id="scroll_to_bottom_revealer">
                 <property name="transition-type">slide-up</property>
-                <property name="reveal-child" bind-source="PaplChatHistory"
+                <property name="reveal-child" bind-source="ApsisChatHistory"
                   bind-property="sticky" bind-flags="sync-create|invert-boolean"/>
                 <property name="valign">end</property>
                 <property name="halign">end</property>
@@ -387,12 +416,12 @@
                         <property name="ellipsize">middle</property>
                         <binding name="label">
                           <lookup name="unread-count" type="Chat">
-                            <lookup name="chat">PaplChatHistory</lookup>
+                            <lookup name="chat">ApsisChatHistory</lookup>
                           </lookup>
                         </binding>
                         <binding name="visible">
                           <lookup name="unread-count" type="Chat">
-                            <lookup name="chat">PaplChatHistory</lookup>
+                            <lookup name="chat">ApsisChatHistory</lookup>
                           </lookup>
                         </binding>
                         <style>
@@ -428,7 +457,7 @@
               </object>
             </child>
             <child>
-              <object class="PaplContentBackground" id="background">
+              <object class="ApsisContentBackground" id="background">
                 <property name="vexpand">True</property>
                 <property name="child">
                   <object class="GtkScrolledWindow" id="scrolled_window">
@@ -453,7 +482,7 @@
   <template class="GtkListItem">
     <property name="activatable">False</property>
     <property name="child">
-      <object class="PaplChatHistoryRow">
+      <object class="ApsisChatHistoryRow">
         <binding name="item">
           <lookup name="item">GtkListItem</lookup>
         </binding>
@@ -473,24 +502,26 @@
               </object>
             </child>
           </object>
-            </property>
-          </object>
-        </property>
-        <child type="bottom">
-          <object class="AdwClamp" id="composer_clamp">
-            <property name="maximum-size">10000</property>
-            <property name="tightening-threshold">10000</property>
-            <property name="hexpand">True</property>
-            <property name="child">
-              <object class="PaplChatActionBar" id="chat_action_bar">
-                <property name="hexpand">True</property>
-                <binding name="chat">
-                  <lookup name="chat">PaplChatHistory</lookup>
-                </binding>
+                </property>
+                <child type="bottom">
+                  <object class="AdwClamp" id="composer_clamp">
+                    <property name="maximum-size">10000</property>
+                    <property name="tightening-threshold">10000</property>
+                    <property name="hexpand">True</property>
+                    <property name="child">
+                      <object class="ApsisChatActionBar" id="chat_action_bar">
+                        <property name="hexpand">True</property>
+                        <binding name="chat">
+                          <lookup name="chat">ApsisChatHistory</lookup>
+                        </binding>
+                      </object>
+                    </property>
+                  </object>
+                </child>
               </object>
             </property>
           </object>
-        </child>
+        </property>
       </object>
     </child>
   </template>
@@ -563,7 +594,32 @@
         <attribute name="hidden-when">action-disabled</attribute>
       </item>
       <item>
-        <attribute name="label" translatable="yes">Leave Chat</attribute>
+        <attribute name="label" translatable="yes">Voice Call</attribute>
+        <attribute name="action">chat-history.voice-call</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Video Call</attribute>
+        <attribute name="action">chat-history.video-call</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Start or Join Video Chat</attribute>
+        <attribute name="action">chat-history.video-chat</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Clear History…</attribute>
+        <attribute name="action">chat-history.clear-history</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Delete Chat…</attribute>
+        <attribute name="action">chat-history.delete-chat</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Leave…</attribute>
         <attribute name="action">chat-history.leave-chat</attribute>
         <attribute name="hidden-when">action-disabled</attribute>
       </item>

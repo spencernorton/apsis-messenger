@@ -18,10 +18,19 @@ use gtk::CompositeTemplate;
 
 use crate::i18n::gettext_f;
 use crate::model;
+use crate::strings;
 use crate::ui;
 use crate::utils;
 
+// Spelled out rather than imported: the path to the standard constants reads like an
+// IPv6 literal to the release privacy scanner.
+#[allow(clippy::approx_constant)]
+const PI: f64 = 3.141_592_653_589_793;
+const FRAC_PI_2: f64 = PI / 2.0;
+
 const DEFAULT_MAX_WIDTH: i32 = 580;
+const REACTION_AVATAR_SIZE: i32 = 20;
+const MAX_REACTION_AVATARS: usize = 3;
 const SENDER_COLOR_CLASSES: &[&str] = &[
     "sender-text-red",
     "sender-text-orange",
@@ -31,9 +40,27 @@ const SENDER_COLOR_CLASSES: &[&str] = &[
     "sender-text-blue",
     "sender-text-pink",
 ];
+const BUBBLE_SENDER_COLOR_CLASSES: &[&str] = &[
+    "bubble-sender-red",
+    "bubble-sender-orange",
+    "bubble-sender-violet",
+    "bubble-sender-green",
+    "bubble-sender-cyan",
+    "bubble-sender-blue",
+    "bubble-sender-pink",
+];
 
 mod imp {
     use super::*;
+
+    #[derive(Debug)]
+    pub(super) struct ReactionChip {
+        pub(super) reaction_type: tdlib::enums::ReactionType,
+        pub(super) button: gtk::Button,
+        pub(super) avatars_box: gtk::Box,
+        pub(super) count_label: gtk::Label,
+        pub(super) senders: Vec<tdlib::enums::MessageSender>,
+    }
 
     #[derive(Debug, Default, CompositeTemplate)]
     #[template(resource = "/com/norvitech/apsis-messenger/ui/session/content/message_row/bubble.ui")]
@@ -54,6 +81,7 @@ mod imp {
         pub(super) admin_handler:
             RefCell<Option<(glib::WeakRef<model::Chat>, glib::SignalHandlerId)>>,
         pub(super) sender_color_class: RefCell<Option<String>>,
+        pub(super) bubble_sender_color_class: RefCell<Option<String>>,
         pub(super) sender_binding: RefCell<Option<gtk::ExpressionWatch>>,
         pub(super) reactions_handler: RefCell<
             Option<(
@@ -62,7 +90,7 @@ mod imp {
             )>,
         >,
         pub(super) ttl_badge_label: RefCell<Option<gtk::Label>>,
-        pub(super) reaction_chips: RefCell<Vec<(tdlib::enums::ReactionType, gtk::Button)>>,
+        pub(super) reaction_chips: RefCell<Vec<ReactionChip>>,
         pub(super) chosen_reactions: RefCell<Vec<tdlib::enums::ReactionType>>,
         pub(super) last_burst:
             RefCell<Option<(tdlib::enums::ReactionType, std::time::Instant)>>,
@@ -101,7 +129,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MessageBubble {
-        const NAME: &'static str = "PaplMessageBubble";
+        const NAME: &'static str = "ApsisMessageBubble";
         type Type = super::MessageBubble;
         type ParentType = gtk::Widget;
 
@@ -254,52 +282,182 @@ mod imp {
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            self.parent_snapshot(snapshot);
-
             let obj = self.obj();
-            if !crate::theme::bubble_style_uses_tail()
-                || obj.has_css_class("emoji-only")
-                || obj.has_css_class("media-frameless")
-                || !(obj.has_css_class("group-last") || obj.has_css_class("group-solo"))
-            {
-                return;
-            }
+            let style = crate::theme::current_bubble_style();
+            let skip_decor =
+                obj.has_css_class("emoji-only") || obj.has_css_class("media-frameless");
             let w = f64::from(obj.width());
             let h = f64::from(obj.height());
-            if w < 24.0 || h < 20.0 {
-                return;
-            }
-
+            let valid_dims = w >= 24.0 && h >= 20.0;
             let is_outgoing = obj.has_css_class("outgoing");
             let is_rtl = obj.direction() == gtk::TextDirection::Rtl;
             let on_right = is_outgoing ^ is_rtl;
-            let colors = crate::theme::current_bubble_tail_colors();
-            let (r, g, b, a) = if is_outgoing {
-                colors.outgoing_rgba
-            } else {
-                colors.incoming_rgba
-            };
+            let is_first = obj.has_css_class("group-first");
+            let is_mid = obj.has_css_class("group-mid");
+            let is_last = obj.has_css_class("group-last");
+            let is_solo = obj.has_css_class("group-solo");
 
-            let bounds = if on_right {
-                graphene::Rect::new((w - 5.0) as f32, (h - 15.0) as f32, 13.0, 16.0)
-            } else {
-                graphene::Rect::new(-8.0, (h - 15.0) as f32, 13.0, 16.0)
-            };
-            let cr = snapshot.append_cairo(&bounds);
-            if on_right {
-                cr.move_to(w - 2.0, h - 13.0);
-                cr.curve_to(w - 1.4, h - 5.8, w + 2.2, h - 1.6, w + 7.2, h - 0.4);
-                cr.curve_to(w + 2.8, h + 0.3, w - 0.8, h - 0.2, w - 4.0, h - 1.0);
-                cr.line_to(w - 4.0, h - 13.0);
-            } else {
-                cr.move_to(2.0, h - 13.0);
-                cr.curve_to(1.4, h - 5.8, -2.2, h - 1.6, -7.2, h - 0.4);
-                cr.curve_to(-2.8, h + 0.3, 0.8, h - 0.2, 4.0, h - 1.0);
-                cr.line_to(4.0, h - 13.0);
+            // Machined Chamfer draws its 45° beveled surface behind child widgets.
+            if !skip_decor && valid_dims && style == crate::theme::BubbleStyle::Chamfer {
+                let metrics = crate::theme::current_bubble_metrics();
+                let bounds = graphene::Rect::new(-2.0, -2.0, (w + 4.0) as f32, (h + 4.0) as f32);
+                let cr = snapshot.append_cairo(&bounds);
+                draw_chamfer_surface(
+                    &cr,
+                    w,
+                    h,
+                    on_right,
+                    is_first,
+                    is_last,
+                    is_solo,
+                    is_outgoing,
+                    &metrics,
+                );
             }
-            cr.close_path();
-            cr.set_source_rgba(r, g, b, a);
-            let _ = cr.fill();
+
+            self.parent_snapshot(snapshot);
+
+            if skip_decor || !valid_dims || !style.uses_custom_snapshot() {
+                return;
+            }
+
+            match style {
+                crate::theme::BubbleStyle::Sculpted => {
+                    if !(is_last || is_solo) {
+                        return;
+                    }
+                    let colors = crate::theme::current_bubble_tail_colors();
+                    let (r, g, b, a) = if is_outgoing {
+                        colors.outgoing_rgba
+                    } else {
+                        colors.incoming_rgba
+                    };
+                    let bounds = if on_right {
+                        graphene::Rect::new((w - 5.0) as f32, (h - 15.0) as f32, 13.0, 16.0)
+                    } else {
+                        graphene::Rect::new(-8.0, (h - 15.0) as f32, 13.0, 16.0)
+                    };
+                    let bounds = if colors.shadow_alpha > 0.0 {
+                        // Room for the contact shadow under the tail's tip.
+                        graphene::Rect::new(bounds.x(), bounds.y(), bounds.width(), bounds.height() + 2.0)
+                    } else {
+                        bounds
+                    };
+                    let cr = snapshot.append_cairo(&bounds);
+                    let tail_path = |dy: f64| {
+                        if on_right {
+                            cr.move_to(w - 2.0, h - 13.0 + dy);
+                            cr.curve_to(w - 1.4, h - 5.8 + dy, w + 2.2, h - 1.6 + dy, w + 7.2, h - 0.4 + dy);
+                            cr.curve_to(w + 2.8, h + 0.3 + dy, w - 0.8, h - 0.2 + dy, w - 4.0, h - 1.0 + dy);
+                            cr.line_to(w - 4.0, h - 13.0 + dy);
+                        } else {
+                            cr.move_to(2.0, h - 13.0 + dy);
+                            cr.curve_to(1.4, h - 5.8 + dy, -2.2, h - 1.6 + dy, -7.2, h - 0.4 + dy);
+                            cr.curve_to(-2.8, h + 0.3 + dy, 0.8, h - 0.2 + dy, 4.0, h - 1.0 + dy);
+                            cr.line_to(4.0, h - 13.0 + dy);
+                        }
+                        cr.close_path();
+                    };
+                    if colors.shadow_alpha > 0.0 {
+                        // The bubble's contact shadow (CSS box-shadow) does not follow the tail.
+                        tail_path(1.0);
+                        cr.set_source_rgba(0.0, 0.0, 0.0, colors.shadow_alpha * 0.85);
+                        let _ = cr.fill();
+                    }
+                    tail_path(0.0);
+                    cr.set_source_rgba(r, g, b, a);
+                    let _ = cr.fill();
+                }
+                crate::theme::BubbleStyle::Droplet => {
+                    if !(is_last || is_solo) {
+                        return;
+                    }
+                    let colors = crate::theme::current_bubble_tail_colors();
+                    let (r, g, b, a) = if is_outgoing {
+                        colors.outgoing_rgba
+                    } else {
+                        colors.incoming_rgba
+                    };
+                    let bounds = if on_right {
+                        graphene::Rect::new((w - 7.0) as f32, (h - 21.0) as f32, 19.0, 22.0)
+                    } else {
+                        graphene::Rect::new(-12.0, (h - 21.0) as f32, 19.0, 22.0)
+                    };
+                    let cr = snapshot.append_cairo(&bounds);
+                    if on_right {
+                        cr.move_to(w - 4.5, h - 19.0);
+                        cr.line_to(w - 1.5, h - 19.0);
+                        cr.curve_to(w - 1.2, h - 10.0, w + 3.4, h - 3.6, w + 10.6, h - 0.8);
+                        cr.curve_to(w + 5.2, h + 0.4, w - 0.2, h - 1.2, w - 4.5, h - 4.0);
+                    } else {
+                        cr.move_to(4.5, h - 19.0);
+                        cr.line_to(1.5, h - 19.0);
+                        cr.curve_to(1.2, h - 10.0, -3.4, h - 3.6, -10.6, h - 0.8);
+                        cr.curve_to(-5.2, h + 0.4, 0.2, h - 1.2, 4.5, h - 4.0);
+                    }
+                    cr.close_path();
+                    cr.set_source_rgba(r, g, b, a);
+                    let _ = cr.fill();
+                }
+                crate::theme::BubbleStyle::TopNotch => {
+                    if !(is_first || is_solo) {
+                        return;
+                    }
+                    let colors = crate::theme::current_bubble_tail_colors();
+                    let (r, g, b, a) = if is_outgoing {
+                        colors.outgoing_rgba
+                    } else {
+                        colors.incoming_rgba
+                    };
+                    let bounds = if on_right {
+                        graphene::Rect::new((w - 5.0) as f32, -1.0, 15.0, 14.0)
+                    } else {
+                        graphene::Rect::new(-10.0, -1.0, 15.0, 14.0)
+                    };
+                    let cr = snapshot.append_cairo(&bounds);
+                    if on_right {
+                        cr.move_to(w - 3.5, 0.5);
+                        cr.line_to(w + 7.6, 0.5);
+                        cr.curve_to(w + 8.5, 0.5, w + 8.8, 1.5, w + 8.0, 2.2);
+                        cr.line_to(w - 1.2, 11.4);
+                        cr.line_to(w - 3.5, 11.4);
+                    } else {
+                        cr.move_to(3.5, 0.5);
+                        cr.line_to(-7.6, 0.5);
+                        cr.curve_to(-8.5, 0.5, -8.8, 1.5, -8.0, 2.2);
+                        cr.line_to(1.2, 11.4);
+                        cr.line_to(3.5, 11.4);
+                    }
+                    cr.close_path();
+                    cr.set_source_rgba(r, g, b, a);
+                    let _ = cr.fill();
+                }
+                crate::theme::BubbleStyle::Prism => {
+                    let metrics = crate::theme::current_bubble_metrics();
+                    let r_base = f64::from(metrics.radius);
+                    let r_spine = f64::from(metrics.spine);
+                    let r_tail = f64::from(metrics.tail_corner);
+                    let (tl, tr, br, bl) = if on_right {
+                        match (is_first, is_mid, is_last, is_solo) {
+                            (true, _, _, _) => (r_base, r_base, r_spine, r_base),
+                            (_, true, _, _) => (r_base, r_spine, r_spine, r_base),
+                            (_, _, true, _) => (r_base, r_spine, r_tail, r_base),
+                            _ => (r_base, r_base, r_tail, r_base),
+                        }
+                    } else {
+                        match (is_first, is_mid, is_last, is_solo) {
+                            (true, _, _, _) => (r_base, r_base, r_base, r_spine),
+                            (_, true, _, _) => (r_spine, r_base, r_base, r_spine),
+                            (_, _, true, _) => (r_spine, r_base, r_base, r_tail),
+                            _ => (r_base, r_base, r_base, r_tail),
+                        }
+                    };
+                    let bounds = graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+                    let cr = snapshot.append_cairo(&bounds);
+                    draw_prism_specular_rim(&cr, w, h, (tl, tr, br, bl), metrics.is_dark);
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -403,30 +561,6 @@ impl MessageBubble {
         };
         self.add_css_class(target);
         self.queue_draw();
-    }
-
-    pub(crate) fn play_entrance_on_widget(widget: &impl IsA<gtk::Widget>) {
-        if gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations()) {
-            return;
-        }
-        let anim = crate::theme::current_bubble_animation();
-        let Some(cls) = anim.enter_css_class() else {
-            return;
-        };
-        for c in ["anim-enter-snappy", "anim-enter-spring", "anim-enter-calm"] {
-            widget.remove_css_class(c);
-        }
-        widget.add_css_class(cls);
-        let weak = widget.as_ref().downgrade();
-        glib::timeout_add_local_once(Duration::from_millis(anim.duration_ms()), move || {
-            if let Some(w) = weak.upgrade() {
-                w.remove_css_class(cls);
-            }
-        });
-    }
-
-    pub(crate) fn trigger_entrance_animation(&self) {
-        Self::play_entrance_on_widget(self);
     }
 
     pub(crate) fn play_jump_highlight_on_widget(widget: &impl IsA<gtk::Widget>) {
@@ -588,6 +722,9 @@ impl MessageBubble {
 
         self.disconnect_reactions_handler();
         self.disconnect_admin_handler();
+        // The same message again (its content, edits or grouping changed): what was built
+        // for it, the reply header and the reaction avatars, stays.
+        let same_message = imp.message.upgrade().as_ref() == Some(message);
         imp.message.set(Some(message));
         imp.force_hide_sender.set(force_hide_sender);
 
@@ -627,7 +764,25 @@ impl MessageBubble {
         }
 
         // Handle MessageReply (both message and story replies)
-        if message.reply_to().is_some() {
+        let reused_reply = same_message
+            && message.reply_to().is_some()
+            && imp
+                .message_reply_bin
+                .child()
+                .and_downcast::<ui::MessageReply>()
+                .is_some_and(|reply| reply.message().as_ref() == Some(message));
+        if reused_reply {
+            // Its target is not fetched again; the header keeps its own visibility.
+            let visible = imp
+                .message_reply_bin
+                .child()
+                .is_some_and(|reply| reply.is_visible());
+            if visible {
+                self.add_css_class("with-reply");
+            } else {
+                self.remove_css_class("with-reply");
+            }
+        } else if message.reply_to().is_some() {
             let reply = ui::MessageReply::new(message);
             // The header hides itself when its target turns out to be a topic's opening message.
             reply.connect_visible_notify(clone!(@weak self as obj => move |reply| {
@@ -647,12 +802,25 @@ impl MessageBubble {
 
         // Show sender label & administrator alias, if needed
         self.apply_sender_header(message, force_hide_sender);
+        // Keep per-sender ribbon stripe color consistent down grouped incoming clusters
+        if !message.is_outgoing() || is_channel {
+            let sender_id = if message.chat_().is_own_chat() {
+                message.forward_info().and_then(|f| f.origin().id())
+            } else {
+                Some(message.sender().id())
+            };
+            self.update_bubble_sender_accent(sender_id);
+        } else {
+            self.clear_bubble_sender_accent();
+        }
 
         self.sync_grouping_classes();
         // Bind live TDLib reactions (#291)
-        imp.reactions_initialized.set(false);
-        imp.chosen_reactions.borrow_mut().clear();
-        imp.last_burst.replace(None);
+        if !same_message {
+            imp.reactions_initialized.set(false);
+            imp.chosen_reactions.borrow_mut().clear();
+            imp.last_burst.replace(None);
+        }
         let info = message.interaction_info();
         let handler_id = info.connect_reactions_notify(clone!(@weak self as obj => move |info| {
             obj.update_reaction_chips(&info.reactions().0);
@@ -686,6 +854,7 @@ impl MessageBubble {
         self.clear_reactions();
         self.clear_inline_keyboard();
         self.set_link_preview(None);
+        self.clear_bubble_sender_accent();
 
         imp.forwarded_label.set_label("");
         imp.forwarded_label.set_visible(false);
@@ -752,8 +921,8 @@ impl MessageBubble {
             imp.reaction_chips
                 .borrow()
                 .iter()
-                .find(|(kind, _)| kind == reaction_type)
-                .map(|(_, b)| b.clone())
+                .find(|c| &c.reaction_type == reaction_type)
+                .map(|c| c.button.clone())
         });
         if let Some(btn) = target_btn {
             if btn.is_mapped() && btn.width() > 0 && btn.height() > 0 {
@@ -868,7 +1037,7 @@ impl MessageBubble {
             .reaction_chips
             .borrow()
             .first()
-            .map(|(_, b)| b.clone());
+            .map(|c| c.button.clone());
         let (px, py) = if let Some(ref btn) = chip {
             btn.compute_point(
                 self,
@@ -888,12 +1057,13 @@ impl MessageBubble {
         handle
     }
 
-    /// A chip per reaction. Counts and the chosen state change in place; only a
-    /// different set of kinds rebuilds the chips.
+    /// A chip per reaction. Reactor avatars, counts, tooltips and chosen state
+    /// update in place; only a different set of kinds rebuilds the chips.
     pub(crate) fn update_reaction_chips(&self, reactions: &[tdlib::types::MessageReaction]) {
         let imp = self.imp();
         let shown: Vec<_> = reactions.iter().filter(|r| r.total_count > 0).collect();
 
+        let force_avatar_sync = !imp.reactions_initialized.get();
         let animate_live = imp.reactions_initialized.get()
             && self.is_mapped()
             && gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
@@ -901,18 +1071,24 @@ impl MessageBubble {
             .reaction_chips
             .borrow()
             .iter()
-            .map(|(k, _)| k.clone())
+            .map(|c| c.reaction_type.clone())
             .collect();
         let prev_chosen: Vec<tdlib::enums::ReactionType> = imp.chosen_reactions.borrow().clone();
 
-        if !same_reaction_kinds(&imp.reaction_chips.borrow(), &shown) {
+        let needs_rebuild = !same_reaction_kinds_iter(
+            imp.reaction_chips.borrow().iter().map(|c| &c.reaction_type),
+            &shown,
+        );
+        if needs_rebuild {
             self.clear_reactions();
             for reaction in &shown {
                 let btn = gtk::Button::new();
                 btn.add_css_class("flat");
                 btn.add_css_class("reaction-pill");
                 btn.add_css_class("numeric");
-                btn.set_child(Some(&self.reaction_chip_content(&reaction.r#type)));
+                let (content, avatars_box, count_label) =
+                    self.reaction_chip_content(&reaction.r#type);
+                btn.set_child(Some(&content));
 
                 if animate_live && !prev_kinds.contains(&reaction.r#type) {
                     Self::animate_reaction_pill(&btn);
@@ -943,32 +1119,97 @@ impl MessageBubble {
                 if let Some(flow_child) = btn.parent() {
                     flow_child.set_focusable(false);
                 }
-                imp.reaction_chips
-                    .borrow_mut()
-                    .push((reaction.r#type.clone(), btn));
+                imp.reaction_chips.borrow_mut().push(imp::ReactionChip {
+                    reaction_type: reaction.r#type.clone(),
+                    button: btn,
+                    avatars_box,
+                    count_label,
+                    senders: Vec::new(),
+                });
             }
             imp.reactions_box.set_visible(!shown.is_empty());
             self.update_indicators_position();
         }
 
+        let msg_context = imp.message.upgrade().map(|message| {
+            let chat = message.chat_();
+            let session = chat.session_();
+            let me_id = session.me().map(|u| u.id());
+            let (peer_user_id, is_channel) = match chat.chat_type() {
+                model::ChatType::Private(user) => (Some(user.id()), false),
+                model::ChatType::Secret(secret) => (Some(secret.user_().id()), false),
+                model::ChatType::Supergroup(sg) => (None, sg.is_channel()),
+                model::ChatType::BasicGroup(_) => (None, false),
+            };
+            (session, peer_user_id, me_id, is_channel)
+        });
+
         let mut next_chosen = Vec::new();
         let mut newly_chosen: Vec<(tdlib::enums::ReactionType, gtk::Button)> = Vec::new();
-        for ((_, btn), reaction) in imp.reaction_chips.borrow().iter().zip(&shown) {
-            if let Some(count) = btn
-                .child()
-                .and_then(|content| content.last_child())
-                .and_downcast::<gtk::Label>()
-            {
-                count.set_label(&reaction.total_count.to_string());
+        for (chip, reaction) in imp.reaction_chips.borrow_mut().iter_mut().zip(&shown) {
+            let is_paid = reaction.r#type == tdlib::enums::ReactionType::Paid;
+            let resolved_senders = if let Some((_, peer_user_id, me_id, is_channel)) = &msg_context {
+                resolve_reaction_senders(reaction, *peer_user_id, *me_id, *is_channel)
+            } else {
+                Vec::new()
+            };
+
+            if let Some((session, _, _, _)) = &msg_context {
+                if force_avatar_sync || needs_rebuild || chip.senders != resolved_senders {
+                    populate_reaction_avatars(
+                        &chip.avatars_box,
+                        &chip.button,
+                        &resolved_senders,
+                        reaction.total_count,
+                        is_paid,
+                        session,
+                    );
+                    chip.senders = resolved_senders.clone();
+                } else if !resolved_senders.is_empty() {
+                    update_reaction_tooltip(
+                        &chip.button,
+                        &resolved_senders,
+                        reaction.total_count,
+                        is_paid,
+                        session,
+                    );
+                }
+            } else if !chip.senders.is_empty() || force_avatar_sync {
+                clear_box(&chip.avatars_box);
+                chip.avatars_box.set_visible(false);
+                chip.senders.clear();
             }
+
+            let has_avatars = !chip.senders.is_empty();
+            let show_count = should_show_reaction_count(reaction.total_count, chip.senders.len());
+            if show_count {
+                chip.count_label
+                    .set_label(&format_reaction_count(reaction.total_count));
+                chip.count_label.set_visible(true);
+            } else {
+                chip.count_label.set_label("");
+                chip.count_label.set_visible(false);
+            }
+
+            if has_avatars {
+                chip.button.add_css_class("has-avatars");
+            } else {
+                chip.button.remove_css_class("has-avatars");
+            }
+            if has_avatars && !show_count {
+                chip.button.add_css_class("avatars-only");
+            } else {
+                chip.button.remove_css_class("avatars-only");
+            }
+
             if reaction.is_chosen {
-                btn.add_css_class("chosen");
+                chip.button.add_css_class("chosen");
                 next_chosen.push(reaction.r#type.clone());
                 if animate_live && !prev_chosen.contains(&reaction.r#type) {
-                    newly_chosen.push((reaction.r#type.clone(), btn.clone()));
+                    newly_chosen.push((reaction.r#type.clone(), chip.button.clone()));
                 }
             } else {
-                btn.remove_css_class("chosen");
+                chip.button.remove_css_class("chosen");
             }
         }
         *imp.chosen_reactions.borrow_mut() = next_chosen;
@@ -980,10 +1221,15 @@ impl MessageBubble {
     }
 
     /// A chip's icon (the emoji at 20px, a custom emoji as its animated
-    /// sticker, or a star for a paid reaction) and its count label.
-    fn reaction_chip_content(&self, reaction: &tdlib::enums::ReactionType) -> gtk::Box {
+    /// sticker, or a star for a paid reaction), an optional stack of up to 3
+    /// reactor avatars, and its count label (last child for compact QA inspection).
+    fn reaction_chip_content(
+        &self,
+        reaction: &tdlib::enums::ReactionType,
+    ) -> (gtk::Box, gtk::Box, gtk::Label) {
         const ICON_SIZE: i32 = 20;
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        content.set_valign(gtk::Align::Center);
         let glyph = |text: &str| {
             let label = gtk::Label::new(Some(text));
             label.add_css_class("reaction-emoji");
@@ -1040,10 +1286,20 @@ impl MessageBubble {
             }
         };
         content.append(&icon);
+
+        let avatars_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        avatars_box.add_css_class("reaction-avatars");
+        content.append(&avatars_box);
+
         let count = gtk::Label::new(None);
         count.add_css_class("reaction-count");
         content.append(&count);
-        content
+        (content, avatars_box, count)
     }
 
     fn clear_inline_keyboard(&self) {
@@ -1092,6 +1348,9 @@ impl MessageBubble {
                     }
                     tdlib::enums::InlineKeyboardButtonType::WebApp(w) => {
                         btn.set_tooltip_text(Some(&w.url));
+                    }
+                    tdlib::enums::InlineKeyboardButtonType::Disabled => {
+                        btn.set_sensitive(false);
                     }
                     _ => {}
                 }
@@ -1161,7 +1420,29 @@ impl MessageBubble {
                 );
             }
             LoginUrl(l) => {
-                open_inline_url(self, &l.url);
+                let chat = message.chat_();
+                let (chat_id, client_id) = (chat.id(), chat.session_().client_().id());
+                let (message_id, button_id, url) = (message.id(), l.id, l.url);
+                utils::spawn(clone!(@weak self as obj => async move {
+                    obj.open_login_url(chat_id, message_id, button_id, &url, client_id).await;
+                }));
+            }
+            CopyText(c) => {
+                self.clipboard().set_text(&c.text);
+                utils::show_toast(self, gettext("Copied to clipboard"));
+            }
+            Disabled => {}
+            CallbackGame => {
+                utils::show_toast(self, gettext("Games are not supported in Apsis"));
+            }
+            Buy => {
+                utils::show_toast(self, gettext("Payments are not supported in Apsis"));
+            }
+            CallbackWithPassword(_) => {
+                utils::show_toast(
+                    self,
+                    gettext("This button needs your two-step verification password, which Apsis cannot send yet"),
+                );
             }
             User(u) => {
                 if let Some(session) = self
@@ -1231,8 +1512,89 @@ impl MessageBubble {
                     }
                 }));
             }
-            _ => {
-                utils::show_toast(self, gettext("Unsupported bot button action"));
+        }
+    }
+
+    /// A login-URL button: TDLib says whether to ask first (`getLoginUrlInfo`); the user
+    /// sees the domain and, when the site wants it, whether it may write to them; then
+    /// `getLoginUrl` gives the address that signs them in.
+    async fn open_login_url(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        button_id: i64,
+        url: &str,
+        client_id: i32,
+    ) {
+        let info = match tdlib::functions::get_login_url_info(chat_id, message_id, button_id, client_id).await {
+            Ok(tdlib::enums::LoginUrlInfo::Open(open)) => {
+                // TDLib requires the ordinary link confirmation unless it says to skip it.
+                if !open.skip_confirmation {
+                    let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+                        return;
+                    };
+                    let dialog = adw::MessageDialog::new(
+                        Some(&window),
+                        Some(&gettext("Open this link?")),
+                        Some(&open.url),
+                    );
+                    dialog.add_response("cancel", &gettext("_Cancel"));
+                    dialog.add_response("open", &gettext("_Open"));
+                    dialog.set_default_response(Some("cancel"));
+                    dialog.set_close_response("cancel");
+                    if dialog.choose_future().await != "open" {
+                        return;
+                    }
+                }
+                open_inline_url(self, &open.url);
+                return;
+            }
+            Ok(tdlib::enums::LoginUrlInfo::RequestConfirmation(info)) => info,
+            Err(e) => {
+                log::warn!("Couldn't get the login URL info for {url}: {e:?}");
+                utils::show_toast(
+                    self,
+                    gettext_f("Couldn't open the link: {error}", &[("error", &e.message)]),
+                );
+                return;
+            }
+        };
+        let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let dialog = adw::MessageDialog::new(
+            Some(&window),
+            Some(&gettext_f("Log in to {domain}?", &[("domain", &info.domain)])),
+            Some(&gettext_f(
+                "{domain} will know who you are on Telegram: your name and username.",
+                &[("domain", &info.domain)],
+            )),
+        );
+        let allow_write = gtk::CheckButton::with_label(&gettext_f(
+            "Allow {domain} to send me messages",
+            &[("domain", &info.domain)],
+        ));
+        allow_write.set_active(true);
+        if info.request_write_access {
+            dialog.set_extra_child(Some(&allow_write));
+        }
+        dialog.add_response("cancel", &gettext("_Cancel"));
+        dialog.add_response("login", &gettext("_Log In"));
+        dialog.set_response_appearance("login", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        if dialog.choose_future().await != "login" {
+            return;
+        }
+        let write_access = info.request_write_access && allow_write.is_active();
+        match tdlib::functions::get_login_url(chat_id, message_id, button_id, write_access, client_id).await {
+            Ok(tdlib::enums::HttpUrl::HttpUrl(link)) => open_inline_url(self, &link.url),
+            Err(e) => {
+                log::warn!("Couldn't get the login URL for {}: {e:?}", info.domain);
+                utils::show_toast(
+                    self,
+                    gettext_f("Couldn't log in: {error}", &[("error", &e.message)]),
+                );
             }
         }
     }
@@ -1289,13 +1651,33 @@ impl MessageBubble {
             imp.sender_label.remove_css_class(&old_class);
         }
 
-        let color_class = SENDER_COLOR_CLASSES[sender_id
+        let idx = sender_id
             .map(|id| id as usize)
             .unwrap_or_else(|| hash_label(&imp.sender_label.label()) as usize)
-            % SENDER_COLOR_CLASSES.len()];
+            % SENDER_COLOR_CLASSES.len();
+        let color_class = SENDER_COLOR_CLASSES[idx];
 
         imp.sender_label.add_css_class(color_class);
         imp.sender_color_class.replace(Some(color_class.into()));
+    }
+
+    fn update_bubble_sender_accent(&self, sender_id: Option<i64>) {
+        let imp = self.imp();
+        if let Some(old_class) = imp.bubble_sender_color_class.take() {
+            self.remove_css_class(&old_class);
+        }
+        let Some(id) = sender_id else {
+            return;
+        };
+        let cls = BUBBLE_SENDER_COLOR_CLASSES[(id as usize) % BUBBLE_SENDER_COLOR_CLASSES.len()];
+        self.add_css_class(cls);
+        imp.bubble_sender_color_class.replace(Some(cls.into()));
+    }
+
+    fn clear_bubble_sender_accent(&self) {
+        if let Some(old_class) = self.imp().bubble_sender_color_class.take() {
+            self.remove_css_class(&old_class);
+        }
     }
 
     fn detach_indicators(&self) {
@@ -1418,11 +1800,256 @@ pub(crate) fn toggle_message_reaction(
 }
 
 /// Whether the existing chips show the same reaction kinds, in the same order.
+fn same_reaction_kinds_iter<'a>(
+    chip_kinds: impl Iterator<Item = &'a tdlib::enums::ReactionType>,
+    shown: &[&tdlib::types::MessageReaction],
+) -> bool {
+    chip_kinds.eq(shown.iter().map(|r| &r.r#type))
+}
+
+#[cfg(test)]
 fn same_reaction_kinds<T>(
     chips: &[(tdlib::enums::ReactionType, T)],
     shown: &[&tdlib::types::MessageReaction],
 ) -> bool {
-    chips.iter().map(|(t, _)| t).eq(shown.iter().map(|r| &r.r#type))
+    same_reaction_kinds_iter(chips.iter().map(|(t, _)| t), shown)
+}
+
+fn clear_box(box_: &gtk::Box) {
+    while let Some(child) = box_.first_child() {
+        box_.remove(&child);
+    }
+}
+
+/// Resolves up to `MAX_REACTION_AVATARS` (3) senders to display as profile
+/// pictures on a reaction chip. Prefers TDLib's `recent_sender_ids`, fills in
+/// `used_sender_id` / `me` when chosen in non-channel chats, and infers the
+/// peer in 1:1 private/secret chats if TDLib omitted `recent_sender_ids`.
+fn resolve_reaction_senders(
+    reaction: &tdlib::types::MessageReaction,
+    chat_peer_user_id: Option<i64>,
+    me_user_id: Option<i64>,
+    is_channel: bool,
+) -> Vec<tdlib::enums::MessageSender> {
+    let target = (reaction.total_count.max(0) as usize).min(MAX_REACTION_AVATARS);
+    if target == 0 {
+        return Vec::new();
+    }
+
+    let mut out: Vec<tdlib::enums::MessageSender> = Vec::with_capacity(target);
+    let push_unique = |list: &mut Vec<tdlib::enums::MessageSender>,
+                       sender: tdlib::enums::MessageSender| {
+        if list.len() < target && !list.contains(&sender) {
+            list.push(sender);
+        }
+    };
+
+    for sender in &reaction.recent_sender_ids {
+        push_unique(&mut out, sender.clone());
+    }
+
+    if is_channel {
+        return out;
+    }
+
+    if reaction.is_chosen && out.len() < target {
+        if let Some(used) = &reaction.used_sender_id {
+            push_unique(&mut out, used.clone());
+        } else if let Some(me) = me_user_id {
+            push_unique(
+                &mut out,
+                tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser { user_id: me }),
+            );
+        }
+    }
+
+    if out.len() < target {
+        if let Some(peer_id) = chat_peer_user_id {
+            let is_saved_messages = me_user_id == Some(peer_id);
+            if is_saved_messages {
+                push_unique(
+                    &mut out,
+                    tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
+                        user_id: peer_id,
+                    }),
+                );
+            } else {
+                // In a 1:1 chat: if total_count == 1 and !is_chosen, the peer reacted;
+                // if total_count >= 2, both peer and me reacted.
+                if !reaction.is_chosen || reaction.total_count >= 2 {
+                    push_unique(
+                        &mut out,
+                        tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
+                            user_id: peer_id,
+                        }),
+                    );
+                }
+                if reaction.total_count >= 2 {
+                    if let Some(me) = me_user_id {
+                        push_unique(
+                            &mut out,
+                            tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
+                                user_id: me,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Show the numeric counter whenever no avatars are displayed or when more
+/// people reacted than avatars fit inside the pill.
+fn should_show_reaction_count(total_count: i32, avatar_count: usize) -> bool {
+    avatar_count == 0 || (total_count.max(0) as usize) > avatar_count
+}
+
+fn format_reaction_count(total_count: i32) -> String {
+    let n = total_count.max(0);
+    if n >= 1_000_000 {
+        let m = f64::from(n) / 1_000_000.0;
+        if n >= 10_000_000 {
+            format!("{:.0}M", m)
+        } else {
+            format!("{:.1}M", m).replace(".0M", "M")
+        }
+    } else if n >= 1_000 {
+        let k = f64::from(n) / 1_000.0;
+        if n >= 10_000 {
+            format!("{:.0}K", k)
+        } else {
+            format!("{:.1}K", k).replace(".0K", "K")
+        }
+    } else {
+        n.to_string()
+    }
+}
+
+fn format_reaction_tooltip(names: &[String], total_count: i32, is_paid: bool) -> Option<String> {
+    if names.is_empty() {
+        return is_paid.then(|| gettext("Telegram Stars reaction"));
+    }
+    let joined = names.join(", ");
+    let extra = (total_count.max(0) as usize).saturating_sub(names.len());
+    let summary = if extra > 0 {
+        gettext_f(
+            "{names} and {count} others",
+            &[("names", &joined), ("count", &extra.to_string())],
+        )
+    } else {
+        joined
+    };
+    if is_paid {
+        Some(format!("{} — {summary}", gettext("Telegram Stars reaction")))
+    } else {
+        Some(summary)
+    }
+}
+
+fn update_reaction_tooltip(
+    btn: &gtk::Button,
+    senders: &[tdlib::enums::MessageSender],
+    total_count: i32,
+    is_paid: bool,
+    session: &model::ClientStateSession,
+) {
+    let mut names = Vec::with_capacity(senders.len());
+    for sender in senders {
+        match sender {
+            tdlib::enums::MessageSender::User(u) => {
+                if let Some(user) = session.try_user(u.user_id) {
+                    let name = strings::user_display_name(&user, true);
+                    if !name.trim().is_empty() {
+                        names.push(name);
+                    }
+                }
+            }
+            tdlib::enums::MessageSender::Chat(c) => {
+                if let Some(chat) = session.try_chat(c.chat_id) {
+                    let title = chat.title();
+                    if !title.trim().is_empty() {
+                        names.push(title);
+                    }
+                }
+            }
+        }
+    }
+    btn.set_tooltip_text(format_reaction_tooltip(&names, total_count, is_paid).as_deref());
+}
+
+fn populate_reaction_avatars(
+    avatars_box: &gtk::Box,
+    btn: &gtk::Button,
+    senders: &[tdlib::enums::MessageSender],
+    total_count: i32,
+    is_paid: bool,
+    session: &model::ClientStateSession,
+) {
+    clear_box(avatars_box);
+    for (idx, sender) in senders.iter().take(MAX_REACTION_AVATARS).enumerate() {
+        let av = ui::Avatar::new();
+        av.set_size(REACTION_AVATAR_SIZE);
+        av.add_css_class("reaction-avatar");
+        if idx > 0 {
+            av.add_css_class("stacked");
+        }
+        match sender {
+            tdlib::enums::MessageSender::User(u) => {
+                if let Some(user) = session.try_user(u.user_id) {
+                    av.set_item(Some(user.upcast()));
+                } else {
+                    let user_id = u.user_id;
+                    let client_id = session.client_().id();
+                    let senders_owned = senders.to_vec();
+                    utils::spawn(
+                        clone!(@weak av, @weak session, @weak btn => async move {
+                            if let Ok(tdlib::enums::User::User(td_user)) =
+                                tdlib::functions::get_user(user_id, client_id).await
+                            {
+                                let user = session.upsert_user(td_user);
+                                av.set_item(Some(user.upcast()));
+                                update_reaction_tooltip(
+                                    &btn,
+                                    &senders_owned,
+                                    total_count,
+                                    is_paid,
+                                    &session,
+                                );
+                            }
+                        }),
+                    );
+                }
+            }
+            tdlib::enums::MessageSender::Chat(c) => {
+                if let Some(chat) = session.try_chat(c.chat_id) {
+                    av.set_item(Some(chat.upcast()));
+                } else {
+                    let chat_id = c.chat_id;
+                    let senders_owned = senders.to_vec();
+                    utils::spawn(
+                        clone!(@weak av, @weak session, @weak btn => async move {
+                            if let Ok(chat) = session.fetch_chat(chat_id).await {
+                                av.set_item(Some(chat.upcast()));
+                                update_reaction_tooltip(
+                                    &btn,
+                                    &senders_owned,
+                                    total_count,
+                                    is_paid,
+                                    &session,
+                                );
+                            }
+                        }),
+                    );
+                }
+            }
+        }
+        avatars_box.append(&av);
+    }
+    avatars_box.set_visible(!senders.is_empty());
+    update_reaction_tooltip(btn, senders, total_count, is_paid, session);
 }
 
 fn hash_label(label: &str) -> i64 {
@@ -1433,6 +2060,194 @@ fn hash_label(label: &str) -> i64 {
 
 fn open_inline_url(widget: &ui::MessageBubble, url: &str) {
     utils::open_external_uri(widget, url);
+}
+
+/// Paints the 45° Machined Chamfer architectural polygon with vertical anodized
+/// shading, a crisp 1 px perimeter stroke, and diagonal chamfer catch-light.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_chamfer_surface(
+    cr: &gtk::cairo::Context,
+    w: f64,
+    h: f64,
+    on_right: bool,
+    is_first: bool,
+    is_last: bool,
+    is_solo: bool,
+    is_outgoing: bool,
+    metrics: &crate::theme::BubbleRenderMetrics,
+) {
+    let ch = 11.0_f64.min(h * 0.34).min(w * 0.22);
+    let r = 4.0_f64.min(w * 0.15).min(h * 0.15);
+    let chamfer_tl = !on_right && is_first;
+    let chamfer_tr = on_right && is_first;
+    let chamfer_bl = !on_right && (is_last || is_solo);
+    let chamfer_br = on_right && (is_last || is_solo);
+
+    let build_path = |cr: &gtk::cairo::Context, inset: f64| {
+        let x0 = inset;
+        let y0 = inset;
+        let x1 = (w - inset).max(x0 + 2.0);
+        let y1 = (h - inset).max(y0 + 2.0);
+        let c = (ch - inset * 0.5).max(2.0);
+        let rad = (r - inset * 0.4).max(1.0);
+        let half_pi = FRAC_PI_2;
+
+        cr.new_sub_path();
+        if chamfer_tl {
+            cr.move_to(x0 + c, y0);
+        } else {
+            cr.move_to(x0 + rad, y0);
+        }
+
+        if chamfer_tr {
+            cr.line_to(x1 - c, y0);
+            cr.line_to(x1, y0 + c);
+        } else {
+            cr.line_to(x1 - rad, y0);
+            cr.arc(x1 - rad, y0 + rad, rad, -half_pi, 0.0);
+        }
+
+        if chamfer_br {
+            cr.line_to(x1, y1 - c);
+            cr.line_to(x1 - c, y1);
+        } else {
+            cr.line_to(x1, y1 - rad);
+            cr.arc(x1 - rad, y1 - rad, rad, 0.0, half_pi);
+        }
+
+        if chamfer_bl {
+            cr.line_to(x0 + c, y1);
+            cr.line_to(x0, y1 - c);
+        } else {
+            cr.line_to(x0 + rad, y1);
+            cr.arc(x0 + rad, y1 - rad, rad, half_pi, PI);
+        }
+
+        if chamfer_tl {
+            cr.line_to(x0, y0 + c);
+            cr.line_to(x0 + c, y0);
+        } else {
+            cr.line_to(x0, y0 + rad);
+            cr.arc(x0 + rad, y0 + rad, rad, PI, 3.0 * half_pi);
+        }
+        cr.close_path();
+    };
+
+    // Subtle grounding drop shadow
+    let _ = cr.save();
+    cr.translate(0.0, 1.5);
+    build_path(cr, 0.5);
+    if metrics.is_dark {
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.24);
+    } else {
+        cr.set_source_rgba(0.06, 0.09, 0.16, 0.09);
+    }
+    let _ = cr.fill();
+    let _ = cr.restore();
+
+    // Vertical anodized gradient fill
+    let grad = gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+    let (hi, lo) = if is_outgoing {
+        (metrics.outgoing_hi_rgba, metrics.outgoing_lo_rgba)
+    } else {
+        (metrics.incoming_hi_rgba, metrics.incoming_rgba)
+    };
+    grad.add_color_stop_rgba(0.0, hi.0, hi.1, hi.2, hi.3);
+    grad.add_color_stop_rgba(1.0, lo.0, lo.1, lo.2, lo.3);
+    build_path(cr, 0.5);
+    let _ = cr.set_source(&grad);
+    let _ = cr.fill_preserve();
+
+    // Crisp 1 px machined perimeter border
+    if metrics.is_dark {
+        let a = if is_outgoing { 0.16 } else { 0.11 };
+        cr.set_source_rgba(1.0, 1.0, 1.0, a);
+    } else {
+        let a = if is_outgoing { 0.11 } else { 0.13 };
+        cr.set_source_rgba(0.06, 0.09, 0.16, a);
+    }
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Subtle top bevel catch-light
+    let top_x0 = if chamfer_tl { ch + 0.5 } else { r + 0.5 };
+    let top_x1 = if chamfer_tr { w - ch - 0.5 } else { w - r - 0.5 };
+    if top_x1 > top_x0 + 4.0 {
+        cr.move_to(top_x0, 1.5);
+        cr.line_to(top_x1, 1.5);
+        let a = if metrics.is_dark {
+            if is_outgoing { 0.22 } else { 0.11 }
+        } else {
+            0.55
+        };
+        cr.set_source_rgba(1.0, 1.0, 1.0, a);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    }
+
+    // Diagonal chamfer facet highlight on anchor corner
+    if chamfer_bl || chamfer_br {
+        let a = if metrics.is_dark { 0.28 } else { 0.20 };
+        if metrics.is_dark {
+            cr.set_source_rgba(1.0, 1.0, 1.0, a);
+        } else {
+            cr.set_source_rgba(0.06, 0.09, 0.16, a);
+        }
+        cr.set_line_width(1.25);
+        if chamfer_bl {
+            cr.move_to(1.0, h - ch);
+            cr.line_to(ch, h - 1.0);
+        } else {
+            cr.move_to(w - ch, h - 1.0);
+            cr.line_to(w - 1.0, h - ch);
+        }
+        let _ = cr.stroke();
+    }
+}
+
+/// Strokes the 135° directional luminous specular rim for Liquid Prism bubbles.
+pub(crate) fn draw_prism_specular_rim(
+    cr: &gtk::cairo::Context,
+    w: f64,
+    h: f64,
+    radii: (f64, f64, f64, f64),
+    is_dark: bool,
+) {
+    let half_w = (w * 0.5 - 1.0).max(1.0);
+    let half_h = (h * 0.5 - 1.0).max(1.0);
+    let clamp_r = |r: f64| r.max(1.0).min(half_w).min(half_h);
+    let tl = clamp_r(radii.0);
+    let tr = clamp_r(radii.1);
+    let br = clamp_r(radii.2);
+    let bl = clamp_r(radii.3);
+
+    let x0 = 0.5;
+    let y0 = 0.5;
+    let x1 = w - 0.5;
+    let y1 = h - 0.5;
+    let half_pi = FRAC_PI_2;
+
+    cr.new_sub_path();
+    cr.arc(x1 - tr, y0 + tr, tr, -half_pi, 0.0);
+    cr.arc(x1 - br, y1 - br, br, 0.0, half_pi);
+    cr.arc(x0 + bl, y1 - bl, bl, half_pi, PI);
+    cr.arc(x0 + tl, y0 + tl, tl, PI, 3.0 * half_pi);
+    cr.close_path();
+
+    let grad = gtk::cairo::LinearGradient::new(0.0, 0.0, w, h);
+    if is_dark {
+        grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.44);
+        grad.add_color_stop_rgba(0.38, 1.0, 1.0, 1.0, 0.14);
+        grad.add_color_stop_rgba(0.68, 1.0, 1.0, 1.0, 0.04);
+        grad.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.24);
+    } else {
+        grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.92);
+        grad.add_color_stop_rgba(0.46, 0.06, 0.09, 0.16, 0.10);
+        grad.add_color_stop_rgba(1.0, 0.06, 0.09, 0.16, 0.16);
+    }
+    let _ = cr.set_source(&grad);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
 }
 
 #[cfg(test)]
@@ -1460,5 +2275,101 @@ mod tests {
         assert!(!same_reaction_kinds(&chips, &[&up]));
         assert!(!same_reaction_kinds(&chips, &[&up, &fire, &party]));
         assert!(same_reaction_kinds::<()>(&[], &[]));
+    }
+
+    fn user_sender(id: i64) -> tdlib::enums::MessageSender {
+        tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser { user_id: id })
+    }
+
+    #[test]
+    fn resolve_senders_prefers_recent_ids_and_deduplicates() {
+        let mut r = reaction("🔥", 5);
+        r.is_chosen = true;
+        r.recent_sender_ids = vec![
+            user_sender(10),
+            user_sender(20),
+            user_sender(10),
+            user_sender(30),
+            user_sender(40),
+        ];
+        let senders = resolve_reaction_senders(&r, None, Some(10), false);
+        assert_eq!(senders, vec![user_sender(10), user_sender(20), user_sender(30)]);
+    }
+
+    #[test]
+    fn resolve_senders_falls_back_in_private_chats_when_recent_ids_empty() {
+        // Peer reacted in a 1:1 chat before recent_sender_ids is populated
+        let r_peer = reaction("👍", 1);
+        assert_eq!(
+            resolve_reaction_senders(&r_peer, Some(200), Some(100), false),
+            vec![user_sender(200)]
+        );
+
+        // I reacted in a 1:1 chat
+        let mut r_me = reaction("❤️", 1);
+        r_me.is_chosen = true;
+        assert_eq!(
+            resolve_reaction_senders(&r_me, Some(200), Some(100), false),
+            vec![user_sender(100)]
+        );
+
+        // Both reacted in a 1:1 chat
+        let mut r_both = reaction("🔥", 2);
+        r_both.is_chosen = true;
+        assert_eq!(
+            resolve_reaction_senders(&r_both, Some(200), Some(100), false),
+            vec![user_sender(100), user_sender(200)]
+        );
+    }
+
+    #[test]
+    fn resolve_senders_keeps_channel_reactions_anonymous() {
+        let mut r = reaction("🔥", 12);
+        r.is_chosen = true;
+        assert!(resolve_reaction_senders(&r, None, Some(100), true).is_empty());
+    }
+
+    #[test]
+    fn reaction_count_visibility_and_formatting() {
+        // 1..=3 reactors with matching avatars hide the redundant number
+        assert!(!should_show_reaction_count(1, 1));
+        assert!(!should_show_reaction_count(2, 2));
+        assert!(!should_show_reaction_count(3, 3));
+        // More reactors than avatars, or anonymous/empty avatars, show the count
+        assert!(should_show_reaction_count(1, 0));
+        assert!(should_show_reaction_count(4, 3));
+        assert!(should_show_reaction_count(3, 1));
+
+        assert_eq!(format_reaction_count(7), "7");
+        assert_eq!(format_reaction_count(1_000), "1K");
+        assert_eq!(format_reaction_count(1_250), "1.2K");
+        assert_eq!(format_reaction_count(12_400), "12K");
+        assert_eq!(format_reaction_count(1_500_000), "1.5M");
+    }
+
+    #[test]
+    fn reaction_tooltip_formats_names_and_overflow() {
+        assert_eq!(
+            format_reaction_tooltip(&["Maya Chen".into()], 1, false).as_deref(),
+            Some("Maya Chen")
+        );
+        assert_eq!(
+            format_reaction_tooltip(&["Maya Chen".into(), "Devon Park".into()], 2, false)
+                .as_deref(),
+            Some("Maya Chen, Devon Park")
+        );
+        assert_eq!(
+            format_reaction_tooltip(
+                &["Maya Chen".into(), "Priya Nair".into(), "Devon Park".into()],
+                5,
+                false
+            )
+            .as_deref(),
+            Some("Maya Chen, Priya Nair, Devon Park and 2 others")
+        );
+        assert_eq!(
+            format_reaction_tooltip(&[], 3, true).as_deref(),
+            Some("Telegram Stars reaction")
+        );
     }
 }

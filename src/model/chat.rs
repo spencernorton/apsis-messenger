@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use glib::subclass::Signal;
@@ -13,6 +14,9 @@ use gtk::subclass::prelude::*;
 use crate::model;
 use crate::types::ChatId;
 use crate::types::MessageId;
+
+/// Messages the chat keeps cached before it lets go of unreferenced old ones.
+const MAX_CACHED_MESSAGES: usize = 2000;
 
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "ChatType")]
@@ -80,11 +84,20 @@ mod imp {
     #[properties(wrapper_type = super::Chat)]
     pub(crate) struct Chat {
         pub(super) messages: RefCell<HashMap<i64, model::Message>>,
+        /// Ids TDLib said do not exist (a reply to a deleted message): asked for once.
+        pub(super) missing_messages: RefCell<HashSet<i64>>,
         pub(super) admin_titles: RefCell<HashMap<i64, String>>,
         pub(super) admins_loaded: Cell<bool>,
         pub(super) admins_fetching: Cell<bool>,
         pub(super) admins_last_attempt: Cell<Option<std::time::Instant>>,
         pub(super) tracked_pinned_message_id: Cell<MessageId>,
+        /// The pending id a confirmed sent message replaces, while its
+        /// `deleted-message` / `new-message` pair is emitted (0 otherwise).
+        pub(super) replacing_message_id: Cell<MessageId>,
+        /// TDLib's `(can_be_deleted_only_for_self, can_be_deleted_for_all_users)` as
+        /// the chat arrived; TDLib sends no update for them, so callers re-read with
+        /// `getChat` and fall back to these.
+        pub(super) deletion_flags: Cell<(bool, bool)>,
         #[property(get, set, construct_only)]
         pub(super) session: glib::WeakRef<model::ClientStateSession>,
         #[property(get, set, construct_only)]
@@ -136,6 +149,8 @@ mod imp {
                     Signal::builder("deleted-message")
                         .param_types([model::Message::static_type()])
                         .build(),
+                    // TDLib's deletion flags were re-read and differ (menus recompute).
+                    Signal::builder("deletion-flags-changed").build(),
                     Signal::builder("pinned-message-changed").build(),
                     Signal::builder("administrators-changed").build(),
                 ]
@@ -181,6 +196,10 @@ impl Chat {
 
         let imp = obj.imp();
 
+        imp.deletion_flags.set((
+            td_chat.can_be_deleted_only_for_self,
+            td_chat.can_be_deleted_for_all_users,
+        ));
         imp.block_list
             .replace(td_chat.block_list.map(model::BoxedBlockList));
         imp.title.replace(td_chat.title);
@@ -317,10 +336,14 @@ impl Chat {
                 messages.insert(message_id, message.clone());
 
                 drop(messages);
+                // Listeners that keep a list (the chat history) swap the pending message
+                // for the confirmed one in place instead of removing and re-adding it.
+                imp.replacing_message_id.set(data.old_message_id);
                 if let Some(old_message) = old_message {
                     self.emit_by_name::<()>("deleted-message", &[&old_message]);
                 }
                 self.emit_by_name::<()>("new-message", &[&message]);
+                imp.replacing_message_id.set(0);
             }
             NewMessage(data) => {
                 let is_pin_event = matches!(
@@ -328,6 +351,7 @@ impl Chat {
                     tdlib::enums::MessageContent::MessagePinMessage(_)
                 );
                 let message_id = data.message.id;
+                self.trim_message_cache();
                 let message = model::Message::new(self, data.message);
                 imp.messages
                     .borrow_mut()
@@ -343,6 +367,32 @@ impl Chat {
             }
             _ => {}
         }
+    }
+
+    /// `(can_be_deleted_only_for_self, can_be_deleted_for_all_users)` as last known.
+    pub(crate) fn deletion_flags(&self) -> (bool, bool) {
+        self.imp().deletion_flags.get()
+    }
+
+    pub(crate) fn set_deletion_flags(&self, flags: (bool, bool)) {
+        if self.imp().deletion_flags.replace(flags) != flags {
+            self.emit_by_name::<()>("deletion-flags-changed", &[]);
+        }
+    }
+
+    pub(crate) fn connect_deletion_flags_changed<F: Fn(&Self) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("deletion-flags-changed", true, move |values| {
+            f(&values[0].get::<Self>().unwrap());
+            None
+        })
+    }
+
+    /// While a confirmed sent message is announced: the pending id it replaces.
+    pub(crate) fn replacing_message_id(&self) -> MessageId {
+        self.imp().replacing_message_id.get()
     }
 
     pub(crate) fn session_(&self) -> model::ClientStateSession {
@@ -657,14 +707,42 @@ impl Chat {
         self.imp().messages.borrow().get(&id).cloned()
     }
 
+    /// The cached message of this id brought up to date with `td_msg`, or a new one.
     pub(crate) fn upsert_td_message(&self, td_msg: tdlib::types::Message) -> model::Message {
         let id = td_msg.id;
-        self.imp()
-            .messages
-            .borrow_mut()
-            .entry(id)
-            .or_insert_with(|| model::Message::new(self, td_msg))
-            .clone()
+        let existing = self.imp().messages.borrow().get(&id).cloned();
+        if let Some(message) = existing {
+            message.update_from_td(&td_msg);
+            return message;
+        }
+        self.trim_message_cache();
+        self.imp().missing_messages.borrow_mut().remove(&id);
+        let message = model::Message::new(self, td_msg);
+        self.imp().messages.borrow_mut().insert(id, message.clone());
+        message
+    }
+
+    /// Keeps the message cache bounded: past its ceiling, drops the oldest messages nothing
+    /// else holds (loaded history rows, open threads and dialogs hold their own references,
+    /// so only unreferenced ones go), sparing the last and the pinned message.
+    fn trim_message_cache(&self) {
+        let imp = self.imp();
+        let mut messages = imp.messages.borrow_mut();
+        if messages.len() <= MAX_CACHED_MESSAGES {
+            return;
+        }
+        let pinned = imp.tracked_pinned_message_id.get();
+        let last = self.last_message().map(|m| m.id());
+        let mut evictable: Vec<i64> = messages
+            .iter()
+            .filter(|(id, m)| m.ref_count() == 1 && **id != pinned && Some(**id) != last)
+            .map(|(id, _)| *id)
+            .collect();
+        evictable.sort_unstable();
+        let excess = messages.len() - MAX_CACHED_MESSAGES * 3 / 4;
+        for id in evictable.into_iter().take(excess) {
+            messages.remove(&id);
+        }
     }
 
     /// Returns the id of the latest cached outgoing text message that can be edited.
@@ -702,8 +780,26 @@ impl Chat {
             return Ok(message);
         }
 
+        if self.imp().missing_messages.borrow().contains(&id) {
+            return Err(tdlib::types::Error {
+                code: 404,
+                message: "Message not found".to_string(),
+            });
+        }
+
         let client_id = self.session_().client_().id();
         let result = tdlib::functions::get_message(self.id(), id, client_id).await;
+
+        if let Err(e) = &result {
+            // Only a definite "no such message" is remembered, not a failure to ask.
+            if e.code == 404 || e.code == 400 {
+                let mut missing = self.imp().missing_messages.borrow_mut();
+                if missing.len() >= 512 {
+                    missing.clear();
+                }
+                missing.insert(id);
+            }
+        }
 
         result.map(|r| {
             let tdlib::enums::Message::Message(message) = r;
@@ -729,17 +825,12 @@ impl Chat {
 
         let tdlib::enums::Messages::Messages(data) = result?;
 
-        let mut messages = self.imp().messages.borrow_mut();
         let loaded_messages: Vec<model::Message> = data
             .messages
             .into_iter()
             .flatten()
-            .map(|m| model::Message::new(self, m))
+            .map(|m| self.upsert_td_message(m))
             .collect();
-
-        for message in &loaded_messages {
-            messages.insert(message.id(), message.clone());
-        }
 
         Ok(loaded_messages)
     }

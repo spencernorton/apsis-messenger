@@ -33,7 +33,7 @@ use crate::proxy_links::ParsedProxyLink;
 /// First tries Telegram deep links (`tg://proxy`, `tg://socks`,
 /// `https://t.me/proxy`, `https://t.me/socks`) via
 /// [`crate::proxy_links::parse_proxy_uri`], then standard proxy URLs:
-/// `socks5://`, `socks5h://`, `http://`, `https://` with optional
+/// `socks5://`, `socks5h://`, `http://` with optional
 /// percent-encoded `user[:password]@` userinfo and IPv6 literal hosts.
 pub(crate) fn parse_proxy_spec(input: &str) -> Option<ParsedProxyLink> {
     let trimmed = input.trim();
@@ -51,7 +51,10 @@ fn parse_standard_proxy_url(input: &str) -> Option<ParsedProxyLink> {
     let scheme = scheme.to_ascii_lowercase();
     let (is_socks, default_port) = match scheme.as_str() {
         "socks5" | "socks5h" => (true, 1080),
-        "http" | "https" => (false, 8080),
+        "http" => (false, 8080),
+        // `https://` would be a TLS-wrapped proxy, which TDLib's HTTP proxy is not; treating
+        // it as cleartext HTTP would send credentials unencrypted. Use the encrypted bridge
+        // (`https-proxy://`) for that.
         _ => return None,
     };
 
@@ -1430,9 +1433,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_http_and_https_proxy_urls() {
+    fn parses_http_proxy_urls() {
         let host = "192.0.2.2";
-        for scheme in ["http", "https"] {
+        for scheme in ["http"] {
             let uri = format!("{scheme}://{}:{}@{host}:8080", "bob", "hunter2");
             let link = parse_proxy_spec(&uri).expect("http proxy url");
             assert_eq!(link.server, host, "{uri}");
@@ -1454,6 +1457,13 @@ mod tests {
         let link = parse_proxy_spec("socks5://[::1]:1080").expect("ipv6 socks5 url");
         assert_eq!(link.server, "::1");
         assert_eq!(link.port, 1080);
+    }
+
+    #[test]
+    fn https_proxy_urls_are_not_taken_as_cleartext_http() {
+        let userinfo = "user:pw";
+        assert!(parse_proxy_spec(&format!("https://{userinfo}@proxy.example:8443")).is_none());
+        assert!(parse_proxy_spec(&format!("http://{userinfo}@proxy.example:8080")).is_some());
     }
 
     #[test]

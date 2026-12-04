@@ -25,6 +25,7 @@ pub(crate) use self::chat_folder::Row as ChatFolderRow;
 pub(crate) use self::chat_folder::Selection as ChatFolderSelection;
 pub(crate) use self::chat_list::ChatList;
 pub(crate) use self::mini_thumbnail::MiniThumbnail;
+pub(crate) use self::row::is_chat_effectively_muted;
 pub(crate) use self::row::Row;
 pub(crate) use self::search::ItemRow as SearchItemRow;
 pub(crate) use self::search::Row as SearchRow;
@@ -78,7 +79,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Sidebar {
-        const NAME: &'static str = "PaplSidebar";
+        const NAME: &'static str = "ApsisSidebar";
         type Type = super::Sidebar;
         type ParentType = gtk::Widget;
 
@@ -190,7 +191,7 @@ mod imp {
                 Some(obj),
             );
 
-            let settings = utils::PaperPlaneSettings::default();
+            let settings = utils::ApsisSettings::default();
             if utils::has_setting_key(&settings, "ghost-mode") {
                 settings
                     .bind("ghost-mode", &*self.ghost_mode_button, "active")
@@ -264,6 +265,14 @@ impl Sidebar {
         imp.search.reset();
         imp.search.grab_focus();
         imp.navigation_view.push_by_tag("search");
+    }
+
+    /// Opens the search page with `query` already entered.
+    pub(crate) fn begin_chats_search_for(&self, query: &str) {
+        let imp = self.imp();
+        imp.navigation_view.push_by_tag("search");
+        imp.search.grab_focus();
+        imp.search.set_query(query);
     }
 
     pub(crate) fn show_archived_chats(&self) {
@@ -613,7 +622,11 @@ impl Sidebar {
             .build();
         list.add_css_class("boxed-list");
 
-        let type_model = gtk::StringList::new(&["Basic Group", "Supergroup", "Broadcast Channel"]);
+        let type_model = gtk::StringList::new(&[
+            &gettext("Basic Group"),
+            &gettext("Supergroup"),
+            &gettext("Broadcast Channel"),
+        ]);
         let type_row = adw::ComboRow::builder()
             .title(gettext("Type"))
             .model(&type_model)
@@ -625,16 +638,43 @@ impl Sidebar {
         let description_row = adw::EntryRow::builder()
             .title(gettext("Description (optional)"))
             .build();
-        let members_row = adw::EntryRow::builder()
-            .title(gettext("Member User IDs (basic group, comma-separated)"))
+        // Members of a basic group are picked from the contacts.
+        let members: std::rc::Rc<std::cell::RefCell<Vec<i64>>> = Default::default();
+        let members_row = adw::ActionRow::builder()
+            .title(gettext("Members (basic group)"))
+            .subtitle(gettext("No members added"))
             .sensitive(false)
             .build();
+        let add_member_button = gtk::Button::builder()
+            .label(gettext("Add…"))
+            .valign(gtk::Align::Center)
+            .build();
+        add_member_button.add_css_class("flat");
+        members_row.add_suffix(&add_member_button);
+        add_member_button.connect_clicked(clone!(@weak self as obj, @weak members_row, @strong members => move |_| {
+            let Some(ui_session) = obj.ancestor(ui::Session::static_type()).and_downcast::<ui::Session>() else {
+                return;
+            };
+            let contacts = ui::ContactsWindow::new(ui_session.clone());
+            contacts.set_picker(&gettext("Add Member"));
+            contacts.connect_contact_activated(clone!(@weak members_row, @strong members => move |_, user_id| {
+                let mut list = members.borrow_mut();
+                if !list.contains(&user_id) {
+                    list.push(user_id);
+                }
+                members_row.set_subtitle(&gettext_f(
+                    "{count} members added",
+                    &[("count", &list.len().to_string())],
+                ));
+            }));
+            contacts.present(&ui_session);
+        }));
         let auto_delete_model = gtk::StringList::new(&[
-            "Off",
-            "1 Day (86400s)",
-            "1 Week (604800s)",
-            "1 Month (2592000s)",
-            "1 Year (31536000s)",
+            &gettext("Off"),
+            &gettext("1 Day"),
+            &gettext("1 Week"),
+            &gettext("1 Month"),
+            &gettext("1 Year"),
         ]);
         let auto_delete_row = adw::ComboRow::builder()
             .title(gettext("Auto-Delete Messages"))
@@ -677,7 +717,7 @@ impl Sidebar {
             @weak type_row,
             @weak title_row,
             @weak description_row,
-            @weak members_row,
+            @strong members,
             @weak auto_delete_row,
             @weak forum_switch,
             @weak session => move |_| {
@@ -693,12 +733,7 @@ impl Sidebar {
                     .get(auto_delete_row.selected() as usize)
                     .copied()
                     .unwrap_or(0);
-                let member_ids: Vec<i64> = members_row
-                    .text()
-                    .split(',')
-                    .filter_map(|part| part.trim().parse::<i64>().ok())
-                    .filter(|id| *id > 0)
-                    .collect();
+                let member_ids: Vec<i64> = members.borrow().clone();
                 dialog.close();
                 utils::spawn(clone!(@weak obj, @weak session => async move {
                     let created = match kind {
