@@ -2,6 +2,10 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.25.2 — 2026-12-04
+
+- **Dependencies:** `serde_with` 3.24.0 for GHSA-7gcf-g7xr-8hxj, a panic when serializing with `KeyValueMap` on an empty sequence or map. Apsis does not use `KeyValueMap`, so this is a precaution. `serde_json` moves to 1.0.154 with it. The Flatpak cargo sources follow the new lock file.
+
 ## 0.25.1 — 2026-12-04
 
 The first public release since 0.22.1. It contains every change listed below for 0.22.2 through 0.25.0; 0.25.0 is the security and reliability release (see its section in [CHANGELOG.md](https://github.com/spencernorton/apsis-messenger/blob/v0.25.1/CHANGELOG.md)). Against 0.25.0 itself only a test changed; the application is the same.
