@@ -327,19 +327,28 @@ enum TorEvent {
     Problem(String),
 }
 
+/// Tor's own message is what follows the first "] " of `<date> [notice] <message>`.
+/// Anchoring there keeps text that a pluggable transport or a relay name carries
+/// inside its own message (`[notice] Managed proxy "x": ... Opened Socks ...`)
+/// from being read as Tor's status.
+fn notice_message(line: &str) -> Option<&str> {
+    let (head, message) = line.split_once("] ")?;
+    head.ends_with("[notice").then_some(message)
+}
+
 fn parse_log_line(line: &str) -> Option<TorEvent> {
-    if let Some(rest) = line
-        .split("Opened Socks listener connection (ready) on ")
-        .nth(1)
-    {
-        let port = rest.trim().rsplit(':').next()?.parse::<u16>().ok()?;
-        return Some(TorEvent::SocksPort(port));
-    }
-    if let Some(rest) = line.split("Bootstrapped ").nth(1) {
-        let (pct, tail) = rest.split_once('%')?;
-        let pct = pct.trim().parse::<u8>().ok()?;
-        let summary = tail.split_once("): ").map(|(_, s)| s).unwrap_or(tail);
-        return Some(TorEvent::Progress(pct.min(100), summary.trim().to_string()));
+    if let Some(message) = notice_message(line) {
+        if let Some(rest) = message.strip_prefix("Opened Socks listener connection (ready) on ") {
+            let port = rest.trim().rsplit(':').next()?.parse::<u16>().ok()?;
+            return Some(TorEvent::SocksPort(port));
+        }
+        if let Some(rest) = message.strip_prefix("Bootstrapped ") {
+            let (pct, tail) = rest.split_once('%')?;
+            let pct = pct.trim().parse::<u8>().ok()?;
+            let summary = tail.split_once("): ").map(|(_, s)| s).unwrap_or(tail);
+            return Some(TorEvent::Progress(pct.min(100), summary.trim().to_string()));
+        }
+        return None;
     }
     if line.contains("[err]") || line.contains("[warn]") {
         let msg = line
@@ -422,13 +431,14 @@ pub(crate) fn start(
         if let Some(hook) = *BEFORE_SPAWN.lock().unwrap_or_else(|p| p.into_inner()) {
             hook();
         }
-        let mut child = Command::new(&tor)
-            .arg("-f")
+        let mut cmd = Command::new(&tor);
+        cmd.arg("-f")
             .arg(&torrc)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        // Spawned from the application-lifetime supervisor so Tor dies with us.
+        let mut child = crate::singbox_sidecar::spawn_with_pdeathsig(cmd)
             .map_err(|e| format!("Could not start {}: {e}", tor.display()))?;
         let stdout = child.stdout.take();
         let mut slot_child = shared.lock().unwrap_or_else(|p| p.into_inner());
@@ -505,7 +515,10 @@ pub(crate) fn start(
             ));
         }
         match rx.recv_timeout((deadline - now).min(Duration::from_millis(250))) {
-            Ok(TorEvent::SocksPort(p)) => port = Some(p),
+            // Only the first listener line counts; later ones could be spoofed.
+            Ok(TorEvent::SocksPort(p)) => {
+                port.get_or_insert(p);
+            }
             Ok(TorEvent::Progress(pct, summary)) => {
                 last_pct = pct;
                 last_summary = summary;
@@ -631,6 +644,34 @@ mod tests {
             _ => panic!("warning not parsed"),
         }
         assert!(parse_log_line("Nov 25 [notice] Tor 0.4.9 running on Linux").is_none());
+    }
+
+    #[test]
+    fn log_lines_are_anchored_to_tors_own_message() {
+        // Transport chatter and spoofed text carry the phrases inside another message.
+        for line in [
+            r#"Dec 05 15:21:00.000 [notice] Managed proxy "x": Opened Socks listener connection (ready) on 127.0.0.1:1"#,
+            r#"Dec 05 15:21:00.000 [notice] Managed proxy "x": Bootstrapped 100% (done): Done"#,
+            "Dec 05 15:21:00.000 [notice] Heard: Bootstrapped 100% (done): Done",
+            "Opened Socks listener connection (ready) on 127.0.0.1:1",
+            "Bootstrapped 100% (done): Done",
+            "Dec 05 15:21:00.000 [info] Opened Socks listener connection (ready) on 127.0.0.1:1",
+            "Dec 05 15:21:00.000 [notice] x [notice] Bootstrapped 100% (done): Done",
+        ] {
+            assert!(parse_log_line(line).is_none(), "{line}");
+        }
+        assert!(matches!(
+            parse_log_line("Dec 05 15:21:00.000 [notice] Opened Socks listener connection (ready) on 127.0.0.1:41235"),
+            Some(TorEvent::SocksPort(41235))
+        ));
+        assert!(matches!(
+            parse_log_line("Dec 05 15:21:00.000 [notice] Bootstrapped 100% (done): Done"),
+            Some(TorEvent::Progress(100, _))
+        ));
+        assert!(matches!(
+            parse_log_line(r#"Dec 05 15:21:00.000 [warn] Managed proxy "x" terminated"#),
+            Some(TorEvent::Problem(_))
+        ));
     }
 
     /// Live, run by hand: a second start while the first Tor is still

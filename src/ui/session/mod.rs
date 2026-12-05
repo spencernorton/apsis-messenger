@@ -437,6 +437,14 @@ impl Session {
 
     fn attach_call_window(&self, cw: &ui::CallWindow) {
         self.imp().call_window.borrow_mut().set(Some(cw));
+        // Over the lock the window would show who is calling; it rings unseen and comes up
+        // on unlock (the notification says a call is waiting).
+        if crate::ui::app_is_locked() {
+            if let Some(window) = self.root().and_downcast::<gtk::Window>().and_downcast::<ui::Window>() {
+                window.hold_until_unlock(cw.upcast_ref());
+                return;
+            }
+        }
         cw.present();
     }
 
@@ -844,7 +852,7 @@ impl Session {
             return;
         }
 
-        if let Some(proxy_link) = crate::proxy_links::parse_proxy_uri(uri) {
+        if let Some(proxy_link) = crate::proxy_links::parse_chat_proxy_link(uri) {
             let parent = self.root().and_downcast::<gtk::Window>();
             crate::proxy_links::show_import_proxy_dialog(
                 parent.as_ref(),
@@ -1415,7 +1423,8 @@ impl Session {
                     ("cancel", &gettext("_Cancel")),
                     ("join", &gettext("_Join")),
                 ]);
-                dialog.set_default_response(Some("join"));
+                // The dialog can appear while the user is typing: Enter must not join.
+                dialog.set_default_response(Some("cancel"));
                 dialog.set_close_response("cancel");
                 dialog.set_response_appearance("join", adw::ResponseAppearance::Suggested);
 

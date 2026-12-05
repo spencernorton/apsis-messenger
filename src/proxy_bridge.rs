@@ -16,6 +16,7 @@
 //!   in subprocess `argv`.
 //! - Persistent bridge configs live in `0o600` `~/.config/apsis-messenger/proxy_bridges.json`.
 
+use std::io;
 use std::io::Read;
 use std::io::Write;
 use std::net::Ipv4Addr;
@@ -68,6 +69,8 @@ use crate::security;
 use crate::utils;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(12);
+/// Whole-handshake budget for a client of the local bridge.
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 const SS_MAX_CHUNK_LEN: usize = 0x3FFF;
 const MAX_CONCURRENT_BRIDGE_CLIENTS: usize = 64;
 static WORKER_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1184,6 +1187,14 @@ fn start_local_bridge_asked_at(
                 "ServerAliveInterval=15",
                 "-o",
                 "ServerAliveCountMax=3",
+                // ~/.ssh/config must not add agent/X11 forwarding or local commands to
+                // a tunnel that only needs -D.
+                "-o",
+                "ForwardAgent=no",
+                "-o",
+                "ForwardX11=no",
+                "-o",
+                "PermitLocalCommand=no",
                 "-p",
                 &port.to_string(),
             ]);
@@ -1421,6 +1432,28 @@ fn start_local_bridge_asked_at(
     }))
 }
 
+/// Reads exactly `buf.len()` bytes before `deadline`, however slowly they arrive.
+fn read_exact_by(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "handshake deadline passed"));
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "handshake deadline passed"));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 fn handle_local_socks_client(
     mut client: TcpStream,
     expected_user: &str,
@@ -1432,18 +1465,19 @@ fn handle_local_socks_client(
 ) -> Result<(), String> {
     let _ = client.set_read_timeout(Some(IO_TIMEOUT));
     let _ = client.set_write_timeout(Some(IO_TIMEOUT));
+    // One deadline for the whole greeting, auth and request, so a client that drips a
+    // byte per read timeout cannot hold one of the worker slots indefinitely.
+    let deadline = Instant::now() + HANDSHAKE_DEADLINE;
 
     // 1. Greeting: VER(0x05) NMETHODS METHODS...
     let mut hdr = [0u8; 2];
-    client
-        .read_exact(&mut hdr)
+    read_exact_by(&mut client, &mut hdr, deadline)
         .map_err(|e| format!("SOCKS greeting read error: {e}"))?;
     if hdr[0] != 0x05 {
         return Err("Unsupported SOCKS version".to_string());
     }
     let mut methods = vec![0u8; usize::from(hdr[1])];
-    client
-        .read_exact(&mut methods)
+    read_exact_by(&mut client, &mut methods, deadline)
         .map_err(|e| format!("SOCKS methods read error: {e}"))?;
     // Strictly require RFC 1929 Username/Password auth (0x02)
     if !methods.contains(&0x02) {
@@ -1456,24 +1490,20 @@ fn handle_local_socks_client(
 
     // 2. RFC 1929 auth subnegotiation
     let mut auth_hdr = [0u8; 2];
-    client
-        .read_exact(&mut auth_hdr)
+    read_exact_by(&mut client, &mut auth_hdr, deadline)
         .map_err(|e| format!("RFC1929 read error: {e}"))?;
     if auth_hdr[0] != 0x01 {
         let _ = client.write_all(&[0x01, 0x01]);
         return Err("Invalid RFC1929 version".to_string());
     }
     let mut u_buf = vec![0u8; usize::from(auth_hdr[1])];
-    client
-        .read_exact(&mut u_buf)
+    read_exact_by(&mut client, &mut u_buf, deadline)
         .map_err(|e| format!("RFC1929 user read error: {e}"))?;
     let mut plen = [0u8; 1];
-    client
-        .read_exact(&mut plen)
+    read_exact_by(&mut client, &mut plen, deadline)
         .map_err(|e| format!("RFC1929 plen read error: {e}"))?;
     let mut p_buf = vec![0u8; usize::from(plen[0])];
-    client
-        .read_exact(&mut p_buf)
+    read_exact_by(&mut client, &mut p_buf, deadline)
         .map_err(|e| format!("RFC1929 pass read error: {e}"))?;
 
     let ok_u = security::const_time_eq(&u_buf, expected_user.as_bytes());
@@ -1488,8 +1518,7 @@ fn handle_local_socks_client(
 
     // 3. CONNECT request
     let mut req = [0u8; 4];
-    client
-        .read_exact(&mut req)
+    read_exact_by(&mut client, &mut req, deadline)
         .map_err(|e| format!("SOCKS request read error: {e}"))?;
     if req[0] != 0x05 || req[1] != 0x01 {
         let _ = client.write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
@@ -1498,7 +1527,7 @@ fn handle_local_socks_client(
     let target = match req[3] {
         0x01 => {
             let mut b = [0u8; 6];
-            client.read_exact(&mut b).map_err(|e| e.to_string())?;
+            read_exact_by(&mut client, &mut b, deadline).map_err(|e| e.to_string())?;
             TargetAddr::Ipv4(
                 Ipv4Addr::new(b[0], b[1], b[2], b[3]),
                 u16::from_be_bytes([b[4], b[5]]),
@@ -1506,17 +1535,17 @@ fn handle_local_socks_client(
         }
         0x03 => {
             let mut l = [0u8; 1];
-            client.read_exact(&mut l).map_err(|e| e.to_string())?;
+            read_exact_by(&mut client, &mut l, deadline).map_err(|e| e.to_string())?;
             let mut d = vec![0u8; usize::from(l[0])];
-            client.read_exact(&mut d).map_err(|e| e.to_string())?;
+            read_exact_by(&mut client, &mut d, deadline).map_err(|e| e.to_string())?;
             let mut p = [0u8; 2];
-            client.read_exact(&mut p).map_err(|e| e.to_string())?;
+            read_exact_by(&mut client, &mut p, deadline).map_err(|e| e.to_string())?;
             let host = String::from_utf8(d).map_err(|_| "Invalid UTF-8 domain".to_string())?;
             TargetAddr::Domain(host, u16::from_be_bytes(p))
         }
         0x04 => {
             let mut b = [0u8; 18];
-            client.read_exact(&mut b).map_err(|e| e.to_string())?;
+            read_exact_by(&mut client, &mut b, deadline).map_err(|e| e.to_string())?;
             let mut octets = [0u8; 16];
             octets.copy_from_slice(&b[..16]);
             TargetAddr::Ipv6(Ipv6Addr::from(octets), u16::from_be_bytes([b[16], b[17]]))
@@ -1526,6 +1555,9 @@ fn handle_local_socks_client(
             return Err("Unsupported SOCKS5 ATYP".to_string());
         }
     };
+
+    // Handshake done: back to the per-read timeout for the relay.
+    let _ = client.set_read_timeout(Some(IO_TIMEOUT));
 
     // 4. Dial upstream over the configured encrypted transport
     match transport {
@@ -3432,6 +3464,55 @@ pub(crate) fn run_advanced_proxy_self_test() -> Result<AdvancedProxyTestReport, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tcp_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let writer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (reader, _) = listener.accept().unwrap();
+        (reader, writer)
+    }
+
+    #[test]
+    fn read_exact_by_accepts_a_prompt_writer() {
+        let (mut reader, mut writer) = tcp_pair();
+        writer.write_all(&[1, 2, 3, 4]).unwrap();
+        let mut buf = [0u8; 4];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        read_exact_by(&mut reader, &mut buf, deadline).unwrap();
+        assert_eq!(buf, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn read_exact_by_cuts_off_a_dripping_writer() {
+        let (mut reader, mut writer) = tcp_pair();
+        let drip = thread::spawn(move || {
+            for _ in 0..8 {
+                if writer.write_all(&[7]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let started = Instant::now();
+        let mut buf = [0u8; 8];
+        let err = read_exact_by(&mut reader, &mut buf, started + Duration::from_millis(700))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        drop(reader);
+        let _ = drip.join();
+    }
+
+    #[test]
+    fn read_exact_by_reports_eof() {
+        let (mut reader, mut writer) = tcp_pair();
+        writer.write_all(&[1]).unwrap();
+        drop(writer);
+        let mut buf = [0u8; 4];
+        let err = read_exact_by(&mut reader, &mut buf, Instant::now() + Duration::from_secs(2))
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
 
     #[test]
     fn multibyte_percent_input_never_panics() {

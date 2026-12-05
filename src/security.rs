@@ -457,6 +457,60 @@ pub(crate) fn is_passcode_configured() -> bool {
     configured_passcode_record().is_some()
 }
 
+/// Wrong passcodes in a row, and until when (Unix seconds) unlock attempts are refused.
+/// Kept on disk: quitting and starting the app again must not reset the back-off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UnlockThrottle {
+    pub(crate) failed: u32,
+    pub(crate) refused_until: i64,
+}
+
+/// The longest refusal; a later stored deadline (the clock went back) is cut to it.
+pub(crate) const MAX_UNLOCK_REFUSAL_SECS: i64 = 15 * 60;
+
+impl UnlockThrottle {
+    fn parse(text: &str) -> Self {
+        let mut out = Self::default();
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("failed", v)) => out.failed = v.trim().parse().unwrap_or(0),
+                Some(("refused_until", v)) => out.refused_until = v.trim().parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn format(&self) -> String {
+        format!("failed={}\nrefused_until={}\n", self.failed, self.refused_until)
+    }
+
+    /// Seconds attempts are still refused for at `now` (Unix seconds).
+    pub(crate) fn remaining_secs(&self, now: i64) -> i64 {
+        self.refused_until.saturating_sub(now).clamp(0, MAX_UNLOCK_REFUSAL_SECS)
+    }
+}
+
+fn unlock_throttle_path() -> std::path::PathBuf {
+    utils::data_dir().join("unlock-attempts")
+}
+
+pub(crate) fn load_unlock_throttle() -> UnlockThrottle {
+    std::fs::read_to_string(unlock_throttle_path())
+        .map(|text| UnlockThrottle::parse(&text))
+        .unwrap_or_default()
+}
+
+pub(crate) fn store_unlock_throttle(throttle: &UnlockThrottle) {
+    if let Err(e) = utils::write_private_file_atomic(&unlock_throttle_path(), throttle.format().as_bytes()) {
+        log::warn!("Could not keep the passcode back-off: {e}");
+    }
+}
+
+pub(crate) fn clear_unlock_throttle() {
+    let _ = std::fs::remove_file(unlock_throttle_path());
+}
+
 pub(crate) fn self_test() {
     // FIPS 180-4 SHA-256("abc")
     assert_eq!(
@@ -488,6 +542,18 @@ pub(crate) fn self_test() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlock_throttle_round_trips_and_caps_its_deadline() {
+        let throttle = UnlockThrottle { failed: 5, refused_until: 1_000 };
+        assert_eq!(UnlockThrottle::parse(&throttle.format()), throttle);
+        assert_eq!(UnlockThrottle::parse("garbage"), UnlockThrottle::default());
+        assert_eq!(throttle.remaining_secs(990), 10);
+        assert_eq!(throttle.remaining_secs(2_000), 0);
+        // A deadline far ahead (the clock was set back) never refuses longer than the cap.
+        let far = UnlockThrottle { failed: 9, refused_until: 1_000_000 };
+        assert_eq!(far.remaining_secs(0), MAX_UNLOCK_REFUSAL_SECS);
+    }
 
     #[test]
     fn fips_and_rfc_hash_vectors() {

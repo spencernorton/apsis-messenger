@@ -75,6 +75,18 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
         let [c, d] = s[7].to_be_bytes();
         return Some(Ipv4Addr::new(a, b, c, d));
     }
+    // 6to4 (RFC 3056, first segment 0x2002): the IPv4 address sits in bits 16..48.
+    if s[0] == 0x2002 {
+        let [a, b] = s[1].to_be_bytes();
+        let [c, d] = s[2].to_be_bytes();
+        return Some(Ipv4Addr::new(a, b, c, d));
+    }
+    // Teredo (RFC 4380, first segments 0x2001 and 0): the client IPv4 is the last 32 bits, inverted.
+    if s[0] == 0x2001 && s[1] == 0 {
+        let [a, b] = (!s[6]).to_be_bytes();
+        let [c, d] = (!s[7]).to_be_bytes();
+        return Some(Ipv4Addr::new(a, b, c, d));
+    }
     if s[..6].iter().all(|x| *x == 0) && !ip.is_unspecified() && !ip.is_loopback() {
         let [a, b] = s[6].to_be_bytes();
         let [c, d] = s[7].to_be_bytes();
@@ -197,6 +209,31 @@ mod tests {
     }
     const ULA: [u16; 8] = [0xfd00, 0, 0, 0, 0, 0, 0, 1];
     const LINK_LOCAL: [u16; 8] = [0xfe80, 0, 0, 0, 0, 0, 0, 1];
+
+    #[test]
+    fn tunnel_addresses_carrying_private_v4_are_private() {
+        // 6to4: first segment 0x2002, then the IPv4 address in the next two.
+        let six = |a: u8, b: u8, c: u8, d: u8| {
+            v6([0x2002, u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]), 0, 0, 0, 0, 1])
+        };
+        assert!(is_private_literal_or_localhost(&six(10, 1, 2, 3)));
+        assert!(is_private_literal_or_localhost(&six(127, 0, 0, 1)));
+        assert!(!is_private_literal_or_localhost(&six(8, 8, 8, 8)));
+        assert!(is_non_public_literal_or_localhost(&six(0, 0, 0, 0)));
+        // Teredo: client IPv4 is the last 32 bits XOR 0xffffffff.
+        let teredo = |a: u8, b: u8, c: u8, d: u8| {
+            v6([
+                0x2001, 0, 0x4136, 0xe378, 0x8000, 0x63bf,
+                !u16::from_be_bytes([a, b]),
+                !u16::from_be_bytes([c, d]),
+            ])
+        };
+        assert!(is_private_literal_or_localhost(&teredo(192, 168, 1, 1)));
+        assert!(is_private_literal_or_localhost(&teredo(127, 0, 0, 1)));
+        assert!(!is_private_literal_or_localhost(&teredo(8, 8, 8, 8)));
+        // The rest of the 0x2001 first segment is untouched.
+        assert!(!is_private_literal_or_localhost(&v6([0x2001, 0x4860, 0, 0, 0, 0, 0, 1])));
+    }
 
     #[test]
     fn spoofed_names_are_not_private() {

@@ -158,6 +158,12 @@ pub(crate) fn present_stories_viewer(
         .use_markup(true)
         .visible(false)
         .build();
+    // Caption links go through the app's checks (schemes, hidden-link confirmation), never
+    // GTK's default handler, which hands any URI to the desktop.
+    caption_label.connect_activate_link(|label, uri| {
+        crate::utils::open_external_uri(label, uri);
+        glib::Propagation::Stop
+    });
     stage_box.append(&caption_label);
 
     let reply_box = gtk::Box::builder()

@@ -27,6 +27,9 @@ mod imp {
     #[template(resource = "/com/norvitech/apsis-messenger/ui/session/content/message_row/audio.ui")]
     pub(crate) struct MessageAudio {
         pub(super) handler_id: RefCell<Option<glib::SignalHandlerId>>,
+        /// The chat's "restricts saving content" watch, so a transcript on screen goes
+        /// when protection comes on.
+        pub(super) protection_handler: RefCell<Option<(glib::WeakRef<model::Chat>, glib::SignalHandlerId)>>,
         pub(super) message: glib::WeakRef<model::Message>,
         pub(super) media_file: RefCell<Option<gtk::MediaFile>>,
         pub(super) local_path: RefCell<Option<String>>,
@@ -157,6 +160,10 @@ mod imp {
 
             self.copy_transcript_button
                 .connect_clicked(clone!(#[weak] obj, move |_| {
+                    if !obj.transcript_may_leave_app() {
+                        utils::show_toast(&obj, gettext("This chat does not allow copying its messages"));
+                        return;
+                    }
                     let txt = obj.imp().transcript_label.label();
                     if !txt.trim().is_empty() {
                         obj.clipboard().set_text(&txt);
@@ -258,6 +265,11 @@ mod imp {
                     old_message.disconnect(handler_id);
                 }
             }
+            if let Some((chat, handler)) = self.protection_handler.take() {
+                if let Some(chat) = chat.upgrade() {
+                    chat.disconnect(handler);
+                }
+            }
         }
     }
 
@@ -304,8 +316,26 @@ impl ui::MessageBaseExt for MessageAudio {
             }
         }
 
+        if let Some((chat, handler)) = imp.protection_handler.take() {
+            if let Some(chat) = chat.upgrade() {
+                chat.disconnect(handler);
+            }
+        }
+
         imp.message.set(Some(message));
         imp.message_bubble.update_from_message(message, false);
+
+        let chat = message.chat_();
+        let protection = chat.connect_has_protected_content_notify(clone!(#[weak(rename_to = obj)] self, move |_| {
+            if !obj.transcript_may_leave_app() {
+                let imp = obj.imp();
+                imp.transcript_label.set_selectable(false);
+                imp.transcript_label.set_label("");
+                imp.transcript_revealer.set_reveal_child(false);
+                imp.copy_transcript_button.set_visible(false);
+            }
+        }));
+        imp.protection_handler.replace(Some((chat.downgrade(), protection)));
 
         let handler_id =
             message.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |message| {
@@ -367,7 +397,7 @@ impl MessageAudio {
                     (true, false) => data.audio.performer,
                     (true, true) => {
                         if !data.audio.file_name.trim().is_empty() {
-                            data.audio.file_name
+                            crate::utils::sanitize_file_name_for_display(&data.audio.file_name)
                         } else {
                             gettext("Audio file")
                         }
@@ -427,12 +457,14 @@ impl MessageAudio {
             imp.seek_scale.set_visible(true);
         }
 
-        if let Some(cached) = imp
+        let cached = imp
             .transcript_key
             .borrow()
             .as_ref()
-            .and_then(ai_local::cached_transcript)
-        {
+            .and_then(ai_local::cached_transcript);
+        // A transcript made before the chat restricted saving content is not shown again.
+        if let Some(cached) = cached.filter(|_| self.transcript_may_leave_app()) {
+            imp.transcript_label.set_selectable(true);
             imp.transcript_label.set_label(&cached);
             imp.transcript_revealer.set_reveal_child(true);
             imp.copy_transcript_button.set_visible(true);
@@ -486,6 +518,16 @@ impl MessageAudio {
         true
     }
 
+    /// Whether this voice note's audio may go to the speech-to-text host and its transcript
+    /// be shown or copied: not in a chat that restricts saving content, not for a message
+    /// that destroys itself.
+    fn transcript_may_leave_app(&self) -> bool {
+        self.imp()
+            .message
+            .upgrade()
+            .is_some_and(|message| utils::message_text_may_leave_app(&message))
+    }
+
     pub(crate) async fn transcribe_now(&self) {
         let imp = self.imp();
         if imp.is_transcribing.get() {
@@ -493,6 +535,18 @@ impl MessageAudio {
         }
         let file_id = imp.file_id.get();
         if file_id == 0 {
+            return;
+        }
+        // Sending the audio to the speech-to-text host takes it out of the app, and a
+        // transcript can be copied: not for a chat that restricts saving content, and a
+        // view-once note is not opened this way.
+        if !self.transcript_may_leave_app() {
+            imp.transcript_label.set_selectable(false);
+            imp.transcript_label.set_label(&gettext(
+                "This voice message cannot be transcribed: the chat restricts saving content or the message destroys itself",
+            ));
+            imp.copy_transcript_button.set_visible(false);
+            imp.transcript_revealer.set_reveal_child(true);
             return;
         }
         if let Some(cached) = imp
@@ -556,6 +610,18 @@ impl MessageAudio {
                 }
             }
         };
+
+        // Protection may have come on while the audio downloaded.
+        if !self.transcript_may_leave_app() {
+            imp.is_transcribing.set(false);
+            imp.transcribe_button.set_sensitive(true);
+            imp.transcribe_button.set_label("→A");
+            imp.transcript_label.set_label(&gettext(
+                "This voice message cannot be transcribed: the chat restricts saving content or the message destroys itself",
+            ));
+            imp.copy_transcript_button.set_visible(false);
+            return;
+        }
 
         let endpoint = utils::setting_string(
             "local-asr-url",

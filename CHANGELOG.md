@@ -2,6 +2,56 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.27.0 — 2026-12-05
+
+Security release from a review of the whole app, area by area. Each finding was checked against the code before it was fixed.
+
+- **Calls are bound to their end-to-end encryption.** GStreamer's DTLS accepts whatever certificate the other side presents, and `webrtcbin` only checks that a fingerprint was announced. A relay or anyone else on the media path could therefore have completed the handshake in the peer's place and listened in, despite the encrypted signalling and the emoji check. Apsis now compares every certificate the other side presents with the fingerprints in its end-to-end encrypted signalling (or the group call's join answer). Until they match, nothing is sent: the send gates stay shut. On a mismatch the call ends with an explanation. A new QA lab call with a tampered fingerprint verifies the refusal.
+- **Calls:** remote candidates that name this computer in other spellings (`::ffff:127.0.0.1`, `0.0.0.0/8`, the reserved class E range) are dropped. A handshake without a fingerprint is refused. A relay-only call fails instead of quietly using direct candidates, and one call accepts at most 256 remote candidates.
+- **Nothing bypasses the proxy, Tor or "Never connect directly":**
+  - Location and venue maps load OpenStreetMap tiles only on a direct route. Otherwise they show the pin without tiles.
+  - Proxy and proxy-link tests, which dial the proxy from this computer, are refused in those modes, and the import dialog says so.
+  - A proxy link from a chat that points at this computer or its link-local network is refused.
+  - A link a Mini App asks to open needs a click or key press in the page just before it. While a proxy or Tor is in use it is always confirmed, because the browser connects on its own.
+  - Mini Apps have WebRTC, camera/microphone streams, script-opened windows, modal dialogs and the inspector switched off explicitly.
+- **Chats that restrict saving content, and self-destructing messages:**
+  - Their text can no longer be copied, selected for copying, batch-copied, exported or transcribed, as in Telegram's own apps. The flag is tracked as it changes, and a transcript export re-checks it with TDLib before writing.
+  - Desktop notifications no longer carry secret-chat or self-destructing text.
+  - Spoilers are masked in notifications, the chat list and reply quotes.
+  - A reply to spoiler or view-once media no longer shows or downloads a clear thumbnail.
+- **Links:**
+  - Only web, mail, phone and Telegram targets become clickable in rich text. Story captions and poll explanations now go through the app's link checks instead of GTK's default handler, which would open any scheme.
+  - Addresses containing bidi overrides or zero-width characters are refused.
+  - Hidden mail links and web links behind bot buttons, including a bot's callback answer, are shown and confirmed before they open.
+  - Joining a chat from a link is no longer the dialog's default answer.
+- **Passcode lock:**
+  - The back-off after wrong passcodes survives quitting and restarting.
+  - A window opened while locked, such as an incoming call, appears only after unlocking. Before, it flashed the caller's name and then stayed hidden.
+  - A file chooser left open when the lock engages can no longer write, send or import anything.
+  - D-Bus requests to switch chats or add an account do nothing while locked.
+- **Files:**
+  - Exports replace the destination with a fresh `0600` file, never rewriting an existing file in place.
+  - Markdown transcripts escape message text, so a message can no longer forge entries or carry HTML.
+  - Many more launchable types (Flatpak refs, `.jnlp`, `.lnk`, `.url`, macro-enabled Office documents, more scripts) are confirmed before opening, and so is a file whose type cannot be read.
+  - Sender file names lose bidi and invisible characters, both where they are shown and where they are offered as save names.
+  - Image headers are checked against the size limits before GTK decodes them, including GIF repository previews, now capped at 16 megapixels. The document thumbnail no longer falls back to GTK's unlimited loader.
+- **Local proxy bridge, Tor and GIF repositories:**
+  - Bridge clients must finish the SOCKS handshake within 5 seconds, so slow local connections cannot hold its slots.
+  - Tor runs under the parent-death supervisor.
+  - Tor's log is parsed only from its own notices.
+  - `ssh` tunnels ignore agent and X11 forwarding from `~/.ssh/config`.
+  - GIF repository items are trusted only on the repository's own origin.
+  - Downloaded GIF clips may use only the mp4/WebM/GIF demuxers in ffmpeg.
+- **Secret chats:** the 4-emoji fingerprint is removed. It was non-standard (no other app shows it) and too short to rely on. The identicon and hex key that Telegram's apps show remain, and an unreadable key hash shows nothing instead of a made-up fingerprint.
+- Sticker models are cached under a SHA-256 key, and the logout heading escapes the account name.
+
+Known limits, documented rather than changed in this release:
+- The passcode locks the interface but does not encrypt TDLib's database at rest. Use full-disk encryption.
+- Another local user on the same computer could use an active `ssh -D` tunnel's or Tor's SOCKS port.
+- The Snap's WebKit sandbox and plugs need work before it is published.
+- A Mini App page can still send blind requests to services on this computer, as any web page in a browser can.
+- A proxy link's host name is checked when it is tested; TDLib looks the name up again whenever it connects, as for any proxy added by name.
+
 ## 0.26.0 — 2026-12-05
 
 Apsis uses less memory and does less work for the same result; nothing looks or behaves differently. Measured with the new resource profile on a copy of a real account, offline, with GTK's GL renderer:

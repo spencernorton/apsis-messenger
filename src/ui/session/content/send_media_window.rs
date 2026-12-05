@@ -1026,6 +1026,9 @@ impl SendMediaWindow {
         else {
             return;
         };
+        if crate::ui::app_is_locked() {
+            return;
+        }
         let mut added = false;
         for i in 0..files.n_items() {
             if self.imp().paths.borrow().len() >= 10 {

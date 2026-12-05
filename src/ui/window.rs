@@ -447,11 +447,21 @@ impl Window {
         APP_LOCKED.store(false, Ordering::Relaxed);
         imp.failed_unlocks.set(0);
         imp.unlock_refused_until.set(None);
+        security::clear_unlock_throttle();
         imp.last_activity.set(glib::real_time());
         imp.main_stack.set_visible_child_name("unlocked");
         self.show_windows_hidden_by_lock();
         self.sync_online_presence();
         self.open_held_uri();
+    }
+
+    /// Shows `window` when the lock is released instead of now (a window that would
+    /// otherwise appear over the lock, such as an incoming call's).
+    pub(crate) fn hold_until_unlock(&self, window: &gtk::Window) {
+        let mut hidden = self.imp().hidden_by_lock.borrow_mut();
+        if !hidden.iter().any(|held| held.upgrade().as_ref() == Some(window)) {
+            hidden.push(window.downgrade());
+        }
     }
 
     /// Hides every window but this one, so nothing of the session stays visible
@@ -481,8 +491,12 @@ impl Window {
 
     fn show_windows_hidden_by_lock(&self) {
         let hidden = self.imp().hidden_by_lock.take();
+        // A window closed meanwhile (a call that ended) is no longer a toplevel: not revived.
+        let open = gtk::Window::list_toplevels();
         for window in hidden.into_iter().filter_map(|weak| weak.upgrade()) {
-            window.present();
+            if open.iter().any(|toplevel| toplevel == window.upcast_ref::<gtk::Widget>()) {
+                window.present();
+            }
         }
     }
 
@@ -517,11 +531,13 @@ impl Window {
             window.connect_map(clone!(#[weak] obj, move |window| {
                 if obj.is_locked() {
                     let window = window.clone();
-                    glib::idle_add_local_once(move || {
+                    glib::idle_add_local_once(clone!(#[weak] obj, move || {
                         if app_is_locked() {
                             window.set_visible(false);
+                            // Back on unlock, like the windows the lock hid.
+                            obj.hold_until_unlock(&window);
                         }
-                    });
+                    }));
                 }
             }));
         });
@@ -604,6 +620,26 @@ impl Window {
     fn attempt_unlock(&self) {
         let imp = self.imp();
 
+        // Failures and a refusal from before a restart still count.
+        let mut stored = security::load_unlock_throttle();
+        let now_secs = glib::real_time() / 1_000_000;
+        // A deadline further away than the longest refusal (the clock went back) is cut once
+        // and written back, so it cannot keep pushing the refusal out on every attempt.
+        if stored.refused_until.saturating_sub(now_secs) > security::MAX_UNLOCK_REFUSAL_SECS {
+            stored.refused_until = now_secs + security::MAX_UNLOCK_REFUSAL_SECS;
+            security::store_unlock_throttle(&stored);
+        }
+        if stored.failed > imp.failed_unlocks.get() {
+            imp.failed_unlocks.set(stored.failed);
+        }
+        let stored_remaining = stored.remaining_secs(now_secs);
+        if stored_remaining > 0 {
+            let until = Instant::now() + Duration::from_secs(stored_remaining as u64);
+            if imp.unlock_refused_until.get().map_or(true, |current| current < until) {
+                imp.unlock_refused_until.set(Some(until));
+            }
+        }
+
         if let Some(until) = imp.unlock_refused_until.get() {
             let remaining = until.saturating_duration_since(Instant::now());
             if !remaining.is_zero() {
@@ -631,6 +667,10 @@ impl Window {
             let delay = unlock_backoff(failed);
             imp.unlock_refused_until
                 .set((!delay.is_zero()).then(|| Instant::now() + delay));
+            security::store_unlock_throttle(&security::UnlockThrottle {
+                failed,
+                refused_until: now_secs.saturating_add(delay.as_secs() as i64),
+            });
 
             imp.lock_entry_row.set_text("");
             imp.lock_error_label
@@ -888,7 +928,12 @@ impl Window {
 
             if locked {
                 let redacted = gio::Notification::new(&gettext("Apsis Messenger"));
-                redacted.set_body(Some(&gettext("Locked — unlock Apsis Messenger to read the message")));
+                let body = if matches!(notification.r#type, tdlib::enums::NotificationType::NewCall(_)) {
+                    gettext("Incoming call — unlock Apsis Messenger to answer")
+                } else {
+                    gettext("Locked — unlock Apsis Messenger to read the message")
+                };
+                redacted.set_body(Some(&body));
                 self.imp().shown_notifications.borrow_mut().insert(key.clone());
                 app.send_notification(Some(&key), &redacted);
                 continue;
@@ -897,7 +942,15 @@ impl Window {
             let notification = match notification.r#type {
                 tdlib::enums::NotificationType::NewMessage(data) => {
                     let message = model::Message::new(&chat, data.message);
-                    let mut body = strings::message_content(&message);
+                    // The notification daemon keeps what it is given: a secret chat's
+                    // decrypted text, or a message meant to vanish, is not handed to it.
+                    let mut body = if crate::secret_chat::is_secret_chat(&chat)
+                        || message.has_timed_self_destruct()
+                    {
+                        gettext("New message")
+                    } else {
+                        strings::message_content(&message)
+                    };
 
                     if matches!(chat.chat_type(), model::ChatType::BasicGroup(_))
                         || matches!(chat.chat_type(), model::ChatType::Supergroup(s) if !s.is_channel())

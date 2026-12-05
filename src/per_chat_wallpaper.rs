@@ -372,6 +372,10 @@ pub(crate) fn show_chat_wallpaper_dialog(
             let refresh_in = refresh.clone();
             utils::spawn(clone!(#[weak] dialog, #[weak] pick_row, async move {
                 if let Ok(file) = fd.open_future(Some(&dialog)).await {
+                    // The portal dialog outlives the lock screen; don't act on its result.
+                    if crate::ui::app_is_locked() {
+                        return;
+                    }
                     if let Some(p) = file.path() {
                         let path_str = p.to_string_lossy().into_owned();
                         pick_row.set_subtitle(&path_str);

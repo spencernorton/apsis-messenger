@@ -176,10 +176,17 @@ impl ui::MessageBaseExt for MessageText {
                             win.select_chat(client_id, user_id);
                         }));
                     });
+                    let weak_message = message.downgrade();
+                    let may_leave_app: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(move || {
+                        weak_message
+                            .upgrade()
+                            .is_some_and(|m| utils::message_text_may_leave_app(&m))
+                    });
                     let card = crate::contacts::build_contact_card_widget(
                         &mc.contact,
                         Some(client_id),
                         Some(on_open),
+                        Some(may_leave_app),
                     );
                     card.set_hexpand(true);
                     Some(card)
@@ -407,7 +414,7 @@ fn format_message_content_text(content: tdlib::enums::MessageContent) -> String 
             let title = if !audio.title.is_empty() {
                 audio.title
             } else if !audio.file_name.is_empty() {
-                audio.file_name
+                crate::utils::sanitize_file_name_for_display(&audio.file_name)
             } else {
                 gettext("Audio file")
             };

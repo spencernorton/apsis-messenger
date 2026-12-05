@@ -1546,7 +1546,8 @@ impl MessageBubble {
                         return;
                     }
                 }
-                open_inline_url(self, &open.url);
+                // Login links have their own confirmation above (or Telegram vouches for them).
+                utils::open_external_uri(self, &open.url);
                 return;
             }
             Ok(tdlib::enums::LoginUrlInfo::RequestConfirmation(info)) => info,
@@ -1588,7 +1589,7 @@ impl MessageBubble {
         }
         let write_access = info.request_write_access && allow_write.is_active();
         match tdlib::functions::get_login_url(chat_id, message_id, button_id, write_access, client_id).await {
-            Ok(tdlib::enums::HttpUrl::HttpUrl(link)) => open_inline_url(self, &link.url),
+            Ok(tdlib::enums::HttpUrl::HttpUrl(link)) => utils::open_external_uri(self, &link.url),
             Err(e) => {
                 log::warn!("Couldn't get the login URL for {}: {e:?}", info.domain);
                 utils::show_toast(
@@ -2059,7 +2060,7 @@ fn hash_label(label: &str) -> i64 {
 }
 
 fn open_inline_url(widget: &ui::MessageBubble, url: &str) {
-    utils::open_external_uri(widget, url);
+    utils::open_button_link(widget, url);
 }
 
 /// Paints the 45° Machined Chamfer architectural polygon with vertical anodized

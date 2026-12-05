@@ -19,9 +19,9 @@ impl ChatInfoWindow {
                 return;
             };
 
+            // No picture is better than a wrong one: an unreadable hash shows nothing to compare.
             let key_bytes = crate::secret_chat::decode_secret_key_hash(&data.key_hash);
-            let grid = crate::secret_chat::identicon_grid_12x12(&key_bytes);
-            let emojis = crate::secret_chat::derive_secret_chat_emojis(&key_bytes).join("  ");
+            let grid = key_bytes.as_deref().map(crate::secret_chat::identicon_grid_12x12);
             let state_text = match data.state {
                 tdlib::enums::SecretChatState::Pending => gettext("Waiting for partner"),
                 tdlib::enums::SecretChatState::Ready => gettext("Ready (E2EE active)"),
@@ -51,9 +51,13 @@ impl ChatInfoWindow {
             content.append(&heading);
 
             let hint = gtk::Label::builder()
-                .label(gettext(
-                    "Compare this 12×12 identicon, 4-emoji fingerprint, and 288-bit key hex with your partner over a trusted channel.",
-                ))
+                .label(if key_bytes.is_some() {
+                    gettext(
+                        "Compare this picture and the key below with what your partner's app shows, in person or over a channel you trust. If they differ, someone may be reading this chat.",
+                    )
+                } else {
+                    gettext("The encryption key of this chat could not be read, so there is nothing to compare yet.")
+                })
                 .wrap(true)
                 .xalign(0.0)
                 .build();
@@ -66,6 +70,8 @@ impl ChatInfoWindow {
                 .content_height(144)
                 .halign(gtk::Align::Center)
                 .build();
+            identicon.set_visible(grid.is_some());
+            let grid = grid.unwrap_or([0u8; 144]);
             identicon.set_draw_func(move |_, cr, width, height| {
                 let cell = (width.min(height) as f64) / 12.0;
                 if cell <= 0.0 {
@@ -82,15 +88,10 @@ impl ChatInfoWindow {
             });
             content.append(&identicon);
 
-            let emoji_lbl = gtk::Label::builder()
-                .label(&emojis)
-                .halign(gtk::Align::Center)
-                .build();
-            emoji_lbl.add_css_class("call-emoji-pill");
-            content.append(&emoji_lbl);
 
             let fingerprint = gtk::Label::builder()
-                .label(crate::secret_chat::format_key_fingerprint_hex(&key_bytes))
+                .label(key_bytes.as_deref().map(crate::secret_chat::format_key_fingerprint_hex).unwrap_or_default())
+                .visible(key_bytes.is_some())
                 .selectable(true)
                 .wrap(true)
                 .xalign(0.5)

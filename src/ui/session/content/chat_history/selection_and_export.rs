@@ -102,21 +102,32 @@ impl ChatHistory {
         }
     }
 
-    pub(super) fn collect_export_records(&self, selected_only: bool) -> Vec<ai_local::ExportMessageRecord> {
+    /// Records of the loaded (or the selected) messages whose text may leave the app, and
+    /// how many were left out because their chat restricts saving content or they destroy
+    /// themselves.
+    pub(super) fn collect_export_records(
+        &self,
+        selected_only: bool,
+    ) -> (Vec<ai_local::ExportMessageRecord>, usize) {
         let Some(model) = self.imp().model.borrow().clone() else {
-            return vec![];
+            return (vec![], 0);
         };
         let selected = self.imp().selected_message_ids.borrow().clone();
         let all_msgs = model.all_messages_chronological();
         let mut out = Vec::new();
+        let mut withheld = 0;
 
         for m in all_msgs {
             if selected_only && !selected.contains(&m.id()) {
                 continue;
             }
+            if !utils::message_text_may_leave_app(&m) {
+                withheld += 1;
+                continue;
+            }
             out.push(export_record(&m));
         }
-        out
+        (out, withheld)
     }
 
     pub(super) fn batch_forward_selected(&self) {
@@ -143,8 +154,11 @@ impl ChatHistory {
     }
 
     pub(super) fn batch_copy_selected(&self) {
-        let records = self.collect_export_records(true);
+        let (records, withheld) = self.collect_export_records(true);
         if records.is_empty() {
+            if withheld > 0 {
+                utils::show_toast(self, gettext("This chat does not allow copying its messages"));
+            }
             return;
         }
         let mut buf = String::new();
@@ -282,7 +296,12 @@ impl ChatHistory {
             .collect();
         let ext = if as_json { "json" } else { "md" };
 
-        if selected_only && self.collect_export_records(true).is_empty() {
+        // A chat that restricts saving content is never written out.
+        if chat.has_protected_content() {
+            utils::show_toast(self, gettext("This chat does not allow saving its messages"));
+            return;
+        }
+        if selected_only && self.collect_export_records(true).0.is_empty() {
             utils::show_toast(self, gettext("No messages to export"));
             return;
         }
@@ -312,6 +331,11 @@ impl ChatHistory {
         let Ok(dest) = dialog.save_future(Some(&window)).await else {
             return;
         };
+        // The file chooser is a separate window the lock cannot close: someone at the desk
+        // must not be able to finish it and get the transcript written.
+        if crate::ui::app_is_locked() {
+            return;
+        }
         let Some(path) = dest.path() else {
             return;
         };
@@ -319,7 +343,7 @@ impl ChatHistory {
         // A selection is within the loaded messages; a whole chat or topic is paged through
         // from the server, as the window holds only the recent part of it.
         let records = if selected_only {
-            self.collect_export_records(true)
+            self.collect_export_records(true).0
         } else {
             let Some(records) = self.fetch_full_export_records(&chat, &window).await else {
                 return;
@@ -328,6 +352,23 @@ impl ChatHistory {
         };
         if records.is_empty() {
             utils::show_toast(self, gettext("No messages to export"));
+            return;
+        }
+        // Loading a whole chat takes a while: the lock or the chat's protection may have
+        // come on meanwhile.
+        if crate::ui::app_is_locked() {
+            return;
+        }
+        let protected_now = match tdlib::functions::get_chat(chat.id(), chat.session_().client_().id()).await {
+            Ok(tdlib::enums::Chat::Chat(fresh)) => fresh.has_protected_content,
+            Err(_) => true,
+        };
+        if protected_now || chat.has_protected_content() {
+            utils::show_toast(self, gettext("This chat does not allow saving its messages"));
+            return;
+        }
+        // The lock may have come on while TDLib answered.
+        if crate::ui::app_is_locked() {
             return;
         }
         let payload = if as_json {
@@ -423,7 +464,7 @@ impl ChatHistory {
                 Ok(page) => page,
                 Err(e) => break Some(e.message),
             };
-            let before = newest_first.len();
+            let mut paged = 0usize;
             let mut oldest = from;
             for td_message in data.messages.into_iter().flatten() {
                 if from != 0 && td_message.id >= from {
@@ -432,10 +473,14 @@ impl ChatHistory {
                 if oldest == from || td_message.id < oldest {
                     oldest = td_message.id;
                 }
+                paged += 1;
                 let message = chat.upsert_td_message(td_message);
-                newest_first.push(export_record(&message));
+                // Each page is fresh from TDLib: what may not be saved is left out.
+                if utils::message_text_may_leave_app(&message) {
+                    newest_first.push(export_record(&message));
+                }
             }
-            if newest_first.len() == before {
+            if paged == 0 {
                 // TDLib may answer a first request with less than there is; ask once more.
                 stalled += 1;
                 if stalled >= 2 {
@@ -480,7 +525,7 @@ impl ChatHistory {
         let Some(chat) = self.chat() else {
             return;
         };
-        let records = self.collect_export_records(false);
+        let (records, _) = self.collect_export_records(false);
         let title = if chat.is_own_chat() {
             gettext("Saved Messages")
         } else {

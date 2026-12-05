@@ -161,6 +161,10 @@ pub(crate) fn show_qr_modal(
         let overlay = overlay_save.clone();
         dialog.save(Some(&w), gio::Cancellable::NONE, move |res| {
             if let Ok(file) = res {
+                // The portal dialog outlives the lock screen; don't act on its result.
+                if crate::ui::app_is_locked() {
+                    return;
+                }
                 if let Some(path) = file.path() {
                     let bytes = bytes.clone();
                     let overlay = overlay.clone();

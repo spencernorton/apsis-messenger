@@ -180,11 +180,12 @@ fn send_command(command: Command) {
     let _ = worker().send(command);
 }
 
+/// Cache key for rlottie's model cache. A collision would render one sticker as another, so
+/// it is a SHA-256 prefix rather than a 64-bit hash with fixed keys.
 fn content_key(json: &[u8]) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    json.hash(&mut hasher);
-    format!("apsis-{:016x}", hasher.finish())
+    let digest = crate::security::sha256(json);
+    let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("apsis-{hex}")
 }
 
 fn load_job(path: &Path, events: async_channel::Sender<Event>) -> Result<(Job, Meta), String> {
@@ -694,6 +695,18 @@ mod tests {
     }
 
     const TINY: &str = r#"{"v":"5.5.2","fr":60,"ip":0,"op":60,"w":512,"h":512,"layers":[]}"#;
+
+    #[test]
+    fn content_key_is_a_stable_sha256_prefix() {
+        let id = content_key(b"abc");
+        // The first 16 bytes of SHA-256 (whose "abc" vector `security` tests) as hex.
+        let digest = crate::security::sha256(b"abc");
+        let prefix: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(id, format!("apsis-{prefix}"));
+        assert_eq!(id, content_key(b"abc"));
+        assert_ne!(id, content_key(b"abd"));
+        assert_eq!(id.len(), "apsis-".len() + 32);
+    }
 
     #[test]
     fn accepts_tiny_document() {

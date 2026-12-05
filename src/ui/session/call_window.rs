@@ -256,7 +256,8 @@ impl CallWindow {
         );
         obj.init_common(session);
         obj.handle_call_update(call);
-        obj.present();
+        // Shown by the session (`attach_call_window`), which keeps it hidden while the app is
+        // locked: presenting here would flash the caller's name over the lock.
         obj
     }
 
@@ -436,7 +437,7 @@ impl CallWindow {
                 obj.abort_call(gettext("Call cancelled"));
             }
         }));
-        obj.present();
+        // Shown by the session (`attach_call_window`), which holds it while the app is locked.
         obj
     }
 
@@ -2114,6 +2115,29 @@ Bitrate:   {}",
             EngineEvent::Error(message) => {
                 log::warn!("call window: engine error: {message}");
                 self.toast(message);
+            }
+            EngineEvent::EncryptionUnverified(reason) => {
+                log::warn!("{}: ending the call, its encryption is not verified: {reason}", self.log_label());
+                // Shown on the window the call came from: this one closes now.
+                let parent = self.transient_for().or_else(|| {
+                    self.application().and_then(|app| {
+                        app.windows().into_iter().find(|w| w.is::<crate::ui::Window>())
+                    })
+                });
+                self.end_call();
+                let dialog = adw::AlertDialog::new(
+                    Some(&gettext("Call Ended")),
+                    Some(&gettext(
+                        "The other side's encryption could not be verified, so the call was ended \
+                         before any of your audio or video was sent. Someone between you may have \
+                         tried to listen in.",
+                    )),
+                );
+                dialog.add_response("ok", &gettext("_OK"));
+                dialog.set_close_response("ok");
+                if let Some(parent) = parent {
+                    dialog.present(Some(&parent));
+                }
             }
             EngineEvent::PeerMediaState(media) => self.show_peer_media_state(media),
             EngineEvent::RecordingStarted(path) => {

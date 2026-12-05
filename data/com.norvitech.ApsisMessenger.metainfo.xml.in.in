@@ -90,6 +90,11 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.27.0" date="2026-12-05">
+      <description translatable="no">
+        <p>Security release. Calls now check that the other side's encryption certificate is the one announced in the end-to-end encrypted handshake before any audio or video is sent, and end the call if it is not. Location maps, proxy tests and links opened by Mini Apps no longer bypass a proxy, Tor or "Never connect directly". Chats that restrict saving content can no longer be copied or exported, notifications no longer show secret-chat text, and the passcode lock, file exports, link handling and file opening are hardened.</p>
+      </description>
+    </release>
     <release version="0.26.0" date="2026-12-05">
       <description translatable="no">
         <p>Uses less memory and CPU for the same result: a start in the background no longer loads the graphics driver until the window shows, message rows build their reply-thread controls only when a message has a thread, pictures shown in several places are decoded once, and chats in the background keep smaller caches. Nothing looks or behaves differently.</p>

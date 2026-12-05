@@ -6,6 +6,7 @@ use gtk::subclass::prelude::*;
 use gtk::CompositeTemplate;
 use shumate::prelude::*;
 
+use crate::proxy_bridge::EgressDecision;
 use crate::ui;
 use crate::utils;
 
@@ -26,6 +27,18 @@ pub(crate) enum LicensePosition {
     BottomLeft,
 }
 
+/// Tiles are loaded by libshumate directly, so only a direct route may show them.
+fn tiles_allowed(decision: &EgressDecision) -> bool {
+    matches!(decision, EgressDecision::AllowDirect)
+}
+
+fn tiles_allowed_now() -> bool {
+    tiles_allowed(&crate::proxy_bridge::egress_decision_for_url(
+        "https://tile.openstreetmap.org/",
+        false,
+    ))
+}
+
 mod imp {
     use super::*;
 
@@ -39,6 +52,11 @@ mod imp {
         pub(super) map: TemplateChild<shumate::Map>,
         #[template_child]
         pub(super) license_label: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) no_tiles_label: TemplateChild<gtk::Label>,
+        /// The tile layer while tiles may load, and the route watcher that removes it.
+        pub(super) tile_layer: std::cell::RefCell<Option<shumate::MapLayer>>,
+        pub(super) route_watcher: std::cell::Cell<Option<u64>>,
     }
 
     #[glib::object_subclass]
@@ -104,8 +122,28 @@ mod imp {
 
             let viewport = obj.viewport();
 
-            let map_layer = shumate::MapLayer::new(&map_source, &viewport);
-            self.map.add_layer(&map_layer);
+            // libshumate fetches tiles with its own HTTP session, outside the
+            // proxy / Tor / kill switch, so only draw them when a direct
+            // connection is what the user's route allows anyway.
+            if tiles_allowed_now() {
+                let map_layer = shumate::MapLayer::new(&map_source, &viewport);
+                self.map.add_layer(&map_layer);
+                self.tile_layer.replace(Some(map_layer));
+                // A map already on screen stops fetching as soon as the route forbids it
+                // (Tor, a proxy or Never connect directly switched on while it is shown).
+                let weak = obj.downgrade();
+                let watcher = crate::connection::subscribe(move |_| {
+                    if let Some(map) = weak.upgrade() {
+                        if !tiles_allowed_now() {
+                            map.imp().drop_tiles();
+                        }
+                    }
+                });
+                self.route_watcher.set(Some(watcher));
+            } else {
+                self.no_tiles_label.set_visible(true);
+                self.license_label.set_visible(false);
+            }
 
             let marker_layer = shumate::MarkerLayer::new(&viewport);
             marker_layer.add_marker(&self.marker);
@@ -113,7 +151,25 @@ mod imp {
         }
 
         fn dispose(&self) {
+            if let Some(watcher) = self.route_watcher.take() {
+                crate::connection::unsubscribe(watcher);
+            }
             utils::unparent_children(&*self.obj());
+        }
+    }
+
+    impl Map {
+        /// Removes the tile layer for good: no further tile is fetched.
+        pub(super) fn drop_tiles(&self) {
+            if let Some(layer) = self.tile_layer.take() {
+                self.map.remove_layer(&layer);
+                self.no_tiles_label.set_visible(true);
+                self.license_label.set_visible(false);
+                log::info!("Map tiles dropped: the connection route no longer allows them");
+            }
+            if let Some(watcher) = self.route_watcher.take() {
+                crate::connection::unsubscribe(watcher);
+            }
         }
     }
 
@@ -240,5 +296,18 @@ impl Map {
 
         let marker = &self.imp().marker;
         viewport.set_location(marker.latitude(), marker.longitude());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_only_on_direct_route() {
+        assert!(tiles_allowed(&EgressDecision::AllowDirect));
+        assert!(!tiles_allowed(&EgressDecision::UseProxy("socks5://127.0.0.1:1".into())));
+        assert!(!tiles_allowed(&EgressDecision::TelegramOnlyProxy("x".into())));
+        assert!(!tiles_allowed(&EgressDecision::BlockedByKillSwitch("x".into())));
     }
 }

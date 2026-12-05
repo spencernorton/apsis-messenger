@@ -337,7 +337,11 @@ fn contact_to_vcard_text(contact: &tdlib::types::Contact) -> String {
     format_vcard(contact, "", "")
 }
 
-fn save_contact_vcf(widget: &gtk::Widget, contact: tdlib::types::Contact) {
+fn save_contact_vcf(
+    widget: &gtk::Widget,
+    contact: tdlib::types::Contact,
+    may_leave_app: std::rc::Rc<dyn Fn() -> bool>,
+) {
     let Some(window) = widget.root().and_downcast::<gtk::Window>() else {
         return;
     };
@@ -363,8 +367,13 @@ fn save_contact_vcf(widget: &gtk::Widget, contact: tdlib::types::Contact) {
             .modal(true)
             .build();
         if let Ok(dest) = dialog.save_future(Some(&window)).await {
+            // The portal dialog outlives the lock screen; don't act on its result. The
+            // chat may also have started restricting saving content meanwhile.
+            if crate::ui::app_is_locked() || !may_leave_app() {
+                return;
+            }
             if let Some(path) = dest.path() {
-                match std::fs::write(&path, vcard_text.as_bytes()) {
+                match utils::write_private_file(&path, vcard_text.as_bytes()) {
                     Ok(()) => utils::show_toast(&widget, gettext("Contact saved")),
                     Err(e) => utils::show_toast(
                         &widget,
@@ -381,11 +390,19 @@ fn save_contact_vcf(widget: &gtk::Widget, contact: tdlib::types::Contact) {
 ///
 /// `on_open_chat` is called with the contact's user id when the
 /// Message button is activated (only shown when `user_id != 0`).
+/// `may_leave_app`, asked on each click, says whether the card's details may be copied or
+/// saved: not when it was shared in a chat that restricts saving content.
 pub(crate) fn build_contact_card_widget(
     contact: &tdlib::types::Contact,
     client_id: Option<i32>,
     on_open_chat: Option<Box<dyn Fn(i64)>>,
+    may_leave_app: Option<std::rc::Rc<dyn Fn() -> bool>>,
 ) -> gtk::Box {
+    let may_leave_app: std::rc::Rc<dyn Fn() -> bool> =
+        may_leave_app.unwrap_or_else(|| std::rc::Rc::new(|| true));
+    // Selecting text is copying it: a card from a chat that restricts saving content shows
+    // its details without selection.
+    let selectable = may_leave_app();
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)
@@ -431,7 +448,7 @@ pub(crate) fn build_contact_card_widget(
         let phone_label = gtk::Label::builder()
             .xalign(0.0)
             .label(display_phone)
-            .selectable(true)
+            .selectable(selectable)
             .wrap(true)
             .wrap_mode(pango::WrapMode::WordChar)
             .build();
@@ -451,7 +468,7 @@ pub(crate) fn build_contact_card_widget(
             .xalign(0.0)
             .label(utils::escape(&details.join(" · ")))
             .use_markup(true)
-            .selectable(true)
+            .selectable(selectable)
             .wrap(true)
             .wrap_mode(pango::WrapMode::Char)
             .build();
@@ -523,7 +540,11 @@ pub(crate) fn build_contact_card_widget(
         copy_button.add_css_class("flat");
         copy_button.add_css_class("pill");
         let phone_raw = contact.phone_number.clone();
-        copy_button.connect_clicked(clone!(#[weak] card, move |button| {
+        copy_button.connect_clicked(clone!(#[weak] card, #[strong] may_leave_app, move |button| {
+            if !may_leave_app() {
+                utils::show_toast(&card, gettext("This chat does not allow copying its messages"));
+                return;
+            }
             button.clipboard().set_text(&phone_raw);
             utils::show_toast(&card, gettext("Phone number copied"));
         }));
@@ -533,8 +554,12 @@ pub(crate) fn build_contact_card_widget(
     let save_button = icon_label_button("document-save-symbolic", &gettext("Save .vcf"));
     save_button.add_css_class("flat");
     save_button.add_css_class("pill");
-    save_button.connect_clicked(clone!(#[weak] card, move |_| {
-        save_contact_vcf(card.upcast_ref(), contact_owned.clone());
+    save_button.connect_clicked(clone!(#[weak] card, #[strong] may_leave_app, move |_| {
+        if !may_leave_app() {
+            utils::show_toast(&card, gettext("This chat does not allow saving its messages"));
+            return;
+        }
+        save_contact_vcf(card.upcast_ref(), contact_owned.clone(), may_leave_app.clone());
     }));
     actions.append(&save_button);
 
@@ -853,6 +878,9 @@ fn build_share_contact_dialog(
                     let Ok(file) = file_dialog.open_future(Some(&dialog)).await else {
                         return;
                     };
+                    if crate::ui::app_is_locked() {
+                        return;
+                    }
                     let Some(path) = file.path() else {
                         return;
                     };

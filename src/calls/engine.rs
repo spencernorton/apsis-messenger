@@ -174,6 +174,10 @@ pub(crate) enum EngineEvent {
     PeerMediaState(signaling::MediaState),
     /// Non-fatal media error worth surfacing in the UI.
     Error(String),
+    /// The far end's DTLS certificate is not the one its signalling announced:
+    /// someone else may be on the media path. Nothing of ours was sent; the
+    /// call has to end.
+    EncryptionUnverified(String),
 }
 
 pub(crate) struct P2pCallConfig {
@@ -519,6 +523,8 @@ struct Inner {
     tgcalls: Mutex<signaling::Negotiation>,
     /// The remote description `webrtcbin` was last given.
     applied_remote: Mutex<Option<String>>,
+    /// Whether the far end's DTLS certificate matched what it announced.
+    peer_certificate: Mutex<PeerCertificateCheck>,
     pending_remote_candidates: Mutex<Vec<String>>,
     remote_description_set: AtomicBool,
     group_payload_emitted: AtomicBool,
@@ -540,6 +546,7 @@ struct Inner {
     outgoing_candidates: Mutex<Vec<signaling::IceCandidate>>,
     candidate_flush_scheduled: AtomicBool,
     remote_pad_seq: AtomicU32,
+    remote_candidates_added: AtomicU32,
 }
 
 impl Inner {
@@ -758,13 +765,16 @@ fn make_send_gate(
     webrtcbin: &gst::Element,
     mode: EngineMode,
     name: &str,
+    verified: bool,
 ) -> Result<gst::Element, String> {
     let connected = webrtcbin
         .property::<gst_webrtc::WebRTCPeerConnectionState>("connection-state")
         == gst_webrtc::WebRTCPeerConnectionState::Connected;
     let name = format!("{SEND_GATE_PREFIX}{name}");
+    // A sender added mid-call opens only once the far end's certificate passed
+    // (`open_send_gates` decides that for every gate).
     gst::ElementFactory::make("valve")
-        .property("drop", !connected || gate_follows_offers(mode, &name))
+        .property("drop", !connected || !verified || gate_follows_offers(mode, &name))
         .name(name)
         // Caps still have to reach webrtcbin, or it never starts negotiating.
         .property_from_str("drop-mode", "forward-sticky-events")
@@ -787,6 +797,92 @@ fn sender_transceiver(gate: &gst::Element) -> Option<gst_webrtc::WebRTCRTPTransc
     pad.property("transceiver")
 }
 
+/// Where the far end's DTLS certificate stands against the fingerprints it
+/// announced in its end-to-end encrypted signalling (1:1) or the join answer
+/// (group calls).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerCertificateCheck {
+    Pending,
+    Verified,
+    Rejected,
+}
+
+/// The certificates the far end presented on the call's DTLS transports.
+fn presented_peer_certificates(webrtcbin: &gst::Element) -> Vec<String> {
+    let Some(bin) = webrtcbin.downcast_ref::<gst::Bin>() else {
+        return Vec::new();
+    };
+    bin.iterate_recurse()
+        .into_iter()
+        .flatten()
+        .filter(|element| element.factory().is_some_and(|f| f.name() == "dtlssrtpdec"))
+        .filter_map(|element| element.property::<Option<String>>("peer-pem"))
+        .filter(|pem| !pem.trim().is_empty())
+        .collect()
+}
+
+/// GStreamer's DTLS accepts whatever certificate the far end presents, and
+/// `webrtcbin` only checks that the answer carries a fingerprint at all. Without
+/// this check anyone on the media path, a relay included, could complete the
+/// handshake in the peer's place and read or alter the call. It runs when the
+/// call connects, before any send gate opens, so nothing of ours goes out first;
+/// a mismatch keeps every gate shut and ends the call.
+fn peer_certificate_verified(inner: &Inner) -> bool {
+    let mut check = inner
+        .peer_certificate
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match *check {
+        PeerCertificateCheck::Verified => return true,
+        PeerCertificateCheck::Rejected => return false,
+        PeerCertificateCheck::Pending => {}
+    }
+    let expected = inner
+        .applied_remote
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_deref()
+        .map(signaling::sdp_fingerprints)
+        .unwrap_or_default();
+    let presented = presented_peer_certificates(&inner.webrtcbin);
+    match signaling::verify_peer_certificates(&expected, &presented) {
+        Ok(()) => {
+            *check = PeerCertificateCheck::Verified;
+            log::info!("call engine: the far end's DTLS certificate matches its announced fingerprint");
+            true
+        }
+        Err(reason) => {
+            *check = PeerCertificateCheck::Rejected;
+            drop(check);
+            close_send_gates(inner);
+            log::warn!("call engine: refusing the call's media: {reason}");
+            inner.send(EngineEvent::EncryptionUnverified(reason));
+            false
+        }
+    }
+}
+
+fn peer_certificate_passed(inner: &Inner) -> bool {
+    *inner
+        .peer_certificate
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        == PeerCertificateCheck::Verified
+}
+
+/// Shuts every sender's gate.
+fn close_send_gates(inner: &Inner) {
+    for gate in inner
+        .pipeline
+        .iterate_elements()
+        .into_iter()
+        .flatten()
+        .filter(|element| element.name().starts_with(SEND_GATE_PREFIX))
+    {
+        gate.set_property("drop", true);
+    }
+}
+
 /// Opens the gates of senders the far end is ready for: all of them once the
 /// call is connected, except that a camera or screen share of a 1:1 call
 /// also waits for the answer to an offer that has its stream in it. One
@@ -802,7 +898,7 @@ fn open_send_gates(inner: &Inner) {
         .webrtcbin
         .property::<gst_webrtc::WebRTCPeerConnectionState>("connection-state")
         == gst_webrtc::WebRTCPeerConnectionState::Connected;
-    if !connected {
+    if !connected || !peer_certificate_verified(inner) {
         return;
     }
     // An open round or an owed offer ends in another call of this function.
@@ -1426,7 +1522,7 @@ fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
 
     let mut encode_branch: Vec<gst::Element> = vec![send_queue];
     encode_branch.extend(enc_chain);
-    let gate = make_send_gate(&inner.webrtcbin, inner.mode, "camera")?;
+    let gate = make_send_gate(&inner.webrtcbin, inner.mode, "camera", peer_certificate_passed(inner))?;
     encode_branch.push(out_queue);
     encode_branch.push(gate.clone());
 
@@ -1508,7 +1604,7 @@ fn build_screen_share(inner: &Arc<Inner>, origin: ScreenSource) -> Result<Vec<gs
         .map_err(|_| "GStreamer element rtpvp8pay is not available".to_string())?;
     let queue = make_element("queue", "call-screen-queue")?;
 
-    let gate = make_send_gate(&inner.webrtcbin, inner.mode, "screen")?;
+    let gate = make_send_gate(&inner.webrtcbin, inner.mode, "screen", peer_certificate_passed(inner))?;
     // Scaled to the sent size first, so the colour conversion handles 1280x720 frames
     // rather than every pixel of the shared screen (a 4K monitor is nine times as many).
     let elements = vec![source, scale, convert, caps, encoder, payloader, queue, gate.clone()];
@@ -2273,10 +2369,16 @@ fn write_offer(inner: &Arc<Inner>) {
 
 /// Remote candidates kept while the remote description is not set yet.
 const MAX_PENDING_REMOTE_CANDIDATES: usize = 64;
+/// Remote candidates one call takes in all; each one costs connectivity checks.
+const MAX_REMOTE_CANDIDATES: u32 = 256;
 
 fn add_ice_candidate(inner: &Arc<Inner>, candidate: &str) {
     let candidate = candidate.trim().trim_start_matches("a=").to_string();
     if candidate.is_empty() {
+        return;
+    }
+    if inner.remote_candidates_added.fetch_add(1, Ordering::SeqCst) >= MAX_REMOTE_CANDIDATES {
+        log::debug!("call engine: ignoring a remote candidate past the limit");
         return;
     }
     let mline_index: u32 = 0;
@@ -2530,7 +2632,12 @@ impl CallEngine {
             .build()
             .map_err(|_| "GStreamer element webrtcbin is not available".to_string())?;
         configure_ice_local_addresses(&webrtcbin, ice.relay_only);
-        if ice.relay_only && webrtcbin.find_property("ice-transport-policy").is_some() {
+        if ice.relay_only {
+            // Without the policy libnice would check host candidates too and show
+            // the peer this computer's address: no relay-only call without it.
+            if webrtcbin.find_property("ice-transport-policy").is_none() {
+                return Err("This GStreamer cannot keep a call relay-only".to_string());
+            }
             webrtcbin.set_property_from_str("ice-transport-policy", "relay");
         }
         if let Some(proxy) = &ice.proxy {
@@ -2653,6 +2760,7 @@ impl CallEngine {
             offer_wanted: AtomicBool::new(false),
             tgcalls: Mutex::new(signaling::Negotiation::new(is_caller)),
             applied_remote: Mutex::new(None),
+            peer_certificate: Mutex::new(PeerCertificateCheck::Pending),
             pending_remote_candidates: Mutex::new(Vec::new()),
             remote_description_set: AtomicBool::new(false),
             group_payload_emitted: AtomicBool::new(false),
@@ -2669,6 +2777,7 @@ impl CallEngine {
             outgoing_candidates: Mutex::new(Vec::new()),
             candidate_flush_scheduled: AtomicBool::new(false),
             remote_pad_seq: AtomicU32::new(0),
+            remote_candidates_added: AtomicU32::new(0),
         });
 
         pipeline
@@ -2691,7 +2800,7 @@ impl CallEngine {
         }
         audio_chain.push(&mic_encoder);
         audio_chain.push(&mic_pay);
-        let mic_gate = make_send_gate(&webrtcbin, mode, "mic")?;
+        let mic_gate = make_send_gate(&webrtcbin, mode, "mic", false)?;
         audio_chain.push(&mic_gate);
         audio_chain.push(&mic_queue);
         add_all(&pipeline, &audio_chain)?;

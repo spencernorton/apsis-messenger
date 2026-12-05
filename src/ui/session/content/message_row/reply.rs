@@ -421,7 +421,7 @@ impl MessageReply {
         imp.message_label.set_label(&preview);
 
         let session = replied_message.chat_().session_();
-        self.apply_content_thumbnail(&content, &session);
+        self.apply_content_thumbnail(&content, &session, utils::media_concealment(replied_message));
     }
 
     fn update_from_external_or_deleted(
@@ -484,7 +484,7 @@ impl MessageReply {
         }
 
         if let Some(content) = content {
-            self.apply_content_thumbnail(content, session);
+            self.apply_content_thumbnail(content, session, utils::content_concealment(content));
         }
     }
 
@@ -492,6 +492,7 @@ impl MessageReply {
         &self,
         content: &tdlib::enums::MessageContent,
         session: &model::ClientStateSession,
+        concealment: Option<utils::MediaConcealment>,
     ) {
         let imp = self.imp();
         let seq = imp.thumb_load_seq.get().wrapping_add(1);
@@ -499,7 +500,13 @@ impl MessageReply {
         imp.reply_thumb.set_paintable(gdk::Paintable::NONE);
         imp.reply_thumb.set_visible(false);
 
+        // Hidden media stays hidden in a quote of it: a spoiler shows only its blurred
+        // minithumbnail, view-once media nothing, and neither is downloaded from here.
+        if concealment == Some(utils::MediaConcealment::SelfDestruct) {
+            return;
+        }
         let (minithumb, file) = extract_reply_thumbnail(content);
+        let file = if concealment.is_some() { None } else { file };
         if let Some(mini) = minithumb {
             let decoded = glib::base64_decode(&mini.data);
             if let Some(tex) = decode_square_thumb_bytes(&decoded) {

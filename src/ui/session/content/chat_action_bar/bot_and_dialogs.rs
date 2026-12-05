@@ -34,6 +34,12 @@ impl ChatActionBar {
         let Some(chat) = self.chat() else {
             return;
         };
+        // Inline queries send what is typed to the bot as it is typed; nothing typed in a
+        // secret chat leaves it that way (Telegram refuses inline bots there anyway).
+        if crate::secret_chat::is_secret_chat(&chat) {
+            self.clear_inline_bot_results();
+            return;
+        }
         let seq = self.imp().inline_query_seq.get().wrapping_add(1);
         self.imp().inline_query_seq.set(seq);
         let bot_uname = bot_username.to_string();
@@ -222,6 +228,10 @@ impl ChatActionBar {
         dialog.set_default_filter(Some(&media_filter));
 
         if let Ok(files) = dialog.open_multiple_future(Some(&parent)).await {
+            // The portal dialog outlives the lock screen; don't act on its result.
+            if crate::ui::app_is_locked() {
+                return;
+            }
             let mut paths: Vec<String> = Vec::new();
             for i in 0..files.n_items() {
                 if paths.len() >= 10 {

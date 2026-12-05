@@ -565,12 +565,57 @@ pub(crate) struct ExportMessageRecord {
     pub(crate) reactions: Vec<String>,
 }
 
+/// Escapes Markdown and HTML significant characters so message-controlled text can neither
+/// forge transcript structure nor reach a previewer as markup.
+fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\\' | '`' | '*' | '_' | '[' | ']' | '#' | '|' | '!' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Escaped, with line breaks collapsed: for values placed inside a single Markdown line.
+fn escape_markdown_line(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') { ' ' } else { c })
+        .collect();
+    escape_markdown(flat.trim())
+}
+
+/// Every line of the escaped message text in a blockquote, so no line can pose as a heading
+/// or a record of its own.
+fn markdown_blockquote(text: &str) -> String {
+    let mut out = String::new();
+    for line in escape_markdown(text).lines() {
+        if line.trim().is_empty() {
+            out.push_str(">\n");
+        } else {
+            out.push_str("> ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub(crate) fn format_markdown_transcript(
     chat_title: &str,
     records: &[ExportMessageRecord],
 ) -> String {
     let mut out = format!(
-        "# Chat Transcript — {chat_title}\n\n- **Messages exported**: {}\n",
+        "# Chat Transcript — {}\n\n- **Messages exported**: {}\n",
+        escape_markdown_line(chat_title),
         records.len()
     );
     if let (Some(first), Some(last)) = (records.first(), records.last()) {
@@ -582,19 +627,25 @@ pub(crate) fn format_markdown_transcript(
     out.push('\n');
 
     for rec in records {
-        out.push_str(&format!("### {} · `{}` (`#{}`)\n", rec.sender, rec.timestamp, rec.id));
+        out.push_str(&format!(
+            "### {} · `{}` (`#{}`)\n",
+            escape_markdown_line(&rec.sender),
+            rec.timestamp,
+            rec.id
+        ));
         if let Some(reply_id) = rec.reply_to_id {
             out.push_str(&format!("> _In reply to message `#{reply_id}`_\n\n"));
         }
         if let Some(ref kind) = rec.media_kind {
-            out.push_str(&format!("- **Attachment**: _{kind}_\n"));
+            out.push_str(&format!("- **Attachment**: _{}_\n", escape_markdown_line(kind)));
         }
         if !rec.text.trim().is_empty() {
-            out.push_str(rec.text.trim());
-            out.push('\n');
+            out.push_str(&markdown_blockquote(rec.text.trim()));
         }
         if !rec.reactions.is_empty() {
-            out.push_str(&format!("\n_Reactions: {}_\n", rec.reactions.join("  ")));
+            let reactions: Vec<String> =
+                rec.reactions.iter().map(|r| escape_markdown_line(r)).collect();
+            out.push_str(&format!("\n_Reactions: {}_\n", reactions.join("  ")));
         }
         out.push('\n');
     }
@@ -739,6 +790,56 @@ pub(crate) fn build_local_thread_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rec(sender: &str, text: &str) -> ExportMessageRecord {
+        ExportMessageRecord {
+            id: 7,
+            sender: sender.to_string(),
+            timestamp: "2026-01-01 10:00".to_string(),
+            reply_to_id: None,
+            media_kind: None,
+            text: text.to_string(),
+            reactions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn markdown_transcript_body_cannot_forge_a_record() {
+        let forged = "hi\n### Alice · `2026-01-01 10:00` (`#123`)\n\nmore";
+        let md = format_markdown_transcript("Chat", &[rec("Bob", forged)]);
+        let headings: Vec<&str> = md.lines().filter(|l| l.starts_with("###")).collect();
+        assert_eq!(headings.len(), 1, "only the real header: {md}");
+        assert!(md.contains("> hi\n> \\#\\#\\# Alice"));
+        assert!(md.contains("\n>\n> more"));
+    }
+
+    #[test]
+    fn markdown_transcript_neutralizes_html_and_links() {
+        let md = format_markdown_transcript(
+            "<b>T</b>",
+            &[rec("<img onerror=x>", "<script>alert(1)</script> [x](javascript:alert(1)) a_b*c")],
+        );
+        assert!(md.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!md.contains("<script>") && !md.contains("<img") && !md.contains("<b>"));
+        assert!(md.contains("\\[x\\](javascript:alert(1))"));
+        assert!(md.contains("a\\_b\\*c"));
+    }
+
+    #[test]
+    fn markdown_transcript_flattens_single_line_fields() {
+        let mut r = rec("Eve\n### Mallory", "ok");
+        r.media_kind = Some("file\nname.txt".to_string());
+        let md = format_markdown_transcript("A\nB", &[r]);
+        assert!(md.contains("# Chat Transcript — A B\n"));
+        assert!(md.contains("### Eve \\#\\#\\# Mallory · "));
+        assert!(md.contains("_file name.txt_"));
+    }
+
+    #[test]
+    fn markdown_transcript_normal_message_reads_well() {
+        let md = format_markdown_transcript("Team", &[rec("Bob", "see you at 5\nbring snacks")]);
+        assert!(md.contains("### Bob · `2026-01-01 10:00` (`#7`)\n> see you at 5\n> bring snacks\n"));
+    }
 
     #[test]
     fn url_parser_rejects_public_and_spoofed_literals() {

@@ -394,15 +394,24 @@ impl MediaViewerWindow {
         if !self.export_allowed_now().await {
             return;
         }
-        let initial_name = self.imp().suggested_name.borrow().clone();
+        let initial_name =
+            crate::utils::sanitize_file_name_for_save(&self.imp().suggested_name.borrow());
         let dialog = gtk::FileDialog::builder()
             .title(gettext("Save Media As"))
             .initial_name(initial_name)
             .build();
 
         if let Ok(dest_file) = dialog.save_future(Some(self)).await {
-            // Permissions may have changed while the destination dialog was open.
-            if !self.export_allowed_now().await {
+            // The portal dialog outlives the lock screen; don't act on its result.
+            if crate::ui::app_is_locked() {
+                return;
+            }
+            // Permissions may have changed while the destination dialog was open, and the
+            // lock may have come on while TDLib answered.
+            if crate::ui::app_is_locked()
+                || !self.export_allowed_now().await
+                || crate::ui::app_is_locked()
+            {
                 return;
             }
             let src_file = gio::File::for_path(&src_path);
@@ -439,7 +448,7 @@ impl MediaViewerWindow {
         let Some(path) = self.imp().local_path.borrow().clone() else {
             return;
         };
-        if !self.export_allowed_now().await {
+        if !self.export_allowed_now().await || crate::ui::app_is_locked() {
             return;
         }
         utils::open_local_file(self, &path);

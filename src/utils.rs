@@ -106,6 +106,11 @@ pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(),
         .parent()
         .ok_or_else(|| "Invalid file path (missing parent directory)".to_string())?;
     ensure_private_dir(parent)?;
+    write_private_file_replace(path, parent, bytes)
+}
+
+/// Temp file + fsync + rename in `parent`, which is left as it is (no chmod).
+fn write_private_file_replace(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(), String> {
     let seq = ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let file_name = path
         .file_name()
@@ -137,24 +142,22 @@ pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(),
     Ok(())
 }
 
-/// Writes `bytes` directly to `path` with `0o600` permissions (suitable for user-chosen export destinations).
+/// Writes `bytes` to `path` with `0o600` permissions (suitable for user-chosen export destinations).
+/// The data goes to a fresh file that is renamed over the destination: an existing file's inode
+/// and permissions (another user's open handle, group-readable mode, a symlink) are never reused.
 pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| format!("Failed opening file for writing: {e}"))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("Failed writing file: {e}"))?;
-    set_file_mode(path, 0o600);
-    Ok(())
+    // A bare file name has an empty parent; the temp file still needs a real directory.
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    // The user's chosen folder keeps its own permissions, unlike our private directories.
+    write_private_file_replace(path, parent, bytes)
 }
 
 pub(crate) fn curl_config_escape(raw: &str) -> String {
@@ -375,9 +378,27 @@ pub(crate) fn clean_external_ld_library_path(raw: &str) -> Option<String> {
 
 /// Normalizes a clicked hyperlink before opening it internally or in the OS browser.
 /// Accepts `https://`, `http://`, `mailto:`, `tel:`, `tg://`, and bare domain names.
+/// Invisible formatting characters (bidirectional overrides and isolates, direction marks,
+/// zero-width characters, the byte-order mark) that can make an address read as another one.
+pub(crate) fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 pub(crate) fn normalize_external_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_invisible_format_char(c))
+    {
         return None;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -553,6 +574,16 @@ fn visible_text_host(visible: &str) -> Option<String> {
 /// the shown text is not the address it leads to.
 pub(crate) fn text_url_needs_confirmation(visible: &str, target: &str) -> bool {
     let lower = target.trim().to_ascii_lowercase();
+    if lower.starts_with("mailto:") {
+        // A hidden mail link picks the recipients: confirmed unless its text shows the whole
+        // target. Parameters (`cc`, `bcc`, `subject`) add what the text does not show.
+        let shown = visible.trim().to_ascii_lowercase();
+        let address = &lower["mailto:".len()..];
+        if address.contains('?') {
+            return shown != lower && shown != address;
+        }
+        return shown != address && shown != lower;
+    }
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return false;
     }
@@ -686,6 +717,17 @@ fn handle_internal_link(widget: &impl IsA<gtk::Widget>, link: InternalLink) {
             None => show_toast(widget, gettext("Unsupported or invalid link")),
         },
         InternalLink::Copy(text) => {
+            // A bank card number in a message is message text: it stays in the app when the
+            // chat restricts saving content.
+            let protected = widget
+                .ancestor(crate::ui::MessageRow::static_type())
+                .and_downcast::<crate::ui::MessageRow>()
+                .and_then(|row| row.lead_message())
+                .is_some_and(|message| !message_text_may_leave_app(&message));
+            if protected {
+                show_toast(widget, gettext("This chat does not allow copying its messages"));
+                return;
+            }
             widget.as_ref().clipboard().set_text(&text);
             show_toast(widget, gettext("Copied to clipboard"));
         }
@@ -708,11 +750,16 @@ fn handle_internal_link(widget: &impl IsA<gtk::Widget>, link: InternalLink) {
                 show_toast(widget, gettext("Unsupported or invalid link"));
                 return;
             };
-            let host = url_host_ascii(&target).unwrap_or_default();
-            let body = gettext_f(
-                "The text of this link does not show where it leads.\n\nIt opens {host}:\n{url}",
-                &[("host", &host), ("url", &target)],
-            );
+            let body = match url_host_ascii(&target).filter(|host| !host.is_empty()) {
+                Some(host) => gettext_f(
+                    "The text of this link does not show where it leads.\n\nIt opens {host}:\n{url}",
+                    &[("host", &host), ("url", &target)],
+                ),
+                None => gettext_f(
+                    "The text of this link does not show where it leads.\n\nIt opens:\n{url}",
+                    &[("url", &target)],
+                ),
+            };
             let parent = widget.root().and_downcast::<gtk::Window>();
             let weak = widget.as_ref().downgrade();
             crate::ui::helpers::show_confirm_dialog(
@@ -729,6 +776,41 @@ fn handle_internal_link(widget: &impl IsA<gtk::Widget>, link: InternalLink) {
             );
         }
     }
+}
+
+/// Opens a link a bot button leads to. A button's label can say anything, so a web address
+/// outside Telegram is shown and confirmed first, as Telegram's own apps do; Telegram links
+/// open in the app, where their actions have their own confirmations.
+pub(crate) fn open_button_link(widget: &impl IsA<gtk::Widget>, raw_uri: &str) {
+    let Some(uri) = normalize_external_url(raw_uri) else {
+        show_toast(widget, gettext("Unsupported or invalid link"));
+        return;
+    };
+    let lower = uri.to_ascii_lowercase();
+    let is_web = lower.starts_with("https://") || lower.starts_with("http://");
+    if !is_web || is_telegram_uri(&uri) {
+        open_external_uri(widget, &uri);
+        return;
+    }
+    let host = url_host_ascii(&uri).unwrap_or_default();
+    let body = gettext_f(
+        "This button opens {host}:\n{url}",
+        &[("host", &host), ("url", &uri)],
+    );
+    let parent = widget.root().and_downcast::<gtk::Window>();
+    let weak = widget.as_ref().downgrade();
+    crate::ui::helpers::show_confirm_dialog(
+        parent.as_ref(),
+        &gettext("Open this link?"),
+        &body,
+        &gettext("_Open"),
+        false,
+        move || {
+            if let Some(w) = weak.upgrade() {
+                open_checked_uri(&w, &uri);
+            }
+        },
+    );
 }
 
 /// Why a photo, video or animation is not shown in the clear in the history.
@@ -766,6 +848,12 @@ fn concealment_for(
     }
 }
 
+/// How the media of a message's content (on its own, e.g. a reply from another chat) is
+/// concealed.
+pub(crate) fn content_concealment(content: &tdlib::enums::MessageContent) -> Option<MediaConcealment> {
+    concealment_for(media_content_flags(content), false)
+}
+
 pub(crate) fn media_concealment(message: &crate::model::Message) -> Option<MediaConcealment> {
     concealment_for(
         media_content_flags(&message.content().0),
@@ -776,7 +864,25 @@ pub(crate) fn media_concealment(message: &crate::model::Message) -> Option<Media
 /// Whether the media of `message` may be saved, copied or opened in another app: not when the
 /// chat protects its content and not for view-once or timed self-destructing media.
 pub(crate) fn media_may_leave_app(message: &crate::model::Message) -> bool {
-    export_allowed(message.can_be_saved(), media_concealment(message))
+    export_allowed(
+        message.can_be_saved() && !message.chat_().has_protected_content(),
+        media_concealment(message),
+    )
+}
+
+/// Whether the text of `message` may be copied, selected for copying, exported or
+/// transcribed: not in a chat that restricts saving content (TDLib's `can_be_saved` covers
+/// "saved locally or copied") and not when the message destroys itself.
+pub(crate) fn message_text_may_leave_app(message: &crate::model::Message) -> bool {
+    text_export_allowed(
+        message.can_be_saved(),
+        message.chat_().has_protected_content(),
+        message.has_timed_self_destruct(),
+    )
+}
+
+fn text_export_allowed(can_be_saved: bool, chat_protected: bool, self_destructs: bool) -> bool {
+    can_be_saved && !chat_protected && !self_destructs
 }
 
 fn export_allowed(can_be_saved: bool, concealment: Option<MediaConcealment>) -> bool {
@@ -832,13 +938,55 @@ pub(crate) fn clean_launch_context() -> gio::AppLaunchContext {
     launch_ctx
 }
 
+fn is_invisible_name_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{061C}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{FEFF}'
+        )
+}
+
+/// Removes bidi overrides, invisible format characters and control characters from a
+/// sender-supplied file name so it cannot be shown spoofed (`invoice\u{202E}fdp.exe`).
+pub(crate) fn sanitize_file_name_for_display(name: &str) -> String {
+    name.chars().filter(|c| !is_invisible_name_char(*c)).collect()
+}
+
+/// A sender-supplied file name made safe to offer as a save name: no invisible characters, no
+/// path separators, not hidden or option-like, no trailing dots or spaces, never empty.
+pub(crate) fn sanitize_file_name_for_save(name: &str) -> String {
+    let display = sanitize_file_name_for_display(name);
+    let replaced: String = display
+        .chars()
+        .map(|c| if c == '/' { '_' } else { c })
+        .collect();
+    let trimmed = replaced
+        .trim_start_matches(|c: char| c == '.' || c == '-')
+        .trim_end_matches(|c: char| c == '.' || c == ' ');
+    if trimmed.is_empty() {
+        "file".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// File types that run code (or scripts, when opened in a browser) once the default app opens
 /// them. They are never opened without a confirmation.
 pub(crate) fn is_risky_file_name(name: &str) -> bool {
     const RISKY: &[&str] = &[
         "desktop", "sh", "bash", "run", "appimage", "jar", "py", "pl", "rb", "exe", "msi", "bat",
         "cmd", "ps1", "deb", "rpm", "apk", "html", "htm", "xhtml", "xht", "shtml", "svg", "svgz",
-        "js", "mjs", "hta", "wsf", "vbs", "mht", "mhtml",
+        "js", "mjs", "hta", "wsf", "vbs", "mht", "mhtml", "flatpakref", "flatpakrepo", "flatpak",
+        "snap", "jnlp", "ovpn", "directory", "zsh", "ksh", "csh", "fish", "php", "pyw", "pyz",
+        "lua", "tcl", "awk", "xsl", "xslt", "swf", "lnk", "scr", "com", "reg", "url", "pif", "jse",
+        "vbe", "wsh", "wsc", "ps1xml", "psm1", "psd1", "vb", "cpl", "msp", "mst", "application",
+        "appref-ms", "gadget", "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam",
+        "sldm", "bin", "elf", "out", "command", "action", "workflow",
     ];
     // Trailing dots and spaces are ignored by some file managers: `x.exe ` is still an exe.
     let lower = name
@@ -883,6 +1031,22 @@ pub(crate) fn is_risky_content_type(content_type: &str) -> bool {
         "application/vnd.debian.binary-package",
         "application/x-rpm",
         "application/vnd.android.package-archive",
+        "application/vnd.flatpak.ref",
+        "application/vnd.flatpak.repo",
+        "application/vnd.flatpak",
+        "application/vnd.snap",
+        "application/x-java-jnlp-file",
+        "application/x-ms-shortcut",
+        "application/x-mswinurl",
+        "application/x-shockwave-flash",
+        "text/x-tcl",
+        "text/x-lua",
+        "application/x-awk",
+        "text/x-php",
+        "application/vnd.ms-word.document.macroenabled.12",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
+        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+        "application/x-openvpn-profile",
     ];
     let ct = content_type.trim();
     !ct.is_empty() && RISKY.iter().any(|r| gio::content_type_is_a(ct, r))
@@ -929,7 +1093,8 @@ pub(crate) fn open_local_file(widget: &impl IsA<gtk::Widget>, path: &str) {
                 .into_iter()
                 .flatten()
                 .any(|ct| is_risky_content_type(&ct)),
-            Err(_) => false,
+            // Fail closed: a file whose type cannot be read is confirmed like a risky one.
+            Err(_) => true,
         };
         if by_name || by_type {
             confirm_open_local_file(&widget, &file, &name);
@@ -1124,6 +1289,9 @@ pub(crate) fn convert_to_markup(
     use tdlib::enums::TextEntityType::*;
 
     match entity {
+        // Only links the app itself would open become links: a label without our handler
+        // would otherwise pass `smb:`, `file:` or any other scheme to the desktop.
+        Url if normalize_external_url(&unescape(plain)).is_none() => text,
         Url => format!("<a href='{}'>{}</a>", linkify(plain), text),
         EmailAddress => format!("<a href='mailto:{plain}'>{text}</a>"),
         PhoneNumber => format!("<a href='tel:{plain}'>{text}</a>"),
@@ -1160,6 +1328,7 @@ pub(crate) fn convert_to_markup(
             "<span rise='512' {}>{text}</span>",
             custom_emoji_attrs(seq, data.custom_emoji_id)
         ),
+        TextUrl(data) if normalize_external_url(&linkify(&data.url)).is_none() => text,
         TextUrl(data) => {
             let target = linkify(&data.url);
             // A hidden link whose text shows another address is confirmed first.
@@ -1623,6 +1792,28 @@ pub(crate) fn decode_image_shared(path: &str) -> Result<gdk::Texture, DecodeErro
     Ok(texture)
 }
 
+/// Largest pixel count GTK's (unlimited) loader may be handed.
+const GDK_MAX_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// Whether declared image dimensions stay within the decode limits.
+fn image_dimensions_allowed(width: u32, height: u32) -> bool {
+    width <= DECODE_MAX_DIMENSION
+        && height <= DECODE_MAX_DIMENSION
+        && u64::from(width) * u64::from(height) <= GDK_MAX_PIXELS
+}
+
+/// Rejects images whose header declares dimensions beyond the limits before GTK decodes them.
+/// Formats unknown to the image crate are left to GTK.
+fn check_image_header_limits(path: &str) -> Result<(), glib::Error> {
+    match image::image_dimensions(path) {
+        Ok((w, h)) if !image_dimensions_allowed(w, h) => Err(glib::Error::new(
+            gio::IOErrorEnum::InvalidData,
+            &format!("Image too large ({w}x{h})"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `gdk::Texture::from_filename`, shared with every other widget showing the same file as
 /// long as the file is unchanged.
 pub(crate) fn texture_from_filename_shared(path: &str) -> Result<gdk::Texture, glib::Error> {
@@ -1630,6 +1821,7 @@ pub(crate) fn texture_from_filename_shared(path: &str) -> Result<gdk::Texture, g
     if let Some(texture) = stamp.and_then(|stamp| shared_image(SharedDecoder::Gdk, path, stamp)) {
         return Ok(texture);
     }
+    check_image_header_limits(path)?;
     let texture = gdk::Texture::from_filename(path)?;
     if let Some(stamp) = stamp {
         remember_shared_image(SharedDecoder::Gdk, path, stamp, &texture);
@@ -2294,7 +2486,8 @@ mod tests {
         for name in [
             "run.sh", "SETUP.EXE", "App.AppImage", "x.desktop", "a.html", "b.HTM", "c.svg", "d.jar",
             "e.py", "f.deb", "g.rpm", "h.apk", "i.ps1", "j.bat", "k.cmd", "l.msi", "m.run", "n.pl",
-            "o.rb", "p.bash", "evil.exe ", "evil.sh.", "q.xhtml", "r.XHT",
+            "o.rb", "p.bash", "evil.exe ", "evil.sh.", "q.xhtml", "r.XHT", "a.flatpakref", "b.jnlp",
+            "c.lnk", "d.docm", "e.scr", "f.ps1xml", "g.url", "h.ovpn", "i.command", "j.php",
         ] {
             assert!(risky(name), "{name} should need confirmation");
         }
@@ -2317,6 +2510,12 @@ mod tests {
             "application/vnd.microsoft.portable-executable",
             "text/javascript",
             "application/x-java-archive",
+            "application/vnd.flatpak.ref",
+            "application/x-java-jnlp-file",
+            "application/x-ms-shortcut",
+            "application/x-mswinurl",
+            "application/x-openvpn-profile",
+            "application/vnd.ms-word.document.macroenabled.12",
         ] {
             assert!(risky(ct), "{ct} should need confirmation");
         }
@@ -2609,6 +2808,118 @@ mod tests {
     }
 
     #[test]
+    fn write_private_file_replaces_existing_file_with_a_fresh_0600_inode() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = PrivateTempDir::with_prefix("pp-wpf").expect("tmp");
+        let f = tmp.path().join("export.txt");
+        std::fs::write(&f, b"old").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let old_ino = std::fs::metadata(&f).unwrap().ino();
+        write_private_file(&f, b"new secret").expect("write");
+        let meta = std::fs::metadata(&f).unwrap();
+        assert_ne!(meta.ino(), old_ino);
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&f).unwrap(), b"new secret");
+        let leftovers = std::fs::read_dir(tmp.path()).unwrap().count();
+        assert_eq!(leftovers, 1, "no temp file left behind");
+    }
+
+    #[test]
+    fn write_private_file_replaces_a_symlink_without_touching_its_target() {
+        let tmp = PrivateTempDir::with_prefix("pp-wpf").expect("tmp");
+        let target = tmp.path().join("target.txt");
+        std::fs::write(&target, b"untouched").unwrap();
+        let link = tmp.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_private_file(&link, b"export").expect("write");
+        assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&link).unwrap(), b"export");
+        assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn write_private_file_keeps_the_destination_directory_mode() {
+        let tmp = PrivateTempDir::with_prefix("pp-wpf").expect("tmp");
+        let dir = tmp.path().join("shared");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_private_file(&dir.join("a.txt"), b"x").expect("write");
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    fn file_names_lose_bidi_and_invisible_characters() {
+        assert_eq!(
+            sanitize_file_name_for_display("invoice\u{202E}fdp.exe"),
+            "invoicefdp.exe"
+        );
+        assert_eq!(
+            sanitize_file_name_for_display("a\u{200B}b\u{FEFF}c\u{2066}d\u{061C}e\u{0007}f\u{0085}g"),
+            "abcdefg"
+        );
+        assert_eq!(sanitize_file_name_for_display("Résumé 文書.pdf"), "Résumé 文書.pdf");
+    }
+
+    #[test]
+    fn save_names_cannot_be_hidden_or_escape_the_folder() {
+        assert_eq!(sanitize_file_name_for_save("a/b\0c.txt"), "a_bc.txt");
+        assert_eq!(sanitize_file_name_for_save("..hidden"), "hidden");
+        assert_eq!(sanitize_file_name_for_save("--rf"), "rf");
+        assert_eq!(sanitize_file_name_for_save("name. . "), "name");
+        assert_eq!(sanitize_file_name_for_save("\u{202E}.."), "file");
+        assert_eq!(sanitize_file_name_for_save(""), "file");
+        assert_eq!(sanitize_file_name_for_save("photo.jpg"), "photo.jpg");
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    /// A PNG signature plus a valid IHDR chunk declaring the given size, and nothing else.
+    fn tiny_png_header(w: u32, h: u32) -> Vec<u8> {
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+        v.extend_from_slice(&13u32.to_be_bytes());
+        v.extend_from_slice(&ihdr);
+        v.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        // The decoder reads on to the first IDAT before it reports the header.
+        v.extend_from_slice(&0u32.to_be_bytes());
+        v.extend_from_slice(b"IDAT");
+        v.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
+        v
+    }
+
+    #[test]
+    fn gdk_path_rejects_huge_declared_dimensions() {
+        let tmp = PrivateTempDir::with_prefix("pp-img").expect("tmp");
+        let huge = tmp.path().join("huge.png");
+        std::fs::write(&huge, tiny_png_header(40_000, 10)).unwrap();
+        let res = check_image_header_limits(huge.to_str().unwrap());
+        assert!(res.is_err(), "{:?}", image::image_dimensions(&huge));
+        let many = tmp.path().join("many.png");
+        std::fs::write(&many, tiny_png_header(16_000, 16_000)).unwrap();
+        assert!(check_image_header_limits(many.to_str().unwrap()).is_err());
+        let ok = tmp.path().join("ok.png");
+        std::fs::write(&ok, tiny_png_header(800, 600)).unwrap();
+        assert!(check_image_header_limits(ok.to_str().unwrap()).is_ok());
+        let unknown = tmp.path().join("unknown.bin");
+        std::fs::write(&unknown, b"not an image").unwrap();
+        assert!(check_image_header_limits(unknown.to_str().unwrap()).is_ok());
+        assert!(image_dimensions_allowed(8_000, 8_000));
+        assert!(!image_dimensions_allowed(16_385, 1));
+    }
+
+    #[test]
     fn private_temp_dir_enforces_0700_and_cleans_up() {
         let path;
         {
@@ -2643,9 +2954,24 @@ mod tests {
         assert!(text_url_needs_confirmation("click here", "https://example.com/"));
         assert!(text_url_needs_confirmation("google.com", "https://google.com@evil.example/"));
         assert!(text_url_needs_confirmation("google.com", "https://xn--ggle-0nda.com/"));
-        // Telegram and mail links have their own handling.
+        // Telegram links have their own handling.
         assert!(!text_url_needs_confirmation("write me", "tg://resolve?domain=x"));
-        assert!(!text_url_needs_confirmation("write me", "mailto:a@example.com"));
+        // A hidden mail link picks its recipients: confirmed unless it shows the address.
+        assert!(text_url_needs_confirmation("write me", "mailto:a@example.com"));
+        assert!(text_url_needs_confirmation("Support", "mailto:a@evil.example?cc=b@evil.example"));
+        assert!(!text_url_needs_confirmation("a@example.com", "mailto:a@example.com"));
+        // Hidden recipients or a subject the text does not show are confirmed.
+        assert!(text_url_needs_confirmation("a@example.com", "mailto:a@example.com?bcc=x@evil.example"));
+        assert!(text_url_needs_confirmation(&"a@example.com".to_ascii_uppercase(), "mailto:a@example.com?subject=hi"));
+    }
+
+    #[test]
+    fn addresses_with_invisible_formatting_are_refused() {
+        assert!(normalize_external_url("https://example.com/\u{202E}fdp.exe").is_none());
+        assert!(normalize_external_url("https://exa\u{200B}mple.com/").is_none());
+        assert!(normalize_external_url("https://example.com/\u{2066}x").is_none());
+        assert!(normalize_external_url("\u{FEFF}https://example.com/").is_none());
+        assert!(normalize_external_url("https://example.com/caf\u{00E9}").is_some());
     }
 
     #[test]
@@ -2789,6 +3115,15 @@ mod export_tests {
         assert!(!export_allowed(false, None));
         assert!(!export_allowed(true, Some(MediaConcealment::SelfDestruct)));
         assert!(!export_allowed(false, Some(MediaConcealment::SelfDestruct)));
+    }
+
+    #[test]
+    fn text_stays_in_the_app_when_protected_or_self_destructing() {
+        assert!(text_export_allowed(true, false, false));
+        assert!(!text_export_allowed(false, false, false));
+        // The chat's flag counts even when a cached message still says it can be saved.
+        assert!(!text_export_allowed(true, true, false));
+        assert!(!text_export_allowed(true, false, true));
     }
 }
 

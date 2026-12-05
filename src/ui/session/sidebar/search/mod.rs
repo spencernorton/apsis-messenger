@@ -595,7 +595,7 @@ fn global_hit_preview(content: &tdlib::enums::MessageContent) -> String {
         }
         MessageVideo(data) => {
             if !data.video.file_name.is_empty() {
-                data.video.file_name.clone()
+                crate::utils::sanitize_file_name_for_display(&data.video.file_name)
             } else if !data.caption.text.trim().is_empty() {
                 data.caption.text.clone()
             } else {
@@ -606,7 +606,7 @@ fn global_hit_preview(content: &tdlib::enums::MessageContent) -> String {
             if data.document.file_name.is_empty() {
                 gettext("File")
             } else {
-                data.document.file_name.clone()
+                crate::utils::sanitize_file_name_for_display(&data.document.file_name)
             }
         }
         MessageAudio(data) => {
@@ -617,7 +617,7 @@ fn global_hit_preview(content: &tdlib::enums::MessageContent) -> String {
             } else if !title.is_empty() {
                 title.to_string()
             } else if !data.audio.file_name.is_empty() {
-                data.audio.file_name.clone()
+                crate::utils::sanitize_file_name_for_display(&data.audio.file_name)
             } else {
                 gettext("Audio")
             }

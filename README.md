@@ -38,7 +38,7 @@
         <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/secret-chats-dark.png">
         <img alt="End-to-end encrypted Telegram Secret Chat with Layer 46+ key identicon and self-destruct timer" src="docs/screenshots/secret-chats-light.png">
       </picture>
-      <br><sub><strong>End-to-end encrypted Secret Chats</strong> — Layer 46+ key identicons, 4-emoji verification, and self-destruct timers on Linux desktop.</sub>
+      <br><sub><strong>End-to-end encrypted Secret Chats</strong> — Layer 46+ key identicons and key fingerprints, and self-destruct timers on Linux desktop.</sub>
     </td>
     <td width="50%" align="center">
       <picture>

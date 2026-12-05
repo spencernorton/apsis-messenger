@@ -321,7 +321,10 @@ impl Application {
             if let Some((client_id, chat_id)) = data.and_then(|v| v.get()) {
                 let window = app.main_window();
                 window.present_and_focus();
-                window.select_chat(client_id, chat_id);
+                // Any session-bus peer can call this: behind the lock nothing changes.
+                if !window.is_locked() {
+                    window.select_chat(client_id, chat_id);
+                }
             }
         }));
         self.add_action(&action_select_chat);
@@ -345,7 +348,9 @@ impl Application {
             gio::SimpleAction::new("new-login-production-server", None);
         action_new_login_production_server.connect_activate(
             clone!(#[weak(rename_to = app)] self, move |_, _| {
-                app.main_window().client_manager_view().add_new_client(false);
+                if !app.main_window().is_locked() {
+                    app.main_window().client_manager_view().add_new_client(false);
+                }
             }),
         );
         self.add_action(&action_new_login_production_server);
@@ -353,7 +358,9 @@ impl Application {
         // New login on test server
         let action_new_login_test_server = gio::SimpleAction::new("new-login-test-server", None);
         action_new_login_test_server.connect_activate(clone!(#[weak(rename_to = app)] self, move |_, _| {
-            app.main_window().client_manager_view().add_new_client(true);
+            if !app.main_window().is_locked() {
+                app.main_window().client_manager_view().add_new_client(true);
+            }
         }));
         self.add_action(&action_new_login_test_server);
     }
