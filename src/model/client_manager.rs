@@ -582,6 +582,11 @@ mod tests {
             let log = seen.clone();
             glib::spawn_future_local(deliver_in_order(receiver, move |update, _| {
                 log.borrow_mut().push(match update {
+                    tdlib::enums::Update::AuthorizationState(state)
+                        if state.authorization_state == tdlib::enums::AuthorizationState::Closed =>
+                    {
+                        "authorization closed".into()
+                    }
                     tdlib::enums::Update::AuthorizationState(_) => "authorization state".into(),
                     tdlib::enums::Update::Option(option) => format!("option {}", option.name),
                     _ => "other".into(),
@@ -601,6 +606,19 @@ mod tests {
             }
 
             let _ = tdlib::functions::close(client_id).await;
+            // TDLib frees a client only after authorizationStateClosed: a process that exits
+            // while its threads still close the client can abort after every test passed.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !seen.borrow().iter().any(|s| s == "authorization closed")
+                && std::time::Instant::now() < deadline
+            {
+                glib::timeout_future(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(
+                seen.borrow().iter().any(|s| s == "authorization closed"),
+                "TDLib never reported the client closed: {:?}",
+                seen.borrow()
+            );
             stopping.store(true, Ordering::Release);
             // The thread notices within one receive timeout (2 s).
             let _ = stopped_rx.recv().await;

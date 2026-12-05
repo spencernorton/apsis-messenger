@@ -2,6 +2,12 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.25.4 — 2026-12-05
+
+The first public release with the 0.25.3 changes: the GTK, GStreamer and WebKit Rust bindings move to the `glib` 0.20 generation, fixing RUSTSEC-2024-0429 (see 0.25.3 below). Nothing changes in the app.
+
+- **Tests:** the ordering test that runs a real TDLib client now waits for TDLib to report the client closed before it stops its receive thread. Before, the test binary could abort at exit after every test had passed.
+
 ## 0.25.3 — 2026-12-05
 
 - **Dependencies:** the GTK, Libadwaita, GStreamer, WebKit, libshumate and libsoup Rust bindings move to their next generation: `glib`/`gio` 0.20, `gtk4` 0.9, `libadwaita` 0.7, `gstreamer` 0.23, `webkit6` 0.4 and `libshumate` 0.6. This fixes RUSTSEC-2024-0429, an unsound iterator over string-array variants in `glib` 0.19 that Apsis never used. The closure-capture macros use the new syntax. Nothing changes in the app.

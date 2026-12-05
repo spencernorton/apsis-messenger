@@ -1,3 +1,13 @@
+apsis-messenger (0.25.4) resolute; urgency=medium
+
+  * First public release of the 0.25.3 binding update (glib 0.20 generation,
+    RUSTSEC-2024-0429).
+  * Tests: the real-TDLib ordering test waits for authorizationStateClosed
+    before its receive thread stops, so the test binary no longer aborts at
+    exit.
+
+ -- NorviTech <apt@globalentry.systems>  Sat, 05 Dec 2026 03:15:00 +0000
+
 apsis-messenger (0.25.3) resolute; urgency=medium
 
   * Move the GTK, Libadwaita, GStreamer, WebKit, libshumate and libsoup Rust
