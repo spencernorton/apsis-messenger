@@ -333,7 +333,11 @@ impl Message {
             None => {}
         }
 
-        obj.refresh_properties();
+        // What may be done with a message matters once a history shows it (its row's
+        // actions); a background chat's messages are asked again when it opens.
+        if chat.history_open() {
+            obj.refresh_properties();
+        }
 
         obj
     }
@@ -390,7 +394,9 @@ impl Message {
         self.interaction_info()
             .update(td_message.interaction_info.clone());
         imp.self_destruct_in.set(td_message.self_destruct_in);
-        self.refresh_properties();
+        if self.chat().is_some_and(|chat| chat.history_open()) {
+            self.refresh_properties();
+        }
     }
 
     /// Shown as a centred event line, not a bubble.

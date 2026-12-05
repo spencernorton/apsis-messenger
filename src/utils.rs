@@ -1536,6 +1536,107 @@ pub(crate) fn decode_image_from_path(path: &str) -> Result<gdk::MemoryTexture, D
     Ok(texture)
 }
 
+/// How a shared image was decoded: the same file decoded two ways is kept apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SharedDecoder {
+    /// `decode_image_from_path` (the `image` crate).
+    Image,
+    /// `gdk::Texture::from_filename` (GTK's sandboxed loaders).
+    Gdk,
+}
+
+/// Decoded images shared by file path. One sender's photo sits beside each of their
+/// messages and in the chat list, and a sticker can be sent many times; without sharing,
+/// every widget decodes its own copy and GTK uploads each copy to the GPU. Entries are weak:
+/// a texture lives only while something shows it, so nothing is kept for images that left
+/// the screen. Usable from decode threads (textures are immutable).
+struct SharedImages {
+    map: std::collections::HashMap<(SharedDecoder, String), (FileStamp, glib::WeakRef<gdk::Texture>)>,
+    /// Size at which dead entries are swept next.
+    sweep_at: usize,
+}
+
+/// What a path held when it was decoded. A path can be rewritten: a picture sent from the
+/// user's own folder, overwritten and sent again, must not show the first picture. The
+/// change time is part of it because a rewrite can restore the modification time; the
+/// change time cannot be set back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_ns: i128,
+    ctime_ns: i128,
+}
+
+fn file_stamp(path: &str) -> Option<FileStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        len: meta.len(),
+        mtime_ns: i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+        ctime_ns: i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()),
+    })
+}
+
+const SHARED_IMAGES_SWEEP_MIN: usize = 256;
+
+fn shared_images() -> &'static Mutex<SharedImages> {
+    static SHARED: OnceLock<Mutex<SharedImages>> = OnceLock::new();
+    SHARED.get_or_init(|| {
+        Mutex::new(SharedImages {
+            map: std::collections::HashMap::new(),
+            sweep_at: SHARED_IMAGES_SWEEP_MIN,
+        })
+    })
+}
+
+fn shared_image(decoder: SharedDecoder, path: &str, stamp: FileStamp) -> Option<gdk::Texture> {
+    let images = shared_images().lock().unwrap_or_else(|p| p.into_inner());
+    let (shared_stamp, weak) = images.map.get(&(decoder, path.to_owned()))?;
+    (*shared_stamp == stamp).then(|| weak.upgrade()).flatten()
+}
+
+fn remember_shared_image(decoder: SharedDecoder, path: &str, stamp: FileStamp, texture: &gdk::Texture) {
+    let mut images = shared_images().lock().unwrap_or_else(|p| p.into_inner());
+    if images.map.len() >= images.sweep_at {
+        images.map.retain(|_, (_, weak)| weak.upgrade().is_some());
+        images.sweep_at = (images.map.len() * 2).max(SHARED_IMAGES_SWEEP_MIN);
+    }
+    images.map.insert((decoder, path.to_owned()), (stamp, texture.downgrade()));
+}
+
+/// `decode_image_from_path`, shared with every other widget showing the same file as long
+/// as the file is unchanged.
+pub(crate) fn decode_image_shared(path: &str) -> Result<gdk::Texture, DecodeError> {
+    // Taken before decoding: a file rewritten meanwhile is decoded again next time.
+    let stamp = file_stamp(path);
+    if let Some(texture) = stamp.and_then(|stamp| shared_image(SharedDecoder::Image, path, stamp)) {
+        return Ok(texture);
+    }
+    let texture: gdk::Texture = decode_image_from_path(path)?.upcast();
+    if let Some(stamp) = stamp {
+        remember_shared_image(SharedDecoder::Image, path, stamp, &texture);
+    }
+    Ok(texture)
+}
+
+/// `gdk::Texture::from_filename`, shared with every other widget showing the same file as
+/// long as the file is unchanged.
+pub(crate) fn texture_from_filename_shared(path: &str) -> Result<gdk::Texture, glib::Error> {
+    let stamp = file_stamp(path);
+    if let Some(texture) = stamp.and_then(|stamp| shared_image(SharedDecoder::Gdk, path, stamp)) {
+        return Ok(texture);
+    }
+    let texture = gdk::Texture::from_filename(path)?;
+    if let Some(stamp) = stamp {
+        remember_shared_image(SharedDecoder::Gdk, path, stamp, &texture);
+    }
+    Ok(texture)
+}
+
 pub(crate) fn show_toast<W: IsA<gtk::Widget>>(widget: &W, title: impl Into<glib::GString>) {
     if let Some(overlay) = widget
         .ancestor(adw::ToastOverlay::static_type())
@@ -1758,6 +1859,7 @@ fn sync_audible_playbin(media: &gtk::MediaFile, playbin: &glib::WeakRef<gst::Ele
 /// `fakesink` so `playbin3` never opens a PipeWire/PulseAudio sink-input (which would
 /// persist `mute=true` in WirePlumber for the entire Messenger application).
 pub(crate) fn new_silent_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
+    crate::hw_accel::ensure_applied();
     ensure_media_playbin_hook();
     let (media, playbin) = {
         let guard = MediaCreateGuard::enter(MediaCreateMode::Silent);
@@ -1779,6 +1881,7 @@ pub(crate) fn new_silent_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
 /// on the underlying `playbin` once prepared and on initial play so any stale WirePlumber
 /// app-level mute rule (`mute: true`) is cleared instead of silencing playback.
 pub(crate) fn new_audible_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
+    crate::hw_accel::ensure_applied();
     ensure_media_playbin_hook();
     let (media, playbin) = {
         let guard = MediaCreateGuard::enter(MediaCreateMode::Audible);
@@ -1884,31 +1987,41 @@ pub(crate) fn has_setting_key(settings: &gio::Settings, key: &str) -> bool {
         .is_some_and(|schema| schema.has_key(key))
 }
 
+thread_local! {
+    /// One settings object per thread for the `setting_*` readers. Some of them run per
+    /// scroll step or per bound row, and creating a `GSettings` costs a schema lookup and a
+    /// backend subscription each time. Reads go to the backend, so values stay current.
+    static APP_SETTINGS: ApsisSettings = ApsisSettings::default();
+}
+
 pub(crate) fn setting_bool(key: &str, default: bool) -> bool {
-    let settings = ApsisSettings::default();
-    if has_setting_key(&settings, key) {
-        settings.boolean(key)
-    } else {
-        default
-    }
+    APP_SETTINGS.with(|settings| {
+        if has_setting_key(settings, key) {
+            settings.boolean(key)
+        } else {
+            default
+        }
+    })
 }
 
 pub(crate) fn setting_string(key: &str, default: &str) -> String {
-    let settings = ApsisSettings::default();
-    if has_setting_key(&settings, key) {
-        settings.string(key).to_string()
-    } else {
-        default.to_string()
-    }
+    APP_SETTINGS.with(|settings| {
+        if has_setting_key(settings, key) {
+            settings.string(key).to_string()
+        } else {
+            default.to_string()
+        }
+    })
 }
 
 pub(crate) fn setting_int(key: &str, default: i32) -> i32 {
-    let settings = ApsisSettings::default();
-    if has_setting_key(&settings, key) {
-        settings.int(key)
-    } else {
-        default
-    }
+    APP_SETTINGS.with(|settings| {
+        if has_setting_key(settings, key) {
+            settings.int(key)
+        } else {
+            default
+        }
+    })
 }
 
 pub(crate) fn should_auto_download_photo(size_bytes: i64) -> bool {
@@ -2676,5 +2789,87 @@ mod export_tests {
         assert!(!export_allowed(false, None));
         assert!(!export_allowed(true, Some(MediaConcealment::SelfDestruct)));
         assert!(!export_allowed(false, Some(MediaConcealment::SelfDestruct)));
+    }
+}
+
+#[cfg(test)]
+mod shared_image_tests {
+    use super::*;
+
+    fn write_png(dir: &Path, name: &str, rgb: [u8; 3]) -> String {
+        let path = dir.join(name);
+        image::RgbImage::from_pixel(4, 3, image::Rgb(rgb))
+            .save(&path)
+            .expect("write png");
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn widgets_showing_one_file_share_one_texture() {
+        let tmp = PrivateTempDir::with_prefix("shared-image-test").expect("create temp");
+        let path = write_png(tmp.path(), "a.png", [10, 20, 30]);
+        let first = decode_image_shared(&path).expect("decode");
+        let second = decode_image_shared(&path).expect("decode");
+        assert_eq!(first, second);
+        assert_eq!((first.width(), first.height()), (4, 3));
+        let other = write_png(tmp.path(), "b.png", [1, 2, 3]);
+        assert_ne!(decode_image_shared(&other).expect("decode"), first);
+    }
+
+    #[test]
+    fn a_rewritten_file_is_decoded_again() {
+        let tmp = PrivateTempDir::with_prefix("shared-image-test").expect("create temp");
+        let path = tmp.path().join("sent.png");
+        image::RgbImage::from_pixel(4, 3, image::Rgb([9, 9, 9])).save(&path).expect("write png");
+        let path = path.to_string_lossy().into_owned();
+        // The first picture stays on screen while the file is overwritten.
+        let first = decode_image_shared(&path).expect("decode");
+        image::RgbImage::from_pixel(5, 2, image::Rgb([7, 7, 7])).save(&path).expect("rewrite png");
+        let second = decode_image_shared(&path).expect("decode rewritten");
+        assert_ne!(first, second);
+        assert_eq!((second.width(), second.height()), (5, 2));
+        assert_eq!(decode_image_shared(&path).expect("decode"), second);
+    }
+
+    #[test]
+    fn a_rewrite_that_restores_size_and_mtime_still_changes_the_stamp() {
+        let tmp = PrivateTempDir::with_prefix("shared-image-test").expect("create temp");
+        let path = tmp.path().join("same-size.bin");
+        std::fs::write(&path, b"AAAAAAAA").expect("write");
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).expect("mtime");
+        let path_str = path.to_string_lossy().into_owned();
+        let before = file_stamp(&path_str).expect("stamp");
+        // Coarse kernel timestamps tick every few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(&path, b"BBBBBBBB").expect("rewrite in place");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(mtime))
+            .expect("restore mtime");
+        let after = file_stamp(&path_str).expect("stamp");
+        assert_eq!((before.ino, before.len, before.mtime_ns), (after.ino, after.len, after.mtime_ns));
+        assert_ne!(before, after, "the change time must tell the rewrite apart");
+    }
+
+    #[test]
+    fn a_texture_nothing_shows_is_not_kept() {
+        let tmp = PrivateTempDir::with_prefix("shared-image-test").expect("create temp");
+        let path = write_png(tmp.path(), "c.png", [200, 100, 50]);
+        let weak = decode_image_shared(&path).expect("decode").downgrade();
+        assert!(weak.upgrade().is_none(), "the cache must not keep a texture alive");
+        assert_eq!(decode_image_shared(&path).expect("decode again").width(), 4);
+    }
+
+    #[test]
+    fn dead_entries_are_swept() {
+        let tmp = PrivateTempDir::with_prefix("shared-image-test").expect("create temp");
+        for i in 0..(SHARED_IMAGES_SWEEP_MIN + 64) {
+            let path = write_png(tmp.path(), &format!("{i}.png"), [i as u8, 0, 0]);
+            drop(decode_image_shared(&path).expect("decode"));
+        }
+        let entries = shared_images().lock().unwrap_or_else(|p| p.into_inner()).map.len();
+        // Other tests may hold a few textures at the same time.
+        assert!(entries <= SHARED_IMAGES_SWEEP_MIN + 16, "{entries} entries kept");
     }
 }

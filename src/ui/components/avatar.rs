@@ -161,7 +161,7 @@ impl Avatar {
         if let Some(avatar) = avatar {
             let file = avatar.0;
             if file.local.is_downloading_completed && !file.local.path.is_empty() {
-                match gdk::Texture::from_filename(&file.local.path) {
+                match utils::texture_from_filename_shared(&file.local.path) {
                     Ok(texture) => self.imp().avatar.set_custom_image(Some(&texture)),
                     Err(e) => {
                         log::warn!("Failed to decode avatar texture '{}': {e}", file.local.path);
@@ -225,7 +225,7 @@ impl Avatar {
 
     async fn download_avatar(&self, file_id: i32, session: &model::ClientStateSession) {
         match session.download_file(file_id).await {
-            Ok(file) => match gdk::Texture::from_filename(&file.local.path) {
+            Ok(file) => match utils::texture_from_filename_shared(&file.local.path) {
                 Ok(texture) => self.imp().avatar.set_custom_image(Some(&texture)),
                 Err(e) => {
                     log::warn!("Failed to decode downloaded avatar '{}': {e}", file.local.path);

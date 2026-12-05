@@ -177,15 +177,28 @@ impl ChatList {
 
         match find_chat_item_position(&list, chat.id()) {
             Some((old_pos, old_order)) => {
-                if let Some(item) = list.remove(&old_order) {
-                    drop(list);
-                    self.items_changed(old_pos as u32, 1, 0);
-
-                    if position.order != 0 {
+                let Some(item) = list.remove(&old_order) else {
+                    return;
+                };
+                if position.order != 0 {
+                    let key = chat_list_key(position.order, chat.id());
+                    // A chat that keeps its place (a new message in the chat already at the
+                    // top) changes nothing in the list: its row keeps its widget and follows
+                    // the item's own notifications, instead of being torn down and rebuilt.
+                    if index_of_key(&list, &key) == old_pos {
+                        list.insert(key, item.clone());
+                        drop(list);
                         item.update(position);
-
-                        self.insert_item(imp.list.borrow_mut(), item, position.order);
+                        return;
                     }
+                }
+                drop(list);
+                self.items_changed(old_pos as u32, 1, 0);
+
+                if position.order != 0 {
+                    item.update(position);
+
+                    self.insert_item(imp.list.borrow_mut(), item, position.order);
                 }
             }
             None if position.order != 0 => self.insert_item(
@@ -239,6 +252,11 @@ impl ChatList {
     }
 }
 
+/// The position `key` takes when inserted into `list` (the list's order is its keys').
+fn index_of_key<V>(list: &BTreeMap<ChatListKey, V>, key: &ChatListKey) -> usize {
+    list.range(..*key).count()
+}
+
 fn find_chat_item_position(
     list: &BTreeMap<ChatListKey, model::ChatListItem>,
     chat_id: ChatId,
@@ -254,6 +272,38 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn index_of_key_is_where_the_key_lands() {
+        // Higher orders come first; equal orders by chat id.
+        let mut list = BTreeMap::new();
+        for (order, chat) in [(900, 1), (700, 2), (700, 3), (500, 4)] {
+            list.insert(chat_list_key(order, chat), ());
+        }
+        for (order, chat) in [(950, 9), (900, 0), (800, 9), (700, 2), (700, 9), (100, 9)] {
+            let key = chat_list_key(order, chat);
+            let predicted = index_of_key(&list, &key);
+            let mut with = list.clone();
+            with.insert(key, ());
+            let actual = with.keys().position(|k| *k == key).unwrap();
+            assert_eq!(predicted, actual, "order {order}, chat {chat}");
+        }
+    }
+
+    #[test]
+    fn a_chat_whose_order_grows_at_the_top_keeps_its_place() {
+        // The top chat gets a newer message: removed, its new key still sorts first.
+        let mut list = BTreeMap::new();
+        for (order, chat) in [(900, 1), (700, 2), (500, 3)] {
+            list.insert(chat_list_key(order, chat), ());
+        }
+        list.remove(&chat_list_key(900, 1));
+        assert_eq!(index_of_key(&list, &chat_list_key(950, 1)), 0);
+        // The bottom chat jumping to the top moves.
+        list.insert(chat_list_key(900, 1), ());
+        list.remove(&chat_list_key(500, 3));
+        assert_eq!(index_of_key(&list, &chat_list_key(990, 3)), 0);
+    }
 
     #[test]
     fn equal_orders_do_not_collide() {

@@ -308,7 +308,7 @@ impl MessageDocument {
     fn set_decoded_thumbnail(&self, path: String) {
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let path_for_decode = path.clone();
-            let decoded = gio::spawn_blocking(move || utils::decode_image_from_path(&path_for_decode))
+            let decoded = gio::spawn_blocking(move || utils::decode_image_shared(&path_for_decode))
                 .await
                 .ok()
                 .and_then(Result::ok);

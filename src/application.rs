@@ -108,7 +108,7 @@ mod imp {
             obj.setup_accels();
             obj.load_color_scheme();
             crate::theme::install_global_theme_manager();
-            crate::hw_accel::apply(crate::hw_accel::setting_enabled());
+            // Decoder ranks are applied on first need (`hw_accel::ensure_applied`), not here.
         }
     }
 
@@ -149,6 +149,15 @@ impl Application {
 
         let window = ui::Window::new(self);
         self.imp().window.borrow_mut().set(Some(&window));
+        // Decoder ranks need the GPU's name (a GL context) and GStreamer's registry. They are
+        // set a little after the window first shows: GTK has GL by then, and the first frames,
+        // focus and input go first. Media opened sooner sets them itself (`ensure_applied`).
+        window.connect_map(|_| {
+            glib::timeout_add_local_once(
+                std::time::Duration::from_secs(3),
+                crate::hw_accel::ensure_applied,
+            );
+        });
         window
     }
 

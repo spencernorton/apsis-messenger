@@ -1,4 +1,4 @@
-# Message Support Status (`v0.25.4`)
+# Message Support Status (`v0.26.0`)
 
 Code-verified against `src/ui/session/content/message_row/mod.rs` dispatch, `src/ui/session/content/chat_history/`, and the vendored TDLib 1.8.71 schema. (Bare `#NNN` references below denote resolved feature-tracking issues of the upstream project at the fork baseline.)
 

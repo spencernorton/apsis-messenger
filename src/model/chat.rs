@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use glib::clone;
 use glib::subclass::Signal;
 use glib::Properties;
 use gtk::glib;
@@ -15,8 +16,41 @@ use crate::model;
 use crate::types::ChatId;
 use crate::types::MessageId;
 
-/// Messages the chat keeps cached before it lets go of unreferenced old ones.
+/// Messages the chat keeps cached before it lets go of unreferenced old ones, while its
+/// history is on screen...
 const MAX_CACHED_MESSAGES: usize = 2000;
+/// ...and while it is not: enough for reply previews and the chat list, without holding
+/// every message a busy group receives while it sits in the background. Opening the chat
+/// loads its history from TDLib's database again.
+const MAX_CACHED_MESSAGES_CLOSED: usize = 200;
+
+/// The cached messages `Chat::trim_message_cache` drops, oldest first. `entries` are
+/// `(id, held elsewhere, outgoing)`: held messages, the pinned and the last one always stay.
+fn messages_to_evict(
+    entries: &[(i64, bool, bool)],
+    history_open: bool,
+    pinned: MessageId,
+    last: Option<MessageId>,
+) -> Vec<i64> {
+    let len = entries.len();
+    let (limit, outgoing_too) = if len > MAX_CACHED_MESSAGES {
+        (MAX_CACHED_MESSAGES, true)
+    } else if !history_open && len > MAX_CACHED_MESSAGES_CLOSED {
+        (MAX_CACHED_MESSAGES_CLOSED, false)
+    } else {
+        return Vec::new();
+    };
+    let mut evictable: Vec<i64> = entries
+        .iter()
+        .filter(|(id, held, outgoing)| {
+            !held && *id != pinned && Some(*id) != last && (outgoing_too || !outgoing)
+        })
+        .map(|(id, _, _)| *id)
+        .collect();
+    evictable.sort_unstable();
+    evictable.truncate(len - limit * 3 / 4);
+    evictable
+}
 
 #[derive(Clone, Debug, glib::Boxed)]
 #[boxed_type(name = "ChatType")]
@@ -84,6 +118,8 @@ mod imp {
     #[properties(wrapper_type = super::Chat)]
     pub(crate) struct Chat {
         pub(super) messages: RefCell<HashMap<i64, model::Message>>,
+        /// Chat histories showing this chat (`open_history` / `close_history`).
+        pub(super) open_histories: Cell<u32>,
         /// Ids TDLib said do not exist (a reply to a deleted message): asked for once.
         pub(super) missing_messages: RefCell<HashSet<i64>>,
         pub(super) admin_titles: RefCell<HashMap<i64, String>>,
@@ -722,27 +758,69 @@ impl Chat {
         message
     }
 
-    /// Keeps the message cache bounded: past its ceiling, drops the oldest messages nothing
-    /// else holds (loaded history rows, open threads and dialogs hold their own references,
-    /// so only unreferenced ones go), sparing the last and the pinned message.
+    /// A chat history starts showing this chat: messages get their full model again
+    /// (`Message::refresh_properties`) and the cache its large ceiling.
+    pub(crate) fn open_history(&self) {
+        let imp = self.imp();
+        let was_closed = imp.open_histories.get() == 0;
+        imp.open_histories.set(imp.open_histories.get().saturating_add(1));
+        if was_closed {
+            // The user's own messages that arrived while no history showed the chat (sent
+            // from another device) are what editing the last message looks for, also beyond
+            // the pages the history loads; they are few, and TDLib answers at once.
+            let unknown: Vec<model::Message> = imp
+                .messages
+                .borrow()
+                .values()
+                .filter(|m| m.is_outgoing() && !m.properties_loaded())
+                .cloned()
+                .collect();
+            for message in unknown {
+                message.refresh_properties();
+            }
+        }
+    }
+
+    /// A chat history stops showing this chat. Once the rows have let go of their messages,
+    /// the cache shrinks to the background ceiling.
+    pub(crate) fn close_history(&self) {
+        let imp = self.imp();
+        imp.open_histories.set(imp.open_histories.get().saturating_sub(1));
+        if imp.open_histories.get() == 0 {
+            glib::idle_add_local_once(clone!(#[weak(rename_to = chat)] self, move || {
+                chat.trim_message_cache();
+            }));
+        }
+    }
+
+    /// Whether a chat history shows this chat.
+    pub(crate) fn history_open(&self) -> bool {
+        self.imp().open_histories.get() > 0
+    }
+
+    /// Keeps the message cache bounded. Past the overall ceiling the oldest messages nothing
+    /// else holds go (loaded history rows, open threads and dialogs hold their own
+    /// references, so only unreferenced ones go), sparing the last and the pinned message.
+    /// While no history shows the chat, a smaller ceiling applies to incoming messages: the
+    /// user's own stay up to the overall ceiling, as editing the last message looks for them
+    /// here.
     fn trim_message_cache(&self) {
         let imp = self.imp();
         let mut messages = imp.messages.borrow_mut();
-        if messages.len() <= MAX_CACHED_MESSAGES {
-            return;
-        }
+        let entries: Vec<(i64, bool, bool)> = messages
+            .iter()
+            .map(|(id, m)| (*id, m.ref_count() > 1, m.is_outgoing()))
+            .collect();
         let pinned = imp.tracked_pinned_message_id.get();
         let last = self.last_message().map(|m| m.id());
-        let mut evictable: Vec<i64> = messages
-            .iter()
-            .filter(|(id, m)| m.ref_count() == 1 && **id != pinned && Some(**id) != last)
-            .map(|(id, _)| *id)
-            .collect();
-        evictable.sort_unstable();
-        let excess = messages.len() - MAX_CACHED_MESSAGES * 3 / 4;
-        for id in evictable.into_iter().take(excess) {
+        for id in messages_to_evict(&entries, self.history_open(), pinned, last) {
             messages.remove(&id);
         }
+    }
+
+    /// How many messages this chat keeps cached (QA resource profile).
+    pub(crate) fn qa_cached_message_count(&self) -> usize {
+        self.imp().messages.borrow().len()
     }
 
     /// Returns the id of the latest cached outgoing text message that can be edited.
@@ -879,6 +957,47 @@ pub(crate) fn format_admin_alias(custom_title: &str, is_owner: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::format_admin_alias;
+    use super::messages_to_evict;
+    use super::MAX_CACHED_MESSAGES;
+    use super::MAX_CACHED_MESSAGES_CLOSED;
+
+    /// `n` unreferenced messages with ids 1..=n; `outgoing` picks the user's own.
+    fn cache(n: i64, outgoing: impl Fn(i64) -> bool) -> Vec<(i64, bool, bool)> {
+        (1..=n).map(|id| (id, false, outgoing(id))).collect()
+    }
+
+    #[test]
+    fn an_open_chat_keeps_its_large_cache() {
+        let full = cache(MAX_CACHED_MESSAGES as i64, |_| false);
+        assert!(messages_to_evict(&full, true, 0, None).is_empty());
+        // Past the ceiling the oldest go, the user's own included, down to three quarters.
+        let over = cache(MAX_CACHED_MESSAGES as i64 + 1, |id| id % 2 == 0);
+        let evicted = messages_to_evict(&over, true, 0, None);
+        assert_eq!(evicted.len(), over.len() - MAX_CACHED_MESSAGES * 3 / 4);
+        assert_eq!(evicted[..3], [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_closed_chat_drops_old_incoming_messages_only() {
+        let n = MAX_CACHED_MESSAGES_CLOSED as i64 + 50;
+        // The ten oldest are the user's own: they stay for editing the last message.
+        let entries = cache(n, |id| id <= 10);
+        let evicted = messages_to_evict(&entries, false, 0, None);
+        assert_eq!(evicted.len(), entries.len() - MAX_CACHED_MESSAGES_CLOSED * 3 / 4);
+        assert!(evicted.iter().all(|id| *id > 10));
+        assert_eq!(evicted[0], 11);
+        // Nothing goes while a history shows the chat.
+        assert!(messages_to_evict(&entries, true, 0, None).is_empty());
+    }
+
+    #[test]
+    fn held_pinned_and_last_messages_always_stay() {
+        let mut entries = cache(MAX_CACHED_MESSAGES as i64 + 10, |_| false);
+        entries[0].1 = true; // id 1, held by a row
+        let evicted = messages_to_evict(&entries, false, 2, Some(3));
+        assert!(!evicted.contains(&1) && !evicted.contains(&2) && !evicted.contains(&3));
+        assert_eq!(evicted[0], 4);
+    }
 
     #[test]
     fn admin_alias_prefers_custom_title_and_falls_back_to_role() {

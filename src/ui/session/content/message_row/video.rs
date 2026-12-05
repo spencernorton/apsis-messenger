@@ -569,7 +569,7 @@ impl MessageVideo {
     fn decode_thumbnail(&self, path: String, seq: u64) {
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(Ok(texture)) =
-                gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await
+                gio::spawn_blocking(move || utils::decode_image_shared(&path)).await
             {
                 if obj.imp().load_seq.get() == seq {
                     obj.show_still(Some(texture.upcast()));

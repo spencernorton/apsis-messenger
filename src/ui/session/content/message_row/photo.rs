@@ -280,7 +280,7 @@ impl MessagePhoto {
 
     fn load_photo(&self, path: String, seq: u64) {
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-            let Ok(result) = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+            let Ok(result) = gio::spawn_blocking(move || utils::decode_image_shared(&path))
                 .await
             else {
                 log::warn!("Photo decode worker panicked");

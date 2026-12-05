@@ -2543,8 +2543,11 @@ pub(crate) fn run_qa_sandbox(app: &Application, main_window: &ui::Window, out_di
             || only_chat == "chat-live"
             || only_chat == "offline-probe"
             || only_chat == "offline-secret-chat"
+            || only_chat == "offline-profile"
         {
-            if only_chat == "offline-probe" {
+            if only_chat == "offline-profile" {
+                crate::qa_profile::qa_offline_profile(&main_window, &mut failures, &mut interaction_checks).await;
+            } else if only_chat == "offline-probe" {
                 crate::qa_chat::qa_offline_real_data(&main_window, &mut failures, &mut interaction_checks).await;
             } else if only_chat == "offline-secret-chat" {
                 crate::qa_chat::qa_offline_secret_chat(&main_window, &mut failures, &mut interaction_checks).await;

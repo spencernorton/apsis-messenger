@@ -338,7 +338,7 @@ impl MediaViewerWindow {
         let path_owned = path.to_string();
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(Ok(texture)) =
-                gio::spawn_blocking(move || utils::decode_image_from_path(&path_owned)).await
+                gio::spawn_blocking(move || utils::decode_image_shared(&path_owned)).await
             {
                 let imp = obj.imp();
                 if imp.photo_load_seq.get() != seq {

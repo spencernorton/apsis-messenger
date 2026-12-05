@@ -1159,17 +1159,22 @@ fn set_ice_controlled(webrtcbin: &gst::Element) {
     }
 }
 
-/// Whether the ICE library can send its relay connections through a proxy.
+/// Whether the ICE library can send its relay connections through a proxy. The answer
+/// depends only on the installed libraries, so the `webrtcbin` (and its ICE agent) built to
+/// find out is built once, not for every route decision.
 pub(crate) fn library_supports_proxy() -> bool {
-    if ensure_gst_init().is_err() {
-        return false;
-    }
-    let Ok(webrtcbin) = gst::ElementFactory::make("webrtcbin").build() else {
-        return false;
-    };
-    ice_objects(&webrtcbin)
-        .and_then(|(_, agent)| agent)
-        .is_some_and(|agent| agent.find_property("proxy-type").is_some())
+    static SUPPORTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTS.get_or_init(|| {
+        if ensure_gst_init().is_err() {
+            return false;
+        }
+        let Ok(webrtcbin) = gst::ElementFactory::make("webrtcbin").build() else {
+            return false;
+        };
+        ice_objects(&webrtcbin)
+            .and_then(|(_, agent)| agent)
+            .is_some_and(|agent| agent.find_property("proxy-type").is_some())
+    })
 }
 
 /// libnice's numeric `NICE_PROXY_TYPE_*` value for a proxy scheme.
@@ -1504,7 +1509,9 @@ fn build_screen_share(inner: &Arc<Inner>, origin: ScreenSource) -> Result<Vec<gs
     let queue = make_element("queue", "call-screen-queue")?;
 
     let gate = make_send_gate(&inner.webrtcbin, inner.mode, "screen")?;
-    let elements = vec![source, convert, scale, caps, encoder, payloader, queue, gate.clone()];
+    // Scaled to the sent size first, so the colour conversion handles 1280x720 frames
+    // rather than every pixel of the shared screen (a 4K monitor is nine times as many).
+    let elements = vec![source, scale, convert, caps, encoder, payloader, queue, gate.clone()];
     let refs: Vec<&gst::Element> = elements.iter().collect();
     add_all(&inner.pipeline, &refs)?;
     link_all(&refs)?;

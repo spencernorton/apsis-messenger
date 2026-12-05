@@ -160,7 +160,7 @@ fn td_chat(id: i64, title: &str, r#type: enums::ChatType) -> types::Chat {
     }
 }
 
-fn td_text_message(
+pub(crate) fn td_text_message(
     id: i64,
     chat_id: i64,
     sender: i64,

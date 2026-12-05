@@ -224,7 +224,7 @@ pub(crate) fn show_sticker_set_window(
                 .map(|t| t.file.clone())
                 .unwrap_or_else(|| sticker.sticker.clone());
             if thumb_file.local.is_downloading_completed && !thumb_file.local.path.is_empty() {
-                if let Ok(tex) = utils::decode_image_from_path(&thumb_file.local.path) {
+                if let Ok(tex) = utils::decode_image_shared(&thumb_file.local.path) {
                     pic.set_paintable(Some(&tex));
                     pic.set_visible(true);
                     emoji_lbl.set_visible(false);
@@ -236,7 +236,7 @@ pub(crate) fn show_sticker_set_window(
                         tdlib::functions::download_file(fid, 10, 0, 0, true, client_id).await
                     {
                         if !f.local.path.is_empty() {
-                            if let Ok(tex) = utils::decode_image_from_path(&f.local.path) {
+                            if let Ok(tex) = utils::decode_image_shared(&f.local.path) {
                                 pic.set_paintable(Some(&tex));
                                 pic.set_visible(true);
                                 emoji_lbl.set_visible(false);

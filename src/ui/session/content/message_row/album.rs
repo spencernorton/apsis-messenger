@@ -366,7 +366,7 @@ impl MessageAlbum {
 
         if let Some(path) = ready_path {
             utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] picture, async move {
-                if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await {
+                if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_shared(&path)).await {
                     if obj.imp().load_seq.get() == expected_seq {
                         picture.set_paintable(Some(&tex));
                     }
@@ -378,7 +378,7 @@ impl MessageAlbum {
                 if let Ok(file) = session.download_file(fid).await {
                     let p = file.local.path;
                     if !p.is_empty() {
-                        if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&p)).await {
+                        if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_shared(&p)).await {
                             if obj.imp().load_seq.get() == expected_seq {
                                 picture.set_paintable(Some(&tex));
                             }

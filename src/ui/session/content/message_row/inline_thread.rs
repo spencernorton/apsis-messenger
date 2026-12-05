@@ -162,7 +162,9 @@ mod imp {
             obj.set_layout_manager(Some(gtk::BinLayout::new()));
             obj.add_css_class("inline-thread");
             obj.set_visible(false);
-            obj.build_ui();
+            // The strip and its expanded thread are built the first time there is
+            // something to show (`ensure_ui`): most messages never have a thread, and a
+            // history keeps a couple of hundred rows alive.
         }
 
         fn dispose(&self) {
@@ -204,6 +206,13 @@ impl InlineThread {
         glib::Object::new()
     }
 
+    /// Builds the strip and the expanded thread on first need.
+    fn ensure_ui(&self) {
+        if self.imp().root_box.borrow().is_none() {
+            self.build_ui();
+        }
+    }
+
     /// Builds a self-contained QA preview widget (collapsed or expanded) without a live TDLib session.
     pub(crate) fn new_qa_preview(
         replier_initials: &[&str],
@@ -211,6 +220,7 @@ impl InlineThread {
         expanded: bool,
     ) -> Self {
         let obj = Self::new();
+        obj.ensure_ui();
         let imp = obj.imp();
         let count = replies.len() as u32;
         imp.displayed_count.set(count);
@@ -578,6 +588,9 @@ impl InlineThread {
         let Some(msg) = imp.message.upgrade() else {
             return;
         };
+        if expanded {
+            self.ensure_ui();
+        }
         let msg_id = msg.id();
         if let Some(history) = self.chat_history() {
             history.set_thread_expanded(msg_id, expanded);
@@ -622,14 +635,6 @@ impl InlineThread {
         );
         imp.is_channel.set(is_channel);
 
-        if let Some(entry) = imp.reply_entry.borrow().as_ref() {
-            entry.set_placeholder_text(Some(&if is_channel {
-                gettext("Leave a comment…")
-            } else {
-                gettext("Reply in this thread…")
-            }));
-        }
-
         let info = msg.interaction_info();
         let server_count = info.reply_count();
         let history = self.chat_history();
@@ -646,9 +651,20 @@ impl InlineThread {
         let show = should_be_expanded
             || count > 0
             || (is_channel && msg.can_get_message_thread());
+        if show {
+            self.ensure_ui();
+        }
         self.set_visible(show);
         if !show {
             return;
+        }
+
+        if let Some(entry) = imp.reply_entry.borrow().as_ref() {
+            entry.set_placeholder_text(Some(&if is_channel {
+                gettext("Leave a comment…")
+            } else {
+                gettext("Reply in this thread…")
+            }));
         }
 
         imp.displayed_count.set(count);
