@@ -1008,9 +1008,7 @@ pub(crate) fn present_mini_app_window(
         )
     };
     let baseline = route_of(&initial_url);
-    let watcher = crate::connection::subscribe(clone!(
-        @weak win, @weak web_view, @strong net_session, @strong initial_url,
-        @strong window_state => move |_| {
+    let watcher = crate::connection::subscribe(clone!(#[weak] win, #[weak] web_view, #[strong] net_session, #[strong] initial_url, #[strong] window_state, move |_| {
             if route_of(&initial_url) != baseline {
                 let _ = crate::proxy_bridge::apply_webkit_proxy_to_session(&net_session, &initial_url);
                 log::info!("Closing a Mini App: the connection route changed");
@@ -1027,9 +1025,7 @@ pub(crate) fn present_mini_app_window(
         {
             // MTProto and web proxies cannot carry web content. Going direct needs an
             // explicit yes for this window.
-            utils::spawn(clone!(
-                @weak win, @weak web_view, @weak toast_overlay, @strong net_session,
-                @strong initial_url => async move {
+            utils::spawn(clone!(#[weak] win, #[weak] web_view, #[weak] toast_overlay, #[strong] net_session, #[strong] initial_url, async move {
                     let dialog = adw::MessageDialog::new(
                         Some(&win),
                         Some(&gettext("Open this Mini App without your proxy?")),
@@ -1126,9 +1122,7 @@ fn wire_mini_app_window(
 
     // Navigation policy: https only, the app's own origin in the window, other https links
     // in the user's browser, nothing else.
-    web_view.connect_decide_policy(clone!(
-        @weak win, @weak toast_overlay, @strong state, @strong app_origin
-        => @default-return false, move |_, decision, kind| {
+    web_view.connect_decide_policy(clone!(#[weak] win, #[weak] toast_overlay, #[strong] state, #[strong] app_origin, #[upgrade_or] false, move |_, decision, kind| {
             use webkit6::PolicyDecisionType as Kind;
             match kind {
                 Kind::NavigationAction | Kind::NewWindowAction => {
@@ -1185,8 +1179,7 @@ fn wire_mini_app_window(
         true
     });
     // The main frame stays on the app's origin even when a script or redirect tries to leave.
-    web_view.connect_uri_notify(clone!(
-        @weak toast_overlay, @strong app_origin, @strong initial_url => move |view| {
+    web_view.connect_uri_notify(clone!(#[weak] toast_overlay, #[strong] app_origin, #[strong] initial_url, move |view| {
             let Some(current) = view.uri().map(|u| u.to_string()) else {
                 return;
             };
@@ -1203,18 +1196,15 @@ fn wire_mini_app_window(
         }
     ));
 
-    back_button.connect_clicked(clone!(
-        @weak web_view => move |_| {
+    back_button.connect_clicked(clone!(#[weak] web_view, move |_| {
             eval_js(&web_view, &js_receive_event("back_button_pressed", "{}"));
         }
     ));
-    reload_button.connect_clicked(clone!(
-        @weak web_view => move |_| {
+    reload_button.connect_clicked(clone!(#[weak] web_view, move |_| {
             web_view.reload();
         }
     ));
-    expand_button.connect_clicked(clone!(
-        @weak win, @weak web_view, @strong expanded => move |button| {
+    expand_button.connect_clicked(clone!(#[weak] win, #[weak] web_view, #[strong] expanded, move |button| {
             let next_expanded = !expanded.get();
             expanded.set(next_expanded);
             let (width, height) = if next_expanded { (760, 760) } else { (440, 680) };
@@ -1227,9 +1217,7 @@ fn wire_mini_app_window(
             push_viewport_changed(&web_view, width, height, next_expanded);
         }
     ));
-    open_external_button.connect_clicked(clone!(
-        @weak win, @weak web_view, @weak more_popover as popover,
-        @strong initial_url => move |_| {
+    open_external_button.connect_clicked(clone!(#[weak] win, #[weak] web_view, #[weak(rename_to = popover)] more_popover, #[strong] initial_url, move |_| {
             popover.popdown();
             let current = web_view
                 .uri()
@@ -1240,10 +1228,7 @@ fn wire_mini_app_window(
             open_external_link(&win, &url_without_fragment(&current));
         }
     ));
-    copy_url_button.connect_clicked(clone!(
-        @weak win, @weak web_view, @weak toast_overlay,
-        @weak more_popover as popover,
-        @strong initial_url => move |_| {
+    copy_url_button.connect_clicked(clone!(#[weak] win, #[weak] web_view, #[weak] toast_overlay, #[weak(rename_to = popover)] more_popover, #[strong] initial_url, move |_| {
             popover.popdown();
             let current = web_view
                 .uri()
@@ -1254,15 +1239,14 @@ fn wire_mini_app_window(
             add_mini_app_toast(&toast_overlay, &gettext("URL copied"));
         }
     ));
-    main_button.connect_clicked(clone!(
-        @weak web_view => move |_| {
+    main_button.connect_clicked(clone!(#[weak] web_view, move |_| {
             eval_js(&web_view, &js_receive_event("main_button_pressed", "{}"));
         }
     ));
 
     // Close the TDLib launch session when the window goes away; ask first when the
     // Mini App asked for a confirmation (`web_app_setup_closing_behavior`).
-    win.connect_close_request(clone!(@strong state => @default-return glib::Propagation::Proceed, move |window| {
+    win.connect_close_request(clone!(#[strong] state, move |window| {
         if state.confirm_close.get() && !state.force_close.get() {
             if !state.close_prompt_open.replace(true) {
                 let window = window.clone();
@@ -1302,13 +1286,7 @@ fn wire_mini_app_window(
 
     ucm.connect_script_message_received(
         Some("telegramProxy"),
-        clone!(
-            @weak win, @weak web_view, @weak toast_overlay,
-            @weak back_button, @weak main_button_bar, @weak main_button,
-            @weak main_button_label, @strong main_button_provider,
-            @strong expanded, @strong button_text_owned, @strong on_event,
-            @strong state, @strong app_origin
-            => move |_, value| {
+        clone!(#[weak] win, #[weak] web_view, #[weak] toast_overlay, #[weak] back_button, #[weak] main_button_bar, #[weak] main_button, #[weak] main_button_label, #[strong] main_button_provider, #[strong] expanded, #[strong] button_text_owned, #[strong] on_event, #[strong] state, #[strong] app_origin, move |_, value| {
                 // Only the app's own page may talk to the bridge: the handler lives in an
                 // isolated world of the top frame, and the page it came from must still be on
                 // the app's origin.
@@ -1439,7 +1417,7 @@ fn handle_bridge_event(
             if bot_user_id != 0 && !button_text.is_empty() {
                 let button_text = button_text.to_string();
                 let state = state.clone();
-                utils::spawn(clone!(@weak win, @weak toast_overlay => async move {
+                utils::spawn(clone!(#[weak] win, #[weak] toast_overlay, async move {
                     match tdlib::functions::send_web_app_data(
                         bot_user_id,
                         button_text,
@@ -1535,7 +1513,7 @@ fn handle_bridge_event(
                 push_custom_method_error(web_view, &req_id, "No bot is bound to this window");
                 return;
             }
-            utils::spawn(clone!(@weak web_view => async move {
+            utils::spawn(clone!(#[weak] web_view, async move {
                 match tdlib::functions::send_web_app_custom_request(
                     bot_user_id,
                     method,
@@ -1626,7 +1604,7 @@ fn show_popup(
         }
         ids.push((response, button.id.clone()));
     }
-    utils::spawn(clone!(@weak web_view, @strong state => async move {
+    utils::spawn(clone!(#[weak] web_view, #[strong] state, async move {
         let answer = dialog.choose_future().await;
         state.popup_open.set(false);
         let data = match ids.iter().find(|(response, _)| *response == answer.as_str()) {

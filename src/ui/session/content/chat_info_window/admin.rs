@@ -77,7 +77,7 @@ impl ChatInfoWindow {
             .activatable(true)
             .build();
         title_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        title_row.connect_activated(clone!(@weak self as obj => move |_| {
+        title_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             if let Some(current) = obj.chat().cloned() {
                 obj.show_edit_chat_text_dialog(true, current.title());
             }
@@ -101,7 +101,7 @@ impl ChatInfoWindow {
             .build();
         description_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
         let description_for_dialog = current_description.clone();
-        description_row.connect_activated(clone!(@weak self as obj => move |_| {
+        description_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.show_edit_chat_text_dialog(false, description_for_dialog.clone());
         }));
         imp.info_list.append(&description_row);
@@ -132,7 +132,7 @@ impl ChatInfoWindow {
             .activatable(true)
             .build();
         add_member_row.add_suffix(&gtk::Image::from_icon_name("list-add-symbolic"));
-        add_member_row.connect_activated(clone!(@weak self as obj => move |_| {
+        add_member_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.show_add_member_dialog();
         }));
         imp.info_list.append(&add_member_row);
@@ -151,7 +151,7 @@ impl ChatInfoWindow {
 
         combo.connect_notify_local(
             Some("selected"),
-            clone!(@weak self as obj, @weak combo, @strong applying, @strong confirmed, @strong wanted, @strong in_flight => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, #[weak] combo, #[strong] applying, #[strong] confirmed, #[strong] wanted, #[strong] in_flight, move |_, _| {
                 if applying.get() {
                     return;
                 }
@@ -165,7 +165,7 @@ impl ChatInfoWindow {
                     return;
                 }
                 in_flight.set(true);
-                utils::spawn(clone!(@weak obj, @weak combo, @strong applying, @strong confirmed, @strong wanted, @strong in_flight => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] combo, #[strong] applying, #[strong] confirmed, #[strong] wanted, #[strong] in_flight, async move {
                     while wanted.get() != confirmed.get() {
                         let choice = wanted.get();
                         let Some(&seconds) = AUTO_DELETE_SECONDS.get(choice as usize) else {
@@ -207,7 +207,7 @@ impl ChatInfoWindow {
             }),
         );
 
-        utils::spawn(clone!(@weak combo, @strong applying, @strong confirmed, @strong wanted => async move {
+        utils::spawn(clone!(#[weak] combo, #[strong] applying, #[strong] confirmed, #[strong] wanted, async move {
             if let Ok(tdlib::enums::Chat::Chat(current)) =
                 tdlib::functions::get_chat(chat_id, client_id).await
             {
@@ -317,9 +317,7 @@ impl ChatInfoWindow {
                 })
             })
         };
-        save_button.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog => move |_| {
+        save_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |_| {
                 let Some(value) = read_value() else {
                     return;
                 };
@@ -330,7 +328,7 @@ impl ChatInfoWindow {
                     return;
                 }
                 dialog.close();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     let result = if is_title {
                         tdlib::functions::set_chat_title(chat_id, value, client_id).await
                     } else {
@@ -353,7 +351,7 @@ impl ChatInfoWindow {
         ));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -422,10 +420,7 @@ impl ChatInfoWindow {
         toolbar_view.set_content(Some(&form));
         dialog.set_content(Some(&toolbar_view));
 
-        add_button.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak entry_row => move |_| {
+        add_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] entry_row, move |_| {
                 let input = entry_row.text().trim().to_string();
                 if input.is_empty() {
                     obj.imp()
@@ -434,7 +429,7 @@ impl ChatInfoWindow {
                     return;
                 }
                 dialog.close();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     let resolved: Result<i64, String> =
                         if let Ok(numeric_id) = input.trim_start_matches('@').parse::<i64>() {
                             if numeric_id > 0 {
@@ -493,7 +488,7 @@ impl ChatInfoWindow {
         ));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -538,7 +533,7 @@ impl ChatInfoWindow {
                         .activatable(true)
                         .build();
                     topics_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-                    topics_row.connect_activated(clone!(@weak self as obj => move |_| {
+                    topics_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                         obj.confirm_upgrade_basic_group_to_forum();
                     }));
                     imp.info_list.append(&topics_row);
@@ -579,7 +574,7 @@ impl ChatInfoWindow {
                 .activatable(true)
                 .build();
             permissions_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            permissions_row.connect_activated(clone!(@weak self as obj => move |_| {
+            permissions_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.show_member_permissions_dialog();
             }));
             imp.info_list.append(&permissions_row);
@@ -591,7 +586,7 @@ impl ChatInfoWindow {
                     .activatable(true)
                     .build();
                 blocked_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-                blocked_row.connect_activated(clone!(@weak self as obj => move |_| {
+                blocked_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                     obj.show_blocked_members_dialog();
                 }));
                 imp.info_list.append(&blocked_row);
@@ -603,7 +598,7 @@ impl ChatInfoWindow {
                 .activatable(true)
                 .build();
             invites_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            invites_row.connect_activated(clone!(@weak self as obj => move |_| {
+            invites_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.show_invite_links_dialog();
             }));
             imp.info_list.append(&invites_row);
@@ -614,7 +609,7 @@ impl ChatInfoWindow {
                 .activatable(true)
                 .build();
             join_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            join_row.connect_activated(clone!(@weak self as obj => move |_| {
+            join_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.show_join_requests_dialog();
             }));
             imp.info_list.append(&join_row);
@@ -626,7 +621,7 @@ impl ChatInfoWindow {
             .activatable(true)
             .build();
         pinned_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        pinned_row.connect_activated(clone!(@weak self as obj => move |_| {
+        pinned_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.show_pinned_messages_dialog();
         }));
         imp.info_list.append(&pinned_row);
@@ -642,17 +637,12 @@ impl ChatInfoWindow {
         let client_id = chat.session_().client_().id();
         let applying = Rc::new(Cell::new(false));
 
-        row.connect_active_notify(clone!(
-            @weak self as obj,
-            @strong applying => move |switch_row| {
+        row.connect_active_notify(clone!(#[weak(rename_to = obj)] self, #[strong] applying, move |switch_row| {
                 if applying.get() {
                     return;
                 }
                 let desired = switch_row.is_active();
-                utils::spawn(clone!(
-                    @weak obj,
-                    @weak switch_row,
-                    @strong applying => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] switch_row, #[strong] applying, async move {
                         match tdlib::functions::toggle_supergroup_is_forum(
                             supergroup_id,
                             desired,
@@ -708,7 +698,7 @@ impl ChatInfoWindow {
                     return;
                 };
                 let parent_win = obj.transient_for();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::upgrade_basic_group_chat_to_supergroup_chat(
                         chat_id,
                         client_id,
@@ -767,14 +757,14 @@ impl ChatInfoWindow {
 
         combo.connect_notify_local(
             Some("selected"),
-            clone!(@weak self as obj, @weak combo, @strong applying => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, #[weak] combo, #[strong] applying, move |_, _| {
                 if applying.get() {
                     return;
                 }
                 let Some(&seconds) = SLOW_MODE_SECONDS.get(combo.selected() as usize) else {
                     return;
                 };
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::set_chat_slow_mode_delay(chat_id, seconds, client_id)
                         .await
                     {
@@ -917,21 +907,7 @@ impl ChatInfoWindow {
         toast_overlay.set_child(Some(&toolbar_view));
         dialog.set_content(Some(&toast_overlay));
 
-        save_button.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak basic_row,
-            @weak photos_row,
-            @weak videos_row,
-            @weak documents_row,
-            @weak voice_row,
-            @weak polls_row,
-            @weak other_row,
-            @weak previews_row,
-            @weak invite_row,
-            @weak pin_row,
-            @weak info_row,
-            @weak topics_row => move |_| {
+        save_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] basic_row, #[weak] photos_row, #[weak] videos_row, #[weak] documents_row, #[weak] voice_row, #[weak] polls_row, #[weak] other_row, #[weak] previews_row, #[weak] invite_row, #[weak] pin_row, #[weak] info_row, #[weak] topics_row, move |_| {
                 let mut permissions = current.clone();
                 permissions.can_send_basic_messages = basic_row.is_active();
                 permissions.can_send_photos = photos_row.is_active();
@@ -947,7 +923,7 @@ impl ChatInfoWindow {
                 permissions.can_create_topics = topics_row.is_active();
 
                 dialog.close();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::set_chat_permissions(chat_id, permissions, client_id)
                         .await
                     {
@@ -968,8 +944,7 @@ impl ChatInfoWindow {
         ));
 
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(clone!(
-            @weak dialog => @default-return glib::Propagation::Proceed,
+        key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
             move |_, key, _, _| {
                 if key == gdk::Key::Escape {
                     dialog.close();
@@ -1079,15 +1054,7 @@ impl ChatInfoWindow {
         toast_overlay.set_child(Some(&toolbar_view));
         dialog.set_content(Some(&toast_overlay));
 
-        create_button.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak toast_overlay,
-            @weak links_list,
-            @weak name_row,
-            @weak expiry_row,
-            @weak limit_row,
-            @weak approval_row => move |_| {
+        create_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] toast_overlay, #[weak] links_list, #[weak] name_row, #[weak] expiry_row, #[weak] limit_row, #[weak] approval_row, move |_| {
                 let name = name_row.text().trim().to_string();
                 let expiry_seconds = INVITE_EXPIRY_SECONDS
                     .get(expiry_row.selected() as usize)
@@ -1107,11 +1074,7 @@ impl ChatInfoWindow {
                     .clamp(0, 100_000);
                 let creates_join_request = approval_row.is_active();
 
-                utils::spawn(clone!(
-                    @weak obj,
-                    @weak dialog,
-                    @weak toast_overlay,
-                    @weak links_list => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] dialog, #[weak] toast_overlay, #[weak] links_list, async move {
                         match tdlib::functions::create_chat_invite_link(
                             chat_id,
                             name,
@@ -1146,8 +1109,7 @@ impl ChatInfoWindow {
         ));
 
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(clone!(
-            @weak dialog => @default-return glib::Propagation::Proceed,
+        key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
             move |_, key, _, _| {
                 if key == gdk::Key::Escape {
                     dialog.close();
@@ -1170,7 +1132,7 @@ impl ChatInfoWindow {
         client_id: i32,
         dialog: adw::Window,
     ) {
-        utils::spawn(clone!(@weak self as obj, @weak list, @weak dialog => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] list, #[weak] dialog, async move {
             let result = tdlib::functions::get_chat_invite_links(
                 chat_id,
                 me_id,
@@ -1269,7 +1231,7 @@ impl ChatInfoWindow {
 
         let copy_button = icon_only_button("edit-copy-symbolic", &gettext("Copy Link"));
         let url_copy = url.clone();
-        copy_button.connect_clicked(clone!(@weak self as obj => move |button| {
+        copy_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |button| {
             button.clipboard().set_text(&url_copy);
             obj.imp()
                 .toast_overlay
@@ -1279,7 +1241,7 @@ impl ChatInfoWindow {
 
         let qr_button = icon_only_button("view-grid-symbolic", &gettext("QR Code"));
         let url_qr = url.clone();
-        qr_button.connect_clicked(clone!(@weak self as obj => move |_| {
+        qr_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.show_qr_dialog(&url_qr);
         }));
         row.add_suffix(&qr_button);
@@ -1289,9 +1251,7 @@ impl ChatInfoWindow {
             revoke_button.add_css_class("error");
             let url_revoke = url.clone();
             let list_weak = list.downgrade();
-            revoke_button.connect_clicked(clone!(
-                @weak self as obj,
-                @weak dialog => move |_| {
+            revoke_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |_| {
                     let confirm = adw::MessageDialog::builder()
                         .heading(gettext("Revoke Invite Link?"))
                         .body(gettext(
@@ -1310,11 +1270,11 @@ impl ChatInfoWindow {
                     let list_for_reload = list_weak.clone();
                     confirm.choose(
                         gtk::gio::Cancellable::NONE,
-                        clone!(@weak obj, @weak dialog => move |response| {
+                        clone!(#[weak] obj, #[weak] dialog, move |response| {
                             if response != "revoke" {
                                 return;
                             }
-                            utils::spawn(clone!(@weak obj, @weak dialog => async move {
+                            utils::spawn(clone!(#[weak] obj, #[weak] dialog, async move {
                                 match tdlib::functions::revoke_chat_invite_link(
                                     chat_id,
                                     url_for_revoke,
@@ -1433,14 +1393,8 @@ impl ChatInfoWindow {
         dialog.set_content(Some(&toast_overlay));
 
         for (button, approve) in [(&approve_all_button, true), (&decline_all_button, false)] {
-            button.connect_clicked(clone!(
-                @weak self as obj,
-                @weak toast_overlay,
-                @weak requests_list => move |_| {
-                    utils::spawn(clone!(
-                        @weak obj,
-                        @weak toast_overlay,
-                        @weak requests_list => async move {
+            button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] toast_overlay, #[weak] requests_list, move |_| {
+                    utils::spawn(clone!(#[weak] obj, #[weak] toast_overlay, #[weak] requests_list, async move {
                             match tdlib::functions::process_chat_join_requests(
                                 chat_id,
                                 String::new(),
@@ -1476,8 +1430,7 @@ impl ChatInfoWindow {
         }
 
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(clone!(
-            @weak dialog => @default-return glib::Propagation::Proceed,
+        key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
             move |_, key, _, _| {
                 if key == gdk::Key::Escape {
                     dialog.close();
@@ -1502,7 +1455,7 @@ impl ChatInfoWindow {
         let Some(session) = self.chat().map(|chat| chat.session_()) else {
             return;
         };
-        utils::spawn(clone!(@weak list, @strong session, @weak toast_overlay => async move {
+        utils::spawn(clone!(#[weak] list, #[strong] session, #[weak] toast_overlay, async move {
             let result = tdlib::functions::get_chat_join_requests(
                 chat_id,
                 String::new(),
@@ -1603,8 +1556,7 @@ impl ChatInfoWindow {
         dialog.set_content(Some(&toast_overlay));
 
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(clone!(
-            @weak dialog => @default-return glib::Propagation::Proceed,
+        key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
             move |_, key, _, _| {
                 if key == gdk::Key::Escape {
                     dialog.close();
@@ -1616,12 +1568,7 @@ impl ChatInfoWindow {
         dialog.add_controller(key_controller);
         dialog.present();
 
-        utils::spawn(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak toast_overlay,
-            @weak pinned_list,
-            @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] toast_overlay, #[weak] pinned_list, #[weak] chat, async move {
                 let result = tdlib::functions::search_chat_messages(
                     chat_id,
                     None,
@@ -1674,14 +1621,8 @@ impl ChatInfoWindow {
                             unpin_button.add_css_class("flat");
                             unpin_button.add_css_class("pill");
                             unpin_button.set_valign(gtk::Align::Center);
-                            unpin_button.connect_clicked(clone!(
-                                @weak pinned_list,
-                                @weak toast_overlay,
-                                @weak row => move |_| {
-                                    utils::spawn(clone!(
-                                        @weak pinned_list,
-                                        @weak toast_overlay,
-                                        @weak row => async move {
+                            unpin_button.connect_clicked(clone!(#[weak] pinned_list, #[weak] toast_overlay, #[weak] row, move |_| {
+                                    utils::spawn(clone!(#[weak] pinned_list, #[weak] toast_overlay, #[weak] row, async move {
                                             match tdlib::functions::unpin_chat_message(
                                                 chat_id,
                                                 msg_id,
@@ -1711,9 +1652,7 @@ impl ChatInfoWindow {
                             row.add_suffix(&unpin_button);
 
                             let chat_for_jump = chat.clone();
-                            row.connect_activated(clone!(
-                                @weak obj,
-                                @weak dialog => move |_| {
+                            row.connect_activated(clone!(#[weak] obj, #[weak] dialog, move |_| {
                                     let parent_win = obj.transient_for();
                                     dialog.close();
                                     obj.close();
@@ -1783,7 +1722,7 @@ impl ChatInfoWindow {
             rights_button.add_css_class("flat");
             rights_button.set_halign(gtk::Align::Fill);
             let rights_name = name.clone();
-            rights_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            rights_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 obj.show_admin_rights_dialog(user_id, &rights_name, current_rights.clone());
             }));
@@ -1795,7 +1734,7 @@ impl ChatInfoWindow {
             demote_button.add_css_class("flat");
             demote_button.set_halign(gtk::Align::Fill);
             let demote_name = name.clone();
-            demote_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            demote_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 obj.confirm_role_change(user_id, &demote_name, true);
             }));
@@ -1807,7 +1746,7 @@ impl ChatInfoWindow {
             restrict_button.add_css_class("flat");
             restrict_button.set_halign(gtk::Align::Fill);
             let restrict_name = name.clone();
-            restrict_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            restrict_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 obj.show_restrict_member_dialog(user_id, &restrict_name);
             }));
@@ -1819,7 +1758,7 @@ impl ChatInfoWindow {
             ban_button.add_css_class("flat");
             ban_button.add_css_class("error");
             ban_button.set_halign(gtk::Align::Fill);
-            ban_button.connect_clicked(clone!(@weak self as obj, @weak popover, @weak row => move |_| {
+            ban_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, #[weak] row, move |_| {
                 popover.popdown();
                 obj.show_ban_member_dialog(user_id, &row);
             }));
@@ -1858,7 +1797,7 @@ impl ChatInfoWindow {
             &body,
             &label,
             demote,
-            clone!(@weak self as obj => move || {
+            clone!(#[weak(rename_to = obj)] self, move || {
                 let status = if demote {
                     tdlib::enums::ChatMemberStatus::Member(tdlib::types::ChatMemberStatusMember {
                         member_until_date: 0,
@@ -1946,7 +1885,7 @@ impl ChatInfoWindow {
         toolbar_view.set_content(Some(&scroll));
         dialog.set_content(Some(&toolbar_view));
 
-        save_button.connect_clicked(clone!(@weak self as obj, @weak dialog => move |_| {
+        save_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |_| {
             let mut rights = base.clone();
             for (right, row) in &switches {
                 set_admin_right(&mut rights, *right, row.is_active());
@@ -1968,7 +1907,7 @@ impl ChatInfoWindow {
         }));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -1999,7 +1938,7 @@ impl ChatInfoWindow {
         let duration = gtk::DropDown::from_strings(&label_refs);
         dialog.set_extra_child(Some(&duration));
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if dialog.choose_future(&obj).await != "restrict" || crate::ui::app_is_locked() {
                 return;
             }
@@ -2038,7 +1977,7 @@ impl ChatInfoWindow {
         let row_weak = row.downgrade();
         dialog.choose(
             gtk::gio::Cancellable::NONE,
-            clone!(@weak self as obj => move |response| {
+            clone!(#[weak(rename_to = obj)] self, move |response| {
                 if response != "ban" {
                     return;
                 }
@@ -2068,7 +2007,7 @@ impl ChatInfoWindow {
             user_id,
         });
 
-        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             match tdlib::functions::set_chat_member_status(chat_id, member_id, status, client_id)
                 .await
             {
@@ -2171,13 +2110,7 @@ impl ChatInfoWindow {
 
         // (offset of the next page, generation to drop outdated answers)
         let state = Rc::new(Cell::new((0i32, 0u64)));
-        let load: Rc<dyn Fn(bool)> = Rc::new(clone!(
-            @weak self as obj,
-            @weak list,
-            @weak more_button,
-            @weak toast_overlay,
-            @weak restricted_toggle,
-            @strong state => move |reset: bool| {
+        let load: Rc<dyn Fn(bool)> = Rc::new(clone!(#[weak(rename_to = obj)] self, #[weak] list, #[weak] more_button, #[weak] toast_overlay, #[weak] restricted_toggle, #[strong] state, move |reset: bool| {
                 let (mut offset, mut seq) = state.get();
                 if reset {
                     offset = 0;
@@ -2195,7 +2128,7 @@ impl ChatInfoWindow {
                     )
                 };
                 let state = state.clone();
-                utils::spawn(clone!(@weak obj, @weak list, @weak more_button, @weak toast_overlay => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] list, #[weak] more_button, #[weak] toast_overlay, async move {
                     let result = tdlib::functions::get_supergroup_members(
                         supergroup_id,
                         Some(filter),
@@ -2260,11 +2193,11 @@ impl ChatInfoWindow {
                         release.add_css_class("flat");
                         let status = released_status(&member.status);
                         let user_id = u.user_id;
-                        release.connect_clicked(clone!(@weak obj, @weak row, @weak list => move |button| {
+                        release.connect_clicked(clone!(#[weak] obj, #[weak] row, #[weak] list, move |button| {
                             button.set_sensitive(false);
                             let Some(chat) = obj.chat().cloned() else { return; };
                             let status = status.clone();
-                            utils::spawn(clone!(@weak obj, @weak row, @weak list, @weak button => async move {
+                            utils::spawn(clone!(#[weak] obj, #[weak] row, #[weak] list, #[weak] button, async move {
                                 let member_id = tdlib::enums::MessageSender::User(
                                     tdlib::types::MessageSenderUser { user_id },
                                 );
@@ -2300,7 +2233,7 @@ impl ChatInfoWindow {
         load(true);
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -2642,7 +2575,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
         .build();
     slow_row.connect_notify_local(
         Some("selected"),
-        clone!(@weak toast_overlay, @weak slow_row => move |_, _| {
+        clone!(#[weak] toast_overlay, #[weak] slow_row, move |_, _| {
             let seconds = SLOW_MODE_SECONDS
                 .get(slow_row.selected() as usize)
                 .copied()
@@ -2702,7 +2635,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
 
         let copy_button = icon_only_button("edit-copy-symbolic", &gettext("Copy Link"));
         let url_copy = url.to_string();
-        copy_button.connect_clicked(clone!(@weak toast_overlay => move |button| {
+        copy_button.connect_clicked(clone!(#[weak] toast_overlay, move |button| {
             button.clipboard().set_text(&url_copy);
             toast_overlay.add_toast(adw::Toast::new(&gettext("Copied invite link")));
         }));
@@ -2710,7 +2643,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
 
         let qr_button = icon_only_button("view-grid-symbolic", &gettext("QR Code"));
         let url_qr = url.to_string();
-        qr_button.connect_clicked(clone!(@weak window, @weak toast_overlay => move |_| {
+        qr_button.connect_clicked(clone!(#[weak] window, #[weak] toast_overlay, move |_| {
             show_demo_qr_dialog(window.upcast_ref(), &url_qr, &toast_overlay);
         }));
         row.add_suffix(&qr_button);
@@ -2769,10 +2702,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
                 button.add_css_class("destructive-action");
             }
             button.set_valign(gtk::Align::Center);
-            button.connect_clicked(clone!(
-                @weak join_list,
-                @weak toast_overlay,
-                @weak row => move |_| {
+            button.connect_clicked(clone!(#[weak] join_list, #[weak] toast_overlay, #[weak] row, move |_| {
                     join_list.remove(&row);
                     toast_overlay.add_toast(adw::Toast::new(&if approve {
                         gettext("Demo: join request approved")
@@ -2789,7 +2719,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
     content.append(&join_group);
 
     for (button, approve) in [(&approve_all_button, true), (&decline_all_button, false)] {
-        button.connect_clicked(clone!(@weak join_list, @weak toast_overlay => move |_| {
+        button.connect_clicked(clone!(#[weak] join_list, #[weak] toast_overlay, move |_| {
             while let Some(child) = join_list.first_child() {
                 if let Some(row) = child.downcast_ref::<gtk::ListBoxRow>() {
                     join_list.remove(row);
@@ -2827,10 +2757,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
         unpin_button.add_css_class("flat");
         unpin_button.add_css_class("pill");
         unpin_button.set_valign(gtk::Align::Center);
-        unpin_button.connect_clicked(clone!(
-            @weak pinned_list,
-            @weak toast_overlay,
-            @weak row => move |_| {
+        unpin_button.connect_clicked(clone!(#[weak] pinned_list, #[weak] toast_overlay, #[weak] row, move |_| {
                 pinned_list.remove(&row);
                 toast_overlay.add_toast(adw::Toast::new(&gettext("Demo: message unpinned")));
             }
@@ -2851,8 +2778,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
     window.set_content(Some(&toast_overlay));
 
     let key_controller = gtk::EventControllerKey::new();
-    key_controller.connect_key_pressed(clone!(
-        @weak window => @default-return glib::Propagation::Proceed,
+    key_controller.connect_key_pressed(clone!(#[weak] window, #[upgrade_or] glib::Propagation::Proceed,
         move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 window.close();

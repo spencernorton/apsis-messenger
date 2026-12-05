@@ -44,11 +44,11 @@ impl ChatActionBar {
 
         glib::timeout_add_local_once(
             std::time::Duration::from_millis(320),
-            clone!(@weak self as obj, @weak session => move || {
+            clone!(#[weak(rename_to = obj)] self, #[weak] session, move || {
                 if obj.imp().inline_query_seq.get() != seq {
                     return;
                 }
-                utils::spawn(clone!(@weak obj, @weak session => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] session, async move {
                     let Ok(tdlib::enums::Chat::Chat(bot_chat)) =
                         tdlib::functions::search_public_chat(bot_uname.clone(), client_id).await
                     else {
@@ -110,7 +110,7 @@ impl ChatActionBar {
                         let pill = gtk::Button::with_label(&short);
                         pill.add_css_class("pill");
                         pill.set_tooltip_text(Some(&label_txt));
-                        pill.connect_clicked(clone!(@weak obj => move |pill| {
+                        pill.connect_clicked(clone!(#[weak] obj, move |pill| {
                             let rid = res_id.clone();
                             let thread_id = obj.imp().active_thread_id.get();
                             let reply_id = obj.imp().state.get().replying();
@@ -118,7 +118,7 @@ impl ChatActionBar {
                             let composer_gen = obj.imp().composer_gen.get();
                             // One send per click; the composer stays as it is until it went out.
                             pill.set_sensitive(false);
-                            utils::spawn(clone!(@weak obj, @weak pill => async move {
+                            utils::spawn(clone!(#[weak] obj, #[weak] pill, async move {
                                 let result = tdlib::functions::send_inline_query_result_message(
                                     chat_id,
                                     utils::send_topic(thread_id, &reply_to),
@@ -347,7 +347,7 @@ pub(super) fn build_create_poll_window(
 
     let entries_quiz = opt_entries.clone();
     quiz_switch.connect_active_notify(
-        clone!(@weak correct_row, @weak explain_entry, @weak multi_row, @weak correct_spin => move |sw| {
+        clone!(#[weak] correct_row, #[weak] explain_entry, #[weak] multi_row, #[weak] correct_spin, move |sw| {
             let on = sw.is_active();
             correct_row.set_visible(on);
             explain_entry.set_visible(on);
@@ -360,7 +360,7 @@ pub(super) fn build_create_poll_window(
     );
 
     let entries_add = opt_entries.clone();
-    add_opt_btn.connect_clicked(clone!(@weak opt_group, @weak correct_spin => move |btn| {
+    add_opt_btn.connect_clicked(clone!(#[weak] opt_group, #[weak] correct_spin, move |btn| {
         let mut vec = entries_add.borrow_mut();
         if vec.len() >= 10 {
             btn.set_sensitive(false);
@@ -401,17 +401,7 @@ pub(super) fn build_create_poll_window(
     toast_overlay.set_child(Some(&tv));
     dialog.set_content(Some(&toast_overlay));
     let entries_submit = opt_entries;
-    create_btn.connect_clicked(clone!(
-        @weak dialog,
-        @weak toast_overlay,
-        @weak q_entry,
-        @weak anon_switch,
-        @weak multi_switch,
-        @weak quiz_switch,
-        @weak correct_spin,
-        @weak explain_entry,
-        @strong on_create
-    => move |_| {
+    create_btn.connect_clicked(clone!(#[weak] dialog, #[weak] toast_overlay, #[weak] q_entry, #[weak] anon_switch, #[weak] multi_switch, #[weak] quiz_switch, #[weak] correct_spin, #[weak] explain_entry, #[strong] on_create, move |_| {
         let question = q_entry.text().trim().to_string();
         let options: Vec<String> = entries_submit
             .borrow()
@@ -481,7 +471,7 @@ pub(super) fn build_create_poll_window(
     }));
 
     let key_ctrl = gtk::EventControllerKey::new();
-    key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+    key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
         if key == gtk::gdk::Key::Escape {
             dialog.close();
             return glib::Propagation::Stop;
@@ -685,7 +675,7 @@ impl ChatActionBar {
         group.add(&live_row);
         vbox.append(&group);
 
-        paste_row.connect_changed(clone!(@weak lat_row, @weak lon_row => move |entry| {
+        paste_row.connect_changed(clone!(#[weak] lat_row, #[weak] lon_row, move |entry| {
             if let Some((lat, lon)) = parse_coordinates_from_text(&entry.text()) {
                 lat_row.set_text(&format!("{lat:.6}"));
                 lon_row.set_text(&format!("{lon:.6}"));
@@ -697,7 +687,7 @@ impl ChatActionBar {
         let thread_id = self.active_thread_id();
         let reply_to = self.current_reply_to();
 
-        send_btn.connect_clicked(clone!(@weak self as obj, @weak dialog, @weak lat_row, @weak lon_row, @weak live_row => move |_| {
+        send_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] lat_row, #[weak] lon_row, #[weak] live_row, move |_| {
             let Ok(lat) = lat_row.text().trim().parse::<f64>() else {
                 utils::show_toast(&obj, gettext("Enter a valid latitude (−90 to 90)"));
                 return;
@@ -738,7 +728,7 @@ impl ChatActionBar {
                 )
             };
             let reply_to = reply_to.clone();
-            utils::spawn(clone!(@weak obj, @weak dialog => async move {
+            utils::spawn(clone!(#[weak] obj, #[weak] dialog, async move {
                 match tdlib::functions::send_message(chat_id, utils::send_topic(thread_id, &reply_to), reply_to, None, content, client_id).await {
                     Ok(_) => {
                         obj.reset();
@@ -886,7 +876,7 @@ impl ChatActionBar {
                         .activatable(true)
                         .build();
                     let body_clone = snip.body.clone();
-                    row.connect_activated(clone!(@weak host, @weak dlg => move |_| {
+                    row.connect_activated(clone!(#[weak] host, #[weak] dlg, move |_| {
                         host.prefill_text(&body_clone);
                         dlg.close();
                     }));
@@ -894,7 +884,7 @@ impl ChatActionBar {
                     del_btn.add_css_class("flat");
                     del_btn.set_valign(gtk::Align::Center);
                     let trig = snip.trigger.clone();
-                    del_btn.connect_clicked(clone!(@weak list, @weak row => move |_| {
+                    del_btn.connect_clicked(clone!(#[weak] list, #[weak] row, move |_| {
                         if crate::snippets::delete_snippet(&trig).is_ok() {
                             list.remove(&row);
                         }
@@ -907,7 +897,7 @@ impl ChatActionBar {
         rebuild();
 
         let rebuild_cb = rebuild.clone();
-        save_btn.connect_clicked(clone!(@weak self as obj, @weak trigger_row, @weak title_row, @weak body_row => move |_| {
+        save_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] trigger_row, #[weak] title_row, #[weak] body_row, move |_| {
             match crate::snippets::upsert_snippet(&trigger_row.text(), &title_row.text(), &body_row.text()) {
                 Ok(_) => {
                     trigger_row.set_text("");
@@ -935,7 +925,7 @@ impl ChatActionBar {
         let session = chat.session_();
         let client_id = session.client_().id();
 
-        utils::spawn(clone!(@weak self as obj, @weak parent, @weak session => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] parent, #[weak] session, async move {
             let senders = match tdlib::functions::get_chat_available_message_senders(chat_id, client_id).await {
                 Ok(tdlib::enums::ChatMessageSenders::ChatMessageSenders(s)) => s.senders,
                 Err(e) => {
@@ -992,10 +982,10 @@ impl ChatActionBar {
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
                 let chosen = sender.clone();
                 let chosen_title = title.clone();
-                row.connect_activated(clone!(@weak obj, @weak dialog => move |_| {
+                row.connect_activated(clone!(#[weak] obj, #[weak] dialog, move |_| {
                     let chosen = chosen.clone();
                     let chosen_title = chosen_title.clone();
-                    utils::spawn(clone!(@weak obj, @weak dialog => async move {
+                    utils::spawn(clone!(#[weak] obj, #[weak] dialog, async move {
                         match tdlib::functions::set_chat_message_sender(chat_id, chosen, client_id).await {
                             Ok(()) => {
                                 utils::show_toast(&obj, format!("Now sending as {chosen_title}"));
@@ -1031,7 +1021,7 @@ impl ChatActionBar {
         let on_create: std::rc::Rc<dyn Fn(tdlib::enums::InputMessageContent)> =
             std::rc::Rc::new(move |content| {
                 if let Some(obj) = obj_weak.upgrade() {
-                    utils::spawn(clone!(@weak obj => async move {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         obj.send_input_content(content, None).await;
                     }));
                 }

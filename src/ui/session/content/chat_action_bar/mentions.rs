@@ -25,14 +25,14 @@ impl ChatActionBar {
         entry.connect_closure(
             "mention-query-changed",
             false,
-            glib::closure_local!(@watch self as obj => move |_: ui::MessageEntry, active: bool, query: String| {
+            glib::closure_local!(#[watch(rename_to = obj)] self, move |_: ui::MessageEntry, active: bool, query: String| {
                 obj.on_mention_query(active.then_some(query));
             }),
         );
         entry.connect_closure(
             "completion-key",
             false,
-            glib::closure_local!(@watch self as obj => move |_: ui::MessageEntry, keyval: u32| -> bool {
+            glib::closure_local!(#[watch(rename_to = obj)] self, move |_: ui::MessageEntry, keyval: u32| -> bool {
                 // SAFETY: the keyval comes from a GDK key event.
                 obj.mention_key(unsafe { gdk::Key::from_glib(keyval) })
             }),
@@ -76,11 +76,11 @@ impl ChatActionBar {
         };
         glib::timeout_add_local_once(
             MENTION_SEARCH_DELAY,
-            clone!(@weak self as obj, @weak chat => move || {
+            clone!(#[weak(rename_to = obj)] self, #[weak] chat, move || {
                 if obj.imp().mention_seq.get() != seq {
                     return;
                 }
-                utils::spawn(clone!(@weak obj, @weak chat => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] chat, async move {
                     let candidates = search_members(&chat, query).await;
                     if obj.imp().mention_seq.get() == seq && obj.chat().as_ref() == Some(&chat) {
                         obj.show_mentions(candidates);
@@ -123,7 +123,7 @@ impl ChatActionBar {
                 .css_classes(["mention-popover"])
                 .build();
             popover.set_parent(&entry);
-            list.connect_row_activated(clone!(@weak self as obj => move |_, row| {
+            list.connect_row_activated(clone!(#[weak(rename_to = obj)] self, move |_, row| {
                 obj.insert_mention(row.index());
             }));
             imp.mention_popover

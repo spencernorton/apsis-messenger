@@ -256,7 +256,7 @@ impl ChatInfoWindow {
                     else {
                         return;
                     };
-                    utils::spawn(clone!(@weak win => async move {
+                    utils::spawn(clone!(#[weak] win, async move {
                         let _ = tdlib::functions::create_private_chat(
                             user_id, false, client_id,
                         )
@@ -334,7 +334,7 @@ impl ChatInfoWindow {
         let chat_id = chat.id();
         let session = chat.session_();
         let client_id = session.client_().id();
-        utils::spawn(clone!(@weak self as obj, @weak session => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] session, async move {
             if let Ok(tdlib::enums::ChatActiveStories::ChatActiveStories(active)) =
                 tdlib::functions::get_chat_active_stories(chat_id, client_id).await
             {
@@ -351,7 +351,7 @@ impl ChatInfoWindow {
                         .build();
                     btn.add_css_class("suggested-action");
                     btn.add_css_class("pill");
-                    btn.connect_clicked(clone!(@weak obj, @weak session => move |_| {
+                    btn.connect_clicked(clone!(#[weak] obj, #[weak] session, move |_| {
                         let parent = obj.upcast_ref::<gtk::Window>();
                         ui::stories_window::present_stories_viewer(Some(parent), &session, Some(chat_id));
                     }));
@@ -414,7 +414,7 @@ impl ChatInfoWindow {
         if let Some(chat) = self.chat() {
             let client_id = chat.session_().client_().id();
             let user_id = user.id();
-            utils::spawn(clone!(@weak self as obj => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                 if let Ok(tdlib::enums::UserFullInfo::UserFullInfo(full)) =
                     tdlib::functions::get_user_full_info(user_id, client_id).await
                 {
@@ -455,7 +455,7 @@ impl ChatInfoWindow {
 
         self.update_info_list_visibility();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let result = tdlib::functions::get_basic_group_full_info(basic_group_id, client_id).await;
             match result {
                 Ok(tdlib::enums::BasicGroupFullInfo::BasicGroupFullInfo(full_info)) => {
@@ -512,7 +512,7 @@ impl ChatInfoWindow {
 
         self.update_info_list_visibility();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(tdlib::enums::SupergroupFullInfo::SupergroupFullInfo(full_info)) =
                 tdlib::functions::get_supergroup_full_info(supergroup_id, client_id).await
             {
@@ -549,12 +549,12 @@ impl ChatInfoWindow {
         if !imp.members.borrow().wired {
             imp.members.borrow_mut().wired = true;
             imp.members_search_entry
-                .connect_search_changed(clone!(@weak self as obj => move |entry| {
+                .connect_search_changed(clone!(#[weak(rename_to = obj)] self, move |entry| {
                     obj.imp().members.borrow_mut().query = entry.text().trim().to_string();
                     obj.reload_members();
                 }));
             imp.members_more_button
-                .connect_clicked(clone!(@weak self as obj => move |_| {
+                .connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                     obj.load_more_members();
                 }));
         }
@@ -593,7 +593,7 @@ impl ChatInfoWindow {
         let client_id = chat.session_().client_().id();
         imp.members_more_button.set_sensitive(false);
 
-        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             let page: Result<Vec<tdlib::types::ChatMember>, String> = match source {
                 MemberSource::BasicGroup(all) => {
                     let session = chat.session_();
@@ -710,11 +710,11 @@ impl ChatInfoWindow {
                 .build();
             let user_id = u.user_id;
             let client_id = session.client_().id();
-            row.connect_activated(clone!(@weak self as obj => move |_| {
+            row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                 let parent_win = obj.transient_for();
                 obj.close();
                 if let Some(win) = parent_win.and_downcast::<ui::Window>() {
-                    utils::spawn(clone!(@weak win => async move {
+                    utils::spawn(clone!(#[weak] win, async move {
                         let _ = tdlib::functions::create_private_chat(user_id, false, client_id).await;
                         win.select_chat(client_id, user_id);
                     }));
@@ -742,7 +742,7 @@ impl ChatInfoWindow {
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("view-grid-symbolic"));
         let url_owned = link_url.to_string();
-        row.connect_activated(clone!(@weak self as obj => move |_| {
+        row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.show_qr_dialog(&url_owned);
         }));
         self.imp().info_list.append(&row);
@@ -760,7 +760,7 @@ impl ChatInfoWindow {
             .activatable(true)
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("mail-send-symbolic"));
-        row.connect_activated(clone!(@weak self as obj => move |_| {
+        row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             let Some(chat) = obj.chat() else {
                 return;
             };
@@ -768,7 +768,7 @@ impl ChatInfoWindow {
             let parent_win = obj.transient_for();
             obj.close();
             if let Some(win) = parent_win.and_downcast::<ui::Window>() {
-                utils::spawn(clone!(@weak win => async move {
+                utils::spawn(clone!(#[weak] win, async move {
                     let _ = tdlib::functions::create_private_chat(user_id, false, client_id).await;
                     win.select_chat(client_id, user_id);
                 }));
@@ -784,7 +784,7 @@ impl ChatInfoWindow {
             .activatable(true)
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("call-start-symbolic"));
-        row.connect_activated(clone!(@weak self as obj => move |_| {
+        row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             let Some(chat) = obj.chat() else {
                 return;
             };
@@ -804,7 +804,7 @@ impl ChatInfoWindow {
             .activatable(true)
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("camera-video-symbolic"));
-        row.connect_activated(clone!(@weak self as obj => move |_| {
+        row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             let Some(chat) = obj.chat() else {
                 return;
             };
@@ -824,13 +824,13 @@ impl ChatInfoWindow {
             .activatable(true)
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("dialog-password-symbolic"));
-        row.connect_activated(clone!(@weak self as obj => move |_| {
+        row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
             let Some(chat) = obj.chat().cloned() else {
                 return;
             };
             let client_id = chat.session_().client_().id();
             let parent_win = obj.transient_for();
-            utils::spawn(clone!(@weak obj => async move {
+            utils::spawn(clone!(#[weak] obj, async move {
                 match tdlib::functions::create_new_secret_chat(user_id, client_id).await {
                     Ok(tdlib::enums::Chat::Chat(new_chat)) => {
                         let new_chat_id = new_chat.id;
@@ -896,7 +896,7 @@ impl ChatInfoWindow {
         empty_text: &str,
     ) {
         let empty_str = empty_text.to_string();
-        utils::spawn(clone!(@weak self as obj, @weak list_box => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] list_box, async move {
             let Ok(tdlib::enums::FoundChatMessages::FoundChatMessages(found)) =
                 tdlib::functions::search_chat_messages(
                     chat_id,
@@ -945,7 +945,7 @@ impl ChatInfoWindow {
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 
                 let chat_clone = chat.clone();
-                row.connect_activated(clone!(@weak obj => move |_| {
+                row.connect_activated(clone!(#[weak] obj, move |_| {
                     let parent_win = obj.transient_for();
                     obj.close();
                     if let Some(win) = parent_win.and_downcast::<ui::Window>() {
@@ -966,7 +966,7 @@ impl ChatInfoWindow {
                     .build();
                 more_row.add_suffix(&gtk::Image::from_icon_name("view-more-symbolic"));
                 let empty_for_next = empty_str.clone();
-                more_row.connect_activated(clone!(@weak obj, @weak list_box => move |row| {
+                more_row.connect_activated(clone!(#[weak] obj, #[weak] list_box, move |row| {
                     list_box.remove(row);
                     obj.load_filtered_messages(
                         chat_id,
@@ -991,7 +991,7 @@ impl ChatInfoWindow {
         let copy_val = raw_value.to_string();
         action_row.set_activatable(true);
         action_row.add_suffix(&gtk::Image::from_icon_name("edit-copy-symbolic"));
-        action_row.connect_activated(clone!(@weak self as obj => move |action_row| {
+        action_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |action_row| {
             action_row.clipboard().set_text(&copy_val);
 
             let toast = adw::Toast::new(&gettext("Copied to clipboard"));
@@ -1155,14 +1155,8 @@ pub(super) fn append_join_request_row(
             button.add_css_class("destructive-action");
         }
         button.set_valign(gtk::Align::Center);
-        button.connect_clicked(clone!(
-            @weak list,
-            @weak toast_overlay,
-            @weak row => move |_| {
-                utils::spawn(clone!(
-                    @weak list,
-                    @weak toast_overlay,
-                    @weak row => async move {
+        button.connect_clicked(clone!(#[weak] list, #[weak] toast_overlay, #[weak] row, move |_| {
+                utils::spawn(clone!(#[weak] list, #[weak] toast_overlay, #[weak] row, async move {
                         match tdlib::functions::process_chat_join_request(
                             chat_id,
                             user_id,

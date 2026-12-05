@@ -124,7 +124,7 @@ mod imp {
             let (chat_id, message_id) = (message.chat_().id(), message.id());
             let client_id = message.chat_().session_().client_().id();
             let obj = self.obj().clone();
-            utils::spawn(clone!(@weak obj => async move {
+            utils::spawn(clone!(#[weak] obj, async move {
                 // An error means this emoji has no effect: the replay above is all there is.
                 if let Ok(tdlib::enums::Sticker::Sticker(effect)) =
                     tdlib::functions::click_animated_emoji_message(chat_id, message_id, client_id)
@@ -214,7 +214,7 @@ impl ui::MessageBaseExt for MessageSticker {
             let id = message.connect_local(
                 "animated-emoji-clicked",
                 false,
-                clone!(@weak self as obj => @default-return None, move |args| {
+                clone!(#[weak(rename_to = obj)] self, #[upgrade_or] None, move |args| {
                     if let Ok(effect) = args[1].get::<model::BoxedSticker>() {
                         obj.play_effect(effect.0);
                     }

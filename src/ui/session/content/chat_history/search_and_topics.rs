@@ -56,7 +56,7 @@ impl ChatHistory {
         if imp.model.borrow().as_ref().is_some_and(|m| m.thread_filter() == model::PENDING_TOPIC) {
             glib::timeout_add_local_once(
                 std::time::Duration::from_secs(3),
-                clone!(@weak self as obj => move || {
+                clone!(#[weak(rename_to = obj)] self, move || {
                     let imp = obj.imp();
                     let pending = imp.model.borrow().as_ref().is_some_and(|m| m.thread_filter() == model::PENDING_TOPIC);
                     if imp.topics_seq.get() == seq && pending {
@@ -72,7 +72,7 @@ impl ChatHistory {
         let session = chat.session_();
         let client_id = session.client_().id();
 
-        utils::spawn(clone!(@weak self as obj, @weak session, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] session, #[weak] chat, async move {
             // All pages; 500 topics is a guard against a reply that never ends.
             let mut topics = Vec::new();
             let mut failed = false;
@@ -112,7 +112,7 @@ impl ChatHistory {
                 if let Some(delay) = TOPICS_RETRY_DELAYS.get(attempt) {
                     glib::timeout_add_local_once(
                         *delay,
-                        clone!(@weak obj, @weak chat => move || {
+                        clone!(#[weak] obj, #[weak] chat, move || {
                             if obj.imp().topics_seq.get() == seq && obj.chat().as_ref() == Some(&chat) {
                                 obj.fetch_forum_topics(&chat, attempt + 1);
                             }
@@ -289,7 +289,7 @@ impl ChatHistory {
                 tbtn.set_group(Some(first));
             }
             let rclick_name = topic_name.clone();
-            tbtn.connect_toggled(clone!(@weak self as obj => move |btn| {
+            tbtn.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |btn| {
                 if btn.is_active() {
                     obj.set_active_topic(
                         tid,
@@ -302,7 +302,7 @@ impl ChatHistory {
             // Right-clicking any topic pill opens a cursor-anchored context menu directly
             // on that topic (New Topic, Rename, Pin/Unpin, Close/Reopen, Delete).
             let right_click = gtk::GestureClick::builder().button(3).build();
-            right_click.connect_released(clone!(@weak self as obj, @weak tbtn => move |gesture, _, x, y| {
+            right_click.connect_released(clone!(#[weak(rename_to = obj)] self, #[weak] tbtn, move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 obj.show_topic_context_menu(
                     &tbtn,
@@ -513,7 +513,7 @@ impl ChatHistory {
             model.set_thread_filter(thread_id);
             imp.is_loading_messages.set(true);
             let gate = self.close_view_gate();
-            utils::spawn(clone!(@weak self as obj, @weak model => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, async move {
                 let _gate = gate;
                 if thread_id == 0 {
                     // The whole chat must be one unbroken stretch, but the cache holds topic pages.
@@ -752,7 +752,7 @@ impl ChatHistory {
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let res = tdlib::functions::search_chat_messages(
                 chat_id,
                 None,
@@ -822,7 +822,7 @@ impl ChatHistory {
                 let chat_id = chat.id();
                 let client_id = chat.session_().client_().id();
 
-                utils::spawn(clone!(@weak self as obj => async move {
+                utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                     let res = tdlib::functions::search_chat_messages(
                         chat_id,
                         None,
@@ -958,7 +958,7 @@ impl ChatHistory {
         };
 
         let new_btn = make_item("list-add-symbolic", &gettext("New Topic…"), false);
-        new_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+        new_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
             popover.popdown();
             obj.show_new_topic_dialog();
         }));
@@ -969,7 +969,7 @@ impl ChatHistory {
 
             let rename_btn = make_item("document-edit-symbolic", &gettext("Rename Topic…"), false);
             let rename_name = name.clone();
-            rename_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            rename_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 obj.show_rename_topic_dialog_for(tid, rename_name.clone());
             }));
@@ -985,7 +985,7 @@ impl ChatHistory {
                     },
                     false,
                 );
-                pin_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+                pin_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                     popover.popdown();
                     obj.toggle_topic_pinned_for(tid, is_pinned);
                 }));
@@ -1005,7 +1005,7 @@ impl ChatHistory {
                 },
                 false,
             );
-            close_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            close_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 obj.toggle_topic_closed_for(tid, is_closed);
             }));
@@ -1015,7 +1015,7 @@ impl ChatHistory {
                 menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
                 let del_btn = make_item("user-trash-symbolic", &gettext("Delete Topic…"), true);
                 let del_name = name.clone();
-                del_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+                del_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                     popover.popdown();
                     obj.show_delete_topic_dialog_for(tid, del_name.clone());
                 }));
@@ -1031,7 +1031,7 @@ impl ChatHistory {
             };
             let next_mode = if mode == "top" { "side" } else { "top" };
             let layout_btn = make_item("view-list-symbolic", &switch_label, false);
-            layout_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            layout_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 let settings = utils::ApsisSettings::default();
                 if utils::has_setting_key(&settings, "forum-topics-layout") {
@@ -1042,7 +1042,7 @@ impl ChatHistory {
             menu_box.append(&layout_btn);
 
             let hide_btn = make_item("window-close-symbolic", &gettext("Hide Topics Panel"), false);
-            hide_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            hide_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 obj.toggle_forum_topics_panel();
             }));
@@ -1051,7 +1051,7 @@ impl ChatHistory {
 
         popover.set_child(Some(&menu_box));
         popover.set_parent(anchor);
-        popover.connect_closed(clone!(@weak self as obj => move |pop| {
+        popover.connect_closed(clone!(#[weak(rename_to = obj)] self, move |pop| {
             let mut slot = obj.imp().topic_context_popover.borrow_mut();
             if slot.as_ref() == Some(pop) {
                 *slot = None;
@@ -1137,7 +1137,7 @@ impl ChatHistory {
                 let Some(obj) = weak_self.upgrade() else {
                     return;
                 };
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     if let Some(sg_id) = supergroup_id_opt {
                         match tdlib::functions::toggle_supergroup_is_forum(
                             sg_id, true, false, false, client_id,
@@ -1341,11 +1341,7 @@ impl ChatHistory {
         toolbar_view.set_content(Some(&form));
         dialog.set_content(Some(&toolbar_view));
 
-        let submit_create = clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak name_row,
-            @strong selected_color => move || {
+        let submit_create = clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] name_row, #[strong] selected_color, move || {
                 let name = name_row.text().trim().to_string();
                 if name.is_empty() {
                     utils::show_toast(&obj, gettext("Enter a topic name first"));
@@ -1356,7 +1352,7 @@ impl ChatHistory {
                     custom_emoji_id: 0,
                 };
                 dialog.close();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::create_forum_topic(chat_id, name, false, icon, client_id)
                         .await
                     {
@@ -1390,7 +1386,7 @@ impl ChatHistory {
         name_row.connect_entry_activated(move |_| submit_create_entry());
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -1453,17 +1449,14 @@ impl ChatHistory {
         toolbar_view.set_content(Some(&form));
         dialog.set_content(Some(&toolbar_view));
 
-        let submit_rename = clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak name_row => move || {
+        let submit_rename = clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] name_row, move || {
                 let name = name_row.text().trim().to_string();
                 if name.is_empty() {
                     utils::show_toast(&obj, gettext("Enter a topic name first"));
                     return;
                 }
                 dialog.close();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::edit_forum_topic(
                         chat_id,
                         thread_id as i32,
@@ -1499,7 +1492,7 @@ impl ChatHistory {
         name_row.connect_entry_activated(move |_| submit_rename_entry());
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -1522,7 +1515,7 @@ impl ChatHistory {
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             match tdlib::functions::toggle_forum_topic_is_closed(
                 chat_id,
                 thread_id as i32,
@@ -1569,7 +1562,7 @@ impl ChatHistory {
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             match tdlib::functions::toggle_forum_topic_is_pinned(
                 chat_id,
                 thread_id as i32,
@@ -1638,11 +1631,11 @@ impl ChatHistory {
 
         dialog.choose(
             gio::Cancellable::NONE,
-            clone!(@weak self as obj => move |response| {
+            clone!(#[weak(rename_to = obj)] self, move |response| {
                 if response != "delete" {
                     return;
                 }
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::delete_forum_topic(chat_id, thread_id as i32, client_id)
                         .await
                     {

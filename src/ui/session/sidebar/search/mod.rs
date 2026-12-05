@@ -150,7 +150,7 @@ impl Search {
         let imp = self.imp();
         if imp.search_entry.text().is_empty() {
             // Update recently found chats
-            utils::spawn(clone!(@weak self as obj => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                 obj.search().await;
             }));
         } else {
@@ -192,11 +192,11 @@ impl Search {
                 button.set_group(Some(leader));
             }
             let filter_index = index as u32;
-            button.connect_toggled(clone!(@weak self as obj => move |btn| {
+            button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |btn| {
                 if btn.is_active() {
                     obj.imp().media_filter_index.set(filter_index);
                     if obj.session().is_some() {
-                        utils::spawn(clone!(@weak obj => async move {
+                        utils::spawn(clone!(#[weak] obj, async move {
                             obj.search().await;
                         }));
                     }
@@ -293,7 +293,7 @@ impl Search {
                 .build();
             row.add_prefix(&gtk::Image::from_icon_name(icon_name));
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            row.connect_activated(clone!(@weak self as obj => move |_| {
+            row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                 if let Some(session_ui) = obj
                     .ancestor(ui::Session::static_type())
                     .and_downcast::<ui::Session>()
@@ -323,7 +323,7 @@ impl Search {
         const MAX_KNOWN_CHATS: i32 = 50;
 
         imp.selection.set_model(Some(&list));
-        list.connect_items_changed(clone!(@weak self as obj => move |list, _, _, _| {
+        list.connect_items_changed(clone!(#[weak(rename_to = obj)] self, move |list, _, _, _| {
             // A superseded search must not flip the page of the one now shown.
             if obj.imp().search_seq.get() != seq {
                 return;

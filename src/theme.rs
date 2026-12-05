@@ -1762,7 +1762,7 @@ pub(crate) fn install_global_theme_manager() {
         if utils::has_setting_key(&settings, key) {
             settings.connect_changed(
                 Some(key),
-                clone!(@strong provider => move |settings, _key| {
+                clone!(#[strong] provider, move |settings, _key| {
                     // A batch applies the CSS once when it is done.
                     if !SUPPRESS_LIVE_CSS.with(Cell::get) {
                         apply_theme_css(&provider, settings);
@@ -1775,7 +1775,7 @@ pub(crate) fn install_global_theme_manager() {
     // Re-evaluate dark/light paired bubble palettes whenever the effective
     // AdwStyleManager dark state changes (including Follow System transitions).
     let style_manager = adw::StyleManager::default();
-    style_manager.connect_dark_notify(clone!(@strong provider, @strong settings => move |_| {
+    style_manager.connect_dark_notify(clone!(#[strong] provider, #[strong] settings, move |_| {
         apply_theme_css(&provider, &settings);
     }));
 

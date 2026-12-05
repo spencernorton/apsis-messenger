@@ -356,7 +356,7 @@ pub(crate) fn show_chat_wallpaper_dialog(
         let st = state.clone();
         let cb = on_changed.clone();
         let refresh = refresh_effects.clone();
-        pick_row.connect_activated(clone!(@weak dialog, @weak pick_row => move |_| {
+        pick_row.connect_activated(clone!(#[weak] dialog, #[weak] pick_row, move |_| {
             let fd = gtk::FileDialog::new();
             fd.set_title(&gettext("Choose Chat Wallpaper"));
             let filter = gtk::FileFilter::new();
@@ -370,7 +370,7 @@ pub(crate) fn show_chat_wallpaper_dialog(
             let st_in = st.clone();
             let cb_in = cb.clone();
             let refresh_in = refresh.clone();
-            utils::spawn(clone!(@weak dialog, @weak pick_row => async move {
+            utils::spawn(clone!(#[weak] dialog, #[weak] pick_row, async move {
                 if let Ok(file) = fd.open_future(Some(&dialog)).await {
                     if let Some(p) = file.path() {
                         let path_str = p.to_string_lossy().into_owned();
@@ -417,7 +417,7 @@ pub(crate) fn show_chat_wallpaper_dialog(
     // Wire reset
     {
         let cb = on_changed.clone();
-        reset_btn.connect_clicked(clone!(@weak dialog => move |_| {
+        reset_btn.connect_clicked(clone!(#[weak] dialog, move |_| {
             clear_chat_wallpaper(chat_id);
             cb();
             dialog.close();

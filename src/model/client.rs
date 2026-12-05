@@ -71,7 +71,7 @@ mod imp {
 
             let obj = &*self.obj();
 
-            utils::spawn(clone!(@weak obj => async move {
+            utils::spawn(clone!(#[weak] obj, async move {
                 obj.init().await;
             }));
             obj.set_state(model::ClientStateAuth::from(obj).upcast());
@@ -297,7 +297,7 @@ impl Client {
         match update {
             Update::AuthorizationState(state) => match state.authorization_state {
                 AuthorizationState::WaitTdlibParameters => {
-                    utils::spawn(clone!(@weak self as obj => async move {
+                    utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                         // Never connect directly: ask TDLib to stay offline in
                         // the same turn as its parameters (first in line), then again once it
                         // has them, until the route is known.
@@ -316,7 +316,7 @@ impl Client {
                     }));
                 }
                 AuthorizationState::Ready => {
-                    utils::spawn(clone!(@weak self as obj => async move {
+                    utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                         let tdlib::enums::User::User(me) = match tdlib::functions::get_me(obj.id()).await {
                             Ok(user) => user,
                             Err(e) => {

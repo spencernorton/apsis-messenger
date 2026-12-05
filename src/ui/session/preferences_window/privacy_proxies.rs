@@ -64,12 +64,7 @@ impl PreferencesWindow {
         group.append(&confirm_row);
         vbox.append(&group);
 
-        save_btn.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak current_row,
-            @weak new_row,
-            @weak confirm_row => move |_| {
+        save_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] current_row, #[weak] new_row, #[weak] confirm_row, move |_| {
                 if let Some(existing) = security::configured_passcode_record() {
                     if !security::verify_passcode(&current_row.text(), &existing) {
                         obj.add_toast(adw::Toast::new(&gettext("Current passcode is incorrect")));
@@ -149,7 +144,7 @@ impl PreferencesWindow {
         group.append(&cur_row);
         vbox.append(&group);
 
-        rm_btn.connect_clicked(clone!(@weak self as obj, @weak dialog, @weak cur_row => move |_| {
+        rm_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] cur_row, move |_| {
             if !security::verify_passcode(&cur_row.text(), &existing) {
                 obj.add_toast(adw::Toast::new(&gettext("Incorrect passcode")));
                 return;
@@ -236,7 +231,7 @@ impl PreferencesWindow {
             let in_flight = Rc::new(Cell::new(false));
             let reverting = Rc::new(Cell::new(false));
             let setting_for_cb = setting.clone();
-            combo.connect_selected_notify(clone!(@weak self as obj => move |row| {
+            combo.connect_selected_notify(clone!(#[weak(rename_to = obj)] self, move |row| {
                 if reverting.get() {
                     return;
                 }
@@ -252,7 +247,7 @@ impl PreferencesWindow {
                 let wanted = wanted.clone();
                 let in_flight = in_flight.clone();
                 let reverting = reverting.clone();
-                utils::spawn(clone!(@weak obj, @weak row => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] row, async move {
                     while wanted.get() != current.get() {
                         let choice = wanted.get();
                         let new_rules = privacy_rules_for_choice(&rules_cache.borrow(), choice);
@@ -345,7 +340,7 @@ impl PreferencesWindow {
                     .build();
                 term_btn.add_css_class("destructive-action");
                 term_btn.add_css_class("flat");
-                term_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+                term_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                     let title = title.clone();
                     crate::ui::helpers::show_confirm_dialog(
                         Some(&obj),
@@ -356,9 +351,9 @@ impl PreferencesWindow {
                         ),
                         &gettext("_Terminate"),
                         true,
-                        clone!(@weak obj => move || {
+                        clone!(#[weak] obj, move || {
                             let Some(client_id) = obj.client_id() else { return; };
-                            utils::spawn(clone!(@weak obj => async move {
+                            utils::spawn(clone!(#[weak] obj, async move {
                                 match tdlib::functions::terminate_session(sid, client_id).await {
                                     Ok(_) => {
                                         obj.add_toast(adw::Toast::new(&gettext("Terminated remote session")));
@@ -384,9 +379,9 @@ impl PreferencesWindow {
             &gettext("Every device except this one will be signed out of your account."),
             &gettext("_Terminate All"),
             true,
-            clone!(@weak self as obj => move || {
+            clone!(#[weak(rename_to = obj)] self, move || {
                 let Some(client_id) = obj.client_id() else { return; };
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::terminate_all_other_sessions(client_id).await {
                         Ok(()) => {
                             obj.add_toast(adw::Toast::new(&gettext("Terminated all other sessions")));

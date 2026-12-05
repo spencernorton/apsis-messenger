@@ -448,7 +448,7 @@ mod imp {
 
             if obj.imp().session.get().and_then(|s| s.model()).is_some() {
                 obj.refresh_folders_list();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     obj.calculate_cache_size().await;
                     obj.load_profile_fields().await;
                     obj.refresh_privacy_rules().await;
@@ -521,7 +521,7 @@ impl PreferencesWindow {
             ("wallpaper", &*imp.subtab_wallpaper_btn),
             ("profiles", &*imp.subtab_profiles_btn),
         ] {
-            btn.connect_toggled(clone!(@weak self as obj => move |toggle| {
+            btn.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |toggle| {
                 if toggle.is_active() {
                     obj.imp().appearance_stack.set_visible_child_name(name);
                 }
@@ -575,7 +575,7 @@ impl PreferencesWindow {
 
         let follow_system_colors_switch = &*imp.follow_system_colors_switch;
         imp.dark_theme_switch.connect_active_notify(
-            clone!(@weak follow_system_colors_switch => move |switch| {
+            clone!(#[weak] follow_system_colors_switch, move |switch| {
                 if !follow_system_colors_switch.is_active() {
                     let style_manager = adw::StyleManager::default();
                     let settings = gio::Settings::new(config::APP_ID);
@@ -624,7 +624,7 @@ impl PreferencesWindow {
             let is_opaque = settings.string("chat-background-mode") == "norvi-opaque";
             imp.opaque_canvas_switch.set_active(is_opaque);
             imp.opaque_canvas_switch.connect_active_notify(
-                clone!(@weak self as obj => move |sw| {
+                clone!(#[weak(rename_to = obj)] self, move |sw| {
                     let s = gio::Settings::new(config::APP_ID);
                     let current = s.string("chat-background-mode").to_string();
                     if sw.is_active() {
@@ -653,7 +653,7 @@ impl PreferencesWindow {
             if utils::has_setting_key(&settings, key) {
                 spin.set_value(settings.int(key) as f64);
                 let key_owned = key.to_string();
-                spin.connect_value_changed(clone!(@weak self as obj => move |sp| {
+                spin.connect_value_changed(clone!(#[weak(rename_to = obj)] self, move |sp| {
                     let s = gio::Settings::new(config::APP_ID);
                     let _ = s.set_int(&key_owned, sp.value_as_int());
                     if key_owned.starts_with("auto-download-") {
@@ -666,7 +666,7 @@ impl PreferencesWindow {
         }
 
         imp.auto_download_switch
-            .connect_active_notify(clone!(@weak self as obj => move |_| {
+            .connect_active_notify(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.sync_tdlib_auto_download();
             }));
 
@@ -674,7 +674,7 @@ impl PreferencesWindow {
             imp.translate_lang_row
                 .set_text(&settings.string("translate-language"));
             imp.translate_lang_row
-                .connect_apply(clone!(@weak self as obj => move |row| {
+                .connect_apply(clone!(#[weak(rename_to = obj)] self, move |row| {
                     let code = row.text().trim().to_ascii_lowercase();
                     let code = if code.is_empty() { "en".to_string() } else { code };
                     let s = gio::Settings::new(config::APP_ID);
@@ -692,7 +692,7 @@ impl PreferencesWindow {
         if utils::has_setting_key(&settings, "local-asr-url") {
             imp.asr_url_row.set_text(&settings.string("local-asr-url"));
             imp.asr_url_row
-                .connect_apply(clone!(@weak self as obj => move |row| {
+                .connect_apply(clone!(#[weak(rename_to = obj)] self, move |row| {
                     let url = row.text().trim().to_string();
                     let url = if url.is_empty() {
                         "http://127.0.0.1:9000/v1/audio/transcriptions".to_string()
@@ -713,7 +713,7 @@ impl PreferencesWindow {
             imp.asr_lang_row
                 .set_text(&settings.string("local-asr-language"));
             imp.asr_lang_row
-                .connect_apply(clone!(@weak self as obj => move |row| {
+                .connect_apply(clone!(#[weak(rename_to = obj)] self, move |row| {
                     let lang = row.text().trim().to_ascii_lowercase();
                     let s = gio::Settings::new(config::APP_ID);
                     let _ = s.set_string("local-asr-language", &lang);
@@ -724,17 +724,17 @@ impl PreferencesWindow {
         }
 
         imp.profile_username_row
-            .connect_apply(clone!(@weak self as obj => move |_| {
-                utils::spawn(clone!(@weak obj => async move {
+            .connect_apply(clone!(#[weak(rename_to = obj)] self, move |_| {
+                utils::spawn(clone!(#[weak] obj, async move {
                     obj.apply_username().await;
                 }));
             }));
 
         imp.profile_bio_row
-            .connect_apply(clone!(@weak self as obj => move |row| {
+            .connect_apply(clone!(#[weak(rename_to = obj)] self, move |row| {
                 let bio = row.text().trim().to_string();
                 let Some(cid) = obj.client_id() else { return; };
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::set_bio(bio, cid).await {
                         Ok(_) => obj.add_toast(adw::Toast::new(&gettext("Updated bio"))),
                         Err(e) => obj.add_toast(adw::Toast::new(&e.message)),
@@ -744,7 +744,7 @@ impl PreferencesWindow {
 
         let autostart_loading = std::rc::Rc::new(std::cell::Cell::new(true));
         let loading_init = autostart_loading.clone();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let enabled = gio::spawn_blocking(is_autostart_enabled)
                 .await
                 .unwrap_or(false);
@@ -752,12 +752,12 @@ impl PreferencesWindow {
             loading_init.set(false);
         }));
         imp.autostart_switch
-            .connect_active_notify(clone!(@weak self as obj => move |switch| {
+            .connect_active_notify(clone!(#[weak(rename_to = obj)] self, move |switch| {
                 if autostart_loading.get() {
                     return;
                 }
                 let active = switch.is_active();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     let res = gio::spawn_blocking(move || set_autostart_enabled(active)).await;
                     if !matches!(res, Ok(Ok(()))) {
                         log::warn!("Failed to update autostart desktop entry: {res:?}");
@@ -783,7 +783,7 @@ impl PreferencesWindow {
         if utils::has_setting_key(&settings, key) {
             let current = settings.string(key).to_string();
             row.set_selected(option_index(options, &current));
-            row.connect_selected_notify(clone!(@weak self as obj => move |row| {
+            row.connect_selected_notify(clone!(#[weak(rename_to = obj)] self, move |row| {
                 if obj.imp().syncing_theme_controls.get() {
                     return;
                 }
@@ -806,7 +806,7 @@ impl PreferencesWindow {
         let adjustment = row.adjustment();
         if utils::has_setting_key(&settings, key) {
             adjustment.set_value(f64::from(settings.int(key)));
-            adjustment.connect_value_changed(clone!(@weak self as obj => move |adjustment| {
+            adjustment.connect_value_changed(clone!(#[weak(rename_to = obj)] self, move |adjustment| {
                 if obj.imp().syncing_theme_controls.get() {
                     return;
                 }
@@ -823,7 +823,7 @@ impl PreferencesWindow {
         let settings = gio::Settings::new(config::APP_ID);
         if utils::has_setting_key(&settings, key) {
             row.set_active(settings.boolean(key));
-            row.connect_active_notify(clone!(@weak self as obj => move |row| {
+            row.connect_active_notify(clone!(#[weak(rename_to = obj)] self, move |row| {
                 if obj.imp().syncing_theme_controls.get() {
                     return;
                 }
@@ -897,7 +897,7 @@ impl PreferencesWindow {
         let settings = gio::Settings::new(config::APP_ID);
         if utils::has_setting_key(&settings, key) {
             row.set_text(&settings.string(key));
-            row.connect_apply(clone!(@weak self as obj => move |row| {
+            row.connect_apply(clone!(#[weak(rename_to = obj)] self, move |row| {
                 let value = row.text().trim().to_string();
                 let s = gio::Settings::new(config::APP_ID);
                 let _ = s.set_string(key, &value);
@@ -1032,7 +1032,7 @@ impl PreferencesWindow {
             button
                 .style_context()
                 .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
-            button.connect_clicked(clone!(@weak self as obj => move |_| {
+            button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                 let s = gio::Settings::new(config::APP_ID);
                 if utils::has_setting_key(&s, "accent-preset") {
                     let _ = s.set_string("accent-preset", value);
@@ -1048,7 +1048,7 @@ impl PreferencesWindow {
         for &(label, stops) in GRADIENT_PRESETS {
             let button = gtk::Button::builder().label(gettext(label)).build();
             button.add_css_class("pill");
-            button.connect_clicked(clone!(@weak self as obj => move |_| {
+            button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                 let s = gio::Settings::new(config::APP_ID);
                 if utils::has_setting_key(&s, "chat-wallpaper-gradient") {
                     let _ = s.set_string("chat-wallpaper-gradient", stops);
@@ -1075,21 +1075,21 @@ impl PreferencesWindow {
             &imp.bubble_style_grid,
             &imp.bubble_theme_grid,
             &imp.typography_specimen_host,
-            clone!(@weak self as obj => move |style_id| {
+            clone!(#[weak(rename_to = obj)] self, move |style_id| {
                 let s = gio::Settings::new(config::APP_ID);
                 if utils::has_setting_key(&s, "bubble-style") {
                     let _ = s.set_string("bubble-style", style_id);
                 }
                 obj.refresh_theme_controls();
             }),
-            clone!(@weak self as obj => move |theme_id| {
+            clone!(#[weak(rename_to = obj)] self, move |theme_id| {
                 let s = gio::Settings::new(config::APP_ID);
                 if utils::has_setting_key(&s, "bubble-theme") {
                     let _ = s.set_string("bubble-theme", theme_id);
                 }
                 obj.refresh_theme_controls();
             }),
-            clone!(@weak self as obj => move || {
+            clone!(#[weak(rename_to = obj)] self, move || {
                 let currently_dark = adw::StyleManager::default().is_dark();
                 let next = if currently_dark { "light" } else { "dark" };
                 let s = gio::Settings::new(config::APP_ID);
@@ -1107,7 +1107,7 @@ impl PreferencesWindow {
 
         // Replay preview animation whenever user switches Bubble Animations.
         imp.bubble_animation_row
-            .connect_selected_notify(clone!(@weak self as obj => move |_| {
+            .connect_selected_notify(clone!(#[weak(rename_to = obj)] self, move |_| {
                 if obj.imp().syncing_theme_controls.get() {
                     return;
                 }
@@ -1119,7 +1119,7 @@ impl PreferencesWindow {
             }));
 
         let dark_hid = adw::StyleManager::default().connect_dark_notify(
-            clone!(@weak self as obj => move |_| {
+            clone!(#[weak(rename_to = obj)] self, move |_| {
                 let preview = obj.imp().appearance_preview.borrow().clone();
                 if let Some(p) = preview {
                     p.refresh();
@@ -1133,7 +1133,7 @@ impl PreferencesWindow {
         let theme_settings = gio::Settings::new(config::APP_ID);
         theme_settings.connect_changed(
             None,
-            clone!(@weak self as obj => move |_, key| {
+            clone!(#[weak(rename_to = obj)] self, move |_, key| {
                 if matches!(
                     key,
                     "color-scheme"
@@ -1483,7 +1483,7 @@ impl PreferencesWindow {
         row.set_selected(selected);
 
         let ids = Rc::new(ids);
-        row.connect_selected_notify(clone!(@strong ids => move |row| {
+        row.connect_selected_notify(clone!(#[strong] ids, move |row| {
             if let Some(id) = ids.get(row.selected() as usize) {
                 let s = gio::Settings::new(config::APP_ID);
                 if utils::has_setting_key(&s, "notification-sound-id") {
@@ -1538,7 +1538,7 @@ impl PreferencesWindow {
         dialog.set_content(Some(&toolbar_view));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -1548,7 +1548,7 @@ impl PreferencesWindow {
         dialog.add_controller(key_ctrl);
         dialog.present();
 
-        utils::spawn(clone!(@weak self as obj, @weak dialog, @weak list => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] list, async move {
             let for_dark = adw::StyleManager::default().is_dark();
             let backgrounds = match tdlib::functions::get_installed_backgrounds(for_dark, cid).await {
                 Ok(tdlib::enums::Backgrounds::Backgrounds(data)) => data.backgrounds,
@@ -1648,7 +1648,7 @@ impl PreferencesWindow {
                     .build();
                 apply_btn.add_css_class("flat");
                 apply_btn.add_css_class("suggested-action");
-                apply_btn.connect_clicked(clone!(@weak obj, @weak dialog => move |_| {
+                apply_btn.connect_clicked(clone!(#[weak] obj, #[weak] dialog, move |_| {
                     if let Some(stops) = stops.clone() {
                         let s = gio::Settings::new(config::APP_ID);
                         if utils::has_setting_key(&s, "chat-wallpaper-gradient") {
@@ -1666,7 +1666,7 @@ impl PreferencesWindow {
                         obj.refresh_theme_controls();
                         obj.add_toast(adw::Toast::new(&gettext("Applied Telegram wallpaper")));
                     } else if let Some(fid) = file_id {
-                        utils::spawn(clone!(@weak obj, @weak dialog => async move {
+                        utils::spawn(clone!(#[weak] obj, #[weak] dialog, async move {
                             let Some(session) = obj.session_model() else {
                                 return;
                             };

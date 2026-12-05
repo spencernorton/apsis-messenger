@@ -90,6 +90,16 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.25.4" date="2026-12-05">
+      <description translatable="no">
+        <p>Updates the Rust bindings for GTK, GStreamer and WebKit (from 0.25.3) and makes a test reliable. Nothing changes in the app.</p>
+      </description>
+    </release>
+    <release version="0.25.3" date="2026-12-05">
+      <description translatable="no">
+        <p>Updates the Rust bindings for GTK, GStreamer and WebKit. Nothing changes in the app.</p>
+      </description>
+    </release>
     <release version="0.25.2" date="2026-12-04">
       <description translatable="no">
         <p>Updates the serde_with library for a reported crash in a feature Apsis does not use.</p>

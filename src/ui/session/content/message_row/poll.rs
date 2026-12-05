@@ -96,7 +96,7 @@ mod imp {
             let obj = self.obj();
 
             self.vote_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     let chosen: Vec<i32> =
                         obj.imp().selected_options.borrow().iter().copied().collect();
                     if !chosen.is_empty() {
@@ -105,7 +105,7 @@ mod imp {
                 }));
 
             self.retract_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.submit_vote(Vec::new());
                 }));
 
@@ -117,7 +117,7 @@ mod imp {
             stop_button.set_tooltip_text(Some(&gettext(
                 "Close this poll so no more votes can be cast",
             )));
-            stop_button.connect_clicked(clone!(@weak obj => move |_| {
+            stop_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 obj.show_stop_poll_dialog();
             }));
             if let Some(prefix_box) = self
@@ -141,7 +141,7 @@ mod imp {
             voters_button.set_tooltip_text(Some(&gettext(
                 "See who voted for each option",
             )));
-            voters_button.connect_clicked(clone!(@weak obj => move |_| {
+            voters_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 obj.show_poll_voters_window();
             }));
             if let Some(prefix_box) = self
@@ -199,7 +199,7 @@ impl ui::MessageBaseExt for MessagePoll {
         imp.message_bubble.set_label(String::new());
 
         let handler_id =
-            message.connect_content_notify(clone!(@weak self as obj => move |message| {
+            message.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |message| {
                 obj.imp().submitting.set(false);
                 obj.update_poll(message);
             }));
@@ -350,7 +350,7 @@ impl MessagePoll {
                     lbl.set_xalign(0.0);
                     check.set_child(Some(&lbl));
 
-                    check.connect_toggled(clone!(@weak self as obj => move |btn| {
+                    check.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |btn| {
                         let imp = obj.imp();
                         {
                             let mut set = imp.selected_options.borrow_mut();
@@ -384,7 +384,7 @@ impl MessagePoll {
                     lbl.set_hexpand(true);
                     btn.set_child(Some(&lbl));
 
-                    btn.connect_clicked(clone!(@weak self as obj => move |_| {
+                    btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                         obj.submit_vote(vec![option_idx]);
                     }));
 
@@ -437,7 +437,7 @@ impl MessagePoll {
         let message_id = message.id();
         let client_id = chat.session_().client_().id();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let res = tdlib::functions::set_poll_answer(chat_id, message_id, option_ids, client_id).await;
             if obj.imp().submit_seq.get() != seq {
                 return;
@@ -484,11 +484,11 @@ impl MessagePoll {
 
         dialog.choose(
             gio::Cancellable::NONE,
-            clone!(@weak self as obj => move |response| {
+            clone!(#[weak(rename_to = obj)] self, move |response| {
                 if response != "stop" {
                     return;
                 }
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::stop_poll(chat_id, message_id, client_id).await {
                         Ok(()) => {
                             utils::show_toast(&obj, gettext("Poll stopped"));
@@ -579,8 +579,7 @@ impl MessagePoll {
         dialog.set_content(Some(&toast_overlay));
 
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(clone!(
-            @weak dialog => @default-return glib::Propagation::Proceed,
+        key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
             move |_, key, _, _| {
                 if key == gtk::gdk::Key::Escape {
                     dialog.close();
@@ -592,11 +591,7 @@ impl MessagePoll {
         dialog.add_controller(key_controller);
         dialog.present();
 
-        utils::spawn(clone!(
-            @weak dialog,
-            @weak content,
-            @weak loading_label,
-            @weak session => async move {
+        utils::spawn(clone!(#[weak] dialog, #[weak] content, #[weak] loading_label, #[weak] session, async move {
                 for (idx, option_text) in option_texts.iter().enumerate() {
                     let option_idx = idx as i32;
                     let group = adw::PreferencesGroup::builder()
@@ -747,7 +742,7 @@ fn append_voter_rows(
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
 
-        row.connect_activated(clone!(@weak dialog => move |_| {
+        row.connect_activated(clone!(#[weak] dialog, move |_| {
             let Some(target_id) = target_id else {
                 return;
             };
@@ -755,7 +750,7 @@ fn append_voter_rows(
             dialog.close();
             if let Some(win) = parent_win.and_downcast::<ui::Window>() {
                 if is_user {
-                    utils::spawn(clone!(@weak win => async move {
+                    utils::spawn(clone!(#[weak] win, async move {
                         let _ = tdlib::functions::create_private_chat(target_id, false, client_id).await;
                         win.select_chat(client_id, target_id);
                     }));
@@ -880,8 +875,7 @@ fn show_demo_poll_voters_window(parent: &gtk::Window) {
     dialog.set_content(Some(&toolbar_view));
 
     let key_controller = gtk::EventControllerKey::new();
-    key_controller.connect_key_pressed(clone!(
-        @weak dialog => @default-return glib::Propagation::Proceed,
+    key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
         move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 dialog.close();
@@ -946,7 +940,7 @@ pub(crate) fn build_poll_voters_sandbox_window(parent: Option<&gtk::Window>) -> 
     voters_button.add_css_class("flat");
     voters_button.add_css_class("pill");
     voters_button.set_halign(gtk::Align::Start);
-    voters_button.connect_clicked(clone!(@weak window => move |_| {
+    voters_button.connect_clicked(clone!(#[weak] window, move |_| {
         show_demo_poll_voters_window(window.upcast_ref());
     }));
     content.append(&voters_button);
@@ -1010,8 +1004,7 @@ pub(crate) fn build_poll_voters_sandbox_window(parent: Option<&gtk::Window>) -> 
     window.set_content(Some(&toolbar_view));
 
     let key_controller = gtk::EventControllerKey::new();
-    key_controller.connect_key_pressed(clone!(
-        @weak window => @default-return glib::Propagation::Proceed,
+    key_controller.connect_key_pressed(clone!(#[weak] window, #[upgrade_or] glib::Propagation::Proceed,
         move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 window.close();

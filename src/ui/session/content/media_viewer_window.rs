@@ -282,7 +282,7 @@ impl MediaViewerWindow {
         let file_id = file.id;
         session.download_file_with_updates(
             file_id,
-            clone!(@weak self as obj => move |updated| {
+            clone!(#[weak(rename_to = obj)] self, move |updated| {
                 let imp = obj.imp();
                 let total = updated.size.max(updated.expected_size).max(1) as f64;
                 let pct = ((updated.local.downloaded_size as f64 / total) * 100.0)
@@ -336,7 +336,7 @@ impl MediaViewerWindow {
         let seq = self.imp().photo_load_seq.get().wrapping_add(1);
         self.imp().photo_load_seq.set(seq);
         let path_owned = path.to_string();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(Ok(texture)) =
                 gio::spawn_blocking(move || utils::decode_image_from_path(&path_owned)).await
             {

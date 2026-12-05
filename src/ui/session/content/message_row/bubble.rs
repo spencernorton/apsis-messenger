@@ -186,7 +186,7 @@ mod imp {
             let obj = self.obj();
             self.sender_label.set_cursor_from_name(Some("pointer"));
             let sender_lclick = gtk::GestureClick::builder().button(1).build();
-            sender_lclick.connect_released(clone!(@weak obj => move |gesture, _, _, _| {
+            sender_lclick.connect_released(clone!(#[weak] obj, move |gesture, _, _, _| {
                 if let Some(msg) = obj.imp().message.upgrade() {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     let session = msg.chat_().session_();
@@ -198,7 +198,7 @@ mod imp {
 
             let sender_lbl = self.sender_label.get();
             let sender_rclick = gtk::GestureClick::builder().button(3).build();
-            sender_rclick.connect_released(clone!(@weak obj, @weak sender_lbl => move |gesture, _, x, y| {
+            sender_rclick.connect_released(clone!(#[weak] obj, #[weak] sender_lbl, move |gesture, _, x, y| {
                 if let Some(msg) = obj.imp().message.upgrade() {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     let session = msg.chat_().session_();
@@ -488,7 +488,7 @@ impl MessageBubble {
             }
             let hid = history.connect_notify_local(
                 Some("bubble-max-width"),
-                clone!(@weak self as obj => move |hist, _| {
+                clone!(#[weak(rename_to = obj)] self, move |hist, _| {
                     let next = hist.bubble_max_width().max(320);
                     if obj.imp().max_width.replace(next) != next {
                         obj.queue_resize();
@@ -518,14 +518,14 @@ impl MessageBubble {
         {
             let older_id = row.connect_notify_local(
                 Some("grouped-with-older"),
-                clone!(@weak self as obj => move |_, _| {
+                clone!(#[weak(rename_to = obj)] self, move |_, _| {
                     obj.sync_grouping_classes();
                     obj.refresh_sender_header();
                 }),
             );
             let newer_id = row.connect_notify_local(
                 Some("grouped-with-newer"),
-                clone!(@weak self as obj => move |_, _| {
+                clone!(#[weak(rename_to = obj)] self, move |_, _| {
                     obj.sync_grouping_classes();
                 }),
             );
@@ -673,7 +673,7 @@ impl MessageBubble {
         };
         if is_group && show_sender.is_some() {
             chat.ensure_administrators_loaded();
-            let admin_hid = chat.connect_administrators_changed(clone!(@weak self as obj => move |_| {
+            let admin_hid = chat.connect_administrators_changed(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.refresh_admin_title();
             }));
             imp.admin_handler.replace(Some((chat.downgrade(), admin_hid)));
@@ -785,7 +785,7 @@ impl MessageBubble {
         } else if message.reply_to().is_some() {
             let reply = ui::MessageReply::new(message);
             // The header hides itself when its target turns out to be a topic's opening message.
-            reply.connect_visible_notify(clone!(@weak self as obj => move |reply| {
+            reply.connect_visible_notify(clone!(#[weak(rename_to = obj)] self, move |reply| {
                 if !reply.is_visible() {
                     obj.remove_css_class("with-reply");
                 }
@@ -822,7 +822,7 @@ impl MessageBubble {
             imp.last_burst.replace(None);
         }
         let info = message.interaction_info();
-        let handler_id = info.connect_reactions_notify(clone!(@weak self as obj => move |info| {
+        let handler_id = info.connect_reactions_notify(clone!(#[weak(rename_to = obj)] self, move |info| {
             obj.update_reaction_chips(&info.reactions().0);
         }));
         imp.reactions_handler
@@ -977,7 +977,7 @@ impl MessageBubble {
         let reaction_clone = reaction_type.clone();
         let weak_chip = chip.map(|c| c.downgrade());
 
-        utils::spawn(clone!(@weak self as obj, @weak session => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] session, async move {
             let (center, around) = match &reaction_clone {
                 tdlib::enums::ReactionType::Emoji(e) => {
                     let Some(rx) = crate::emoji_reactions::fetch_emoji_reaction(client_id, &e.emoji).await else {
@@ -1099,7 +1099,7 @@ impl MessageBubble {
                     // Star reactions cost money, so a chip only shows them.
                     btn.set_tooltip_text(Some(&gettext("Telegram Stars reaction")));
                 } else {
-                    btn.connect_clicked(clone!(@weak self as obj => move |btn| {
+                    btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |btn| {
                         let is_chosen = btn.has_css_class("chosen");
                         if !is_chosen {
                             Self::animate_reaction_pill(btn);
@@ -1358,7 +1358,7 @@ impl MessageBubble {
                 let btn_type = button_def.r#type.clone();
                 let btn_text = button_def.text.clone();
                 btn.connect_clicked(
-                    clone!(@weak self as obj, @weak message => move |clicked_btn| {
+                    clone!(#[weak(rename_to = obj)] self, #[weak] message, move |clicked_btn| {
                         obj.activate_inline_button(
                             clicked_btn,
                             &message,
@@ -1423,7 +1423,7 @@ impl MessageBubble {
                 let chat = message.chat_();
                 let (chat_id, client_id) = (chat.id(), chat.session_().client_().id());
                 let (message_id, button_id, url) = (message.id(), l.id, l.url);
-                utils::spawn(clone!(@weak self as obj => async move {
+                utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                     obj.open_login_url(chat_id, message_id, button_id, &url, client_id).await;
                 }));
             }
@@ -1474,7 +1474,7 @@ impl MessageBubble {
                 let payload = tdlib::enums::CallbackQueryPayload::Data(
                     tdlib::types::CallbackQueryPayloadData { data: cb.data },
                 );
-                utils::spawn(clone!(@weak self as obj, @weak btn => async move {
+                utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] btn, async move {
                     let res = tdlib::functions::get_callback_query_answer(
                         chat_id, msg_id, payload, client_id,
                     )
@@ -2005,7 +2005,7 @@ fn populate_reaction_avatars(
                     let client_id = session.client_().id();
                     let senders_owned = senders.to_vec();
                     utils::spawn(
-                        clone!(@weak av, @weak session, @weak btn => async move {
+                        clone!(#[weak] av, #[weak] session, #[weak] btn, async move {
                             if let Ok(tdlib::enums::User::User(td_user)) =
                                 tdlib::functions::get_user(user_id, client_id).await
                             {
@@ -2030,7 +2030,7 @@ fn populate_reaction_avatars(
                     let chat_id = c.chat_id;
                     let senders_owned = senders.to_vec();
                     utils::spawn(
-                        clone!(@weak av, @weak session, @weak btn => async move {
+                        clone!(#[weak] av, #[weak] session, #[weak] btn, async move {
                             if let Ok(chat) = session.fetch_chat(chat_id).await {
                                 av.set_item(Some(chat.upcast()));
                                 update_reaction_tooltip(

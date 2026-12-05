@@ -201,7 +201,7 @@ mod imp {
 
             let obj = self.obj();
             let click = gtk::GestureClick::builder().button(1).build();
-            click.connect_released(clone!(@weak obj => move |gesture, n_press, _, _| {
+            click.connect_released(clone!(#[weak] obj, move |gesture, n_press, _, _| {
                 if n_press == 1 {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     // A spoiler first unveils in place; everything else opens the viewer.
@@ -250,10 +250,10 @@ mod imp {
                 let adjustment = scrolled.vadjustment();
                 let handlers = vec![
                     adjustment
-                        .connect_value_changed(clone!(@weak obj => move |_| obj.queue_view_check())),
+                        .connect_value_changed(clone!(#[weak] obj, move |_| obj.queue_view_check())),
                     adjustment
-                        .connect_upper_notify(clone!(@weak obj => move |_| obj.queue_view_check())),
-                    adjustment.connect_page_size_notify(clone!(@weak obj => move |_| {
+                        .connect_upper_notify(clone!(#[weak] obj, move |_| obj.queue_view_check())),
+                    adjustment.connect_page_size_notify(clone!(#[weak] obj, move |_| {
                         obj.queue_view_check()
                     })),
                 ];
@@ -265,7 +265,7 @@ mod imp {
                     if utils::has_setting_key(settings, key) {
                         let id = settings.connect_changed(
                             Some(key),
-                            clone!(@weak obj => move |_, _| {
+                            clone!(#[weak] obj, move |_, _| {
                                 if !obj.imp().is_animation.get() {
                                     obj.clear_media();
                                 }
@@ -280,7 +280,7 @@ mod imp {
             self.settings_handlers.replace(handlers);
             if let Some(window) = obj.root().and_downcast::<gtk::Window>() {
                 // Paused, not dropped: each player GTK 4.22.4 frees leaks files and a GL context.
-                let handler = window.connect_suspended_notify(clone!(@weak obj => move |window| {
+                let handler = window.connect_suspended_notify(clone!(#[weak] obj, move |window| {
                     if !window.is_suspended() {
                         obj.resume();
                     } else if let Some(media) = obj.imp().media_file.borrow().as_ref() {
@@ -289,7 +289,7 @@ mod imp {
                 }));
                 self.suspend_handler
                     .replace(Some((window.downgrade(), handler)));
-                let active_handler = window.connect_is_active_notify(clone!(@weak obj => move |window| {
+                let active_handler = window.connect_is_active_notify(clone!(#[weak] obj, move |window| {
                     if window.is_active() {
                         obj.resume();
                     } else if !utils::qa_ignore_window_focus() {
@@ -368,7 +368,7 @@ impl ui::MessageBaseExt for MessageVideo {
         imp.message_bubble.update_from_message(message, false);
 
         let handler_id =
-            message.connect_content_notify(clone!(@weak self as obj => move |message| {
+            message.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |message| {
                 if obj.imp().content.borrow().as_ref() != Some(&message.content()) {
                     obj.update_content(message);
                 }
@@ -556,7 +556,7 @@ impl MessageVideo {
             self.decode_thumbnail(thumbnail.file.local.path, seq);
         } else {
             let file_id = thumbnail.file.id;
-            utils::spawn(clone!(@weak self as obj, @weak session => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] session, async move {
                 if let Ok(file) = session.download_file(file_id).await {
                     if obj.imp().load_seq.get() == seq {
                         obj.decode_thumbnail(file.local.path, seq);
@@ -567,7 +567,7 @@ impl MessageVideo {
     }
 
     fn decode_thumbnail(&self, path: String, seq: u64) {
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(Ok(texture)) =
                 gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await
             {
@@ -607,14 +607,14 @@ impl MessageVideo {
             return;
         }
         let Some(clock) = self.frame_clock() else {
-            glib::idle_add_local_once(clone!(@weak self as obj => move || obj.check_view()));
+            glib::idle_add_local_once(clone!(#[weak(rename_to = obj)] self, move || obj.check_view()));
             return;
         };
-        let handler = clock.connect_after_paint(clone!(@weak self as obj => move |_| {
+        let handler = clock.connect_after_paint(clone!(#[weak(rename_to = obj)] self, move |_| {
             if let Some((clock, handler)) = obj.imp().view_check.take() {
                 clock.disconnect(handler);
             }
-            glib::idle_add_local_once(clone!(@weak obj => move || obj.check_view()));
+            glib::idle_add_local_once(clone!(#[weak] obj, move || obj.check_view()));
         }));
         imp.view_check.replace(Some((clock, handler)));
     }
@@ -631,7 +631,7 @@ impl MessageVideo {
         {
             let timer = glib::timeout_add_local_once(
                 START_DELAY,
-                clone!(@weak self as obj => move || {
+                clone!(#[weak(rename_to = obj)] self, move || {
                     obj.imp().start_timer.take();
                     if obj.in_view() {
                         obj.start_inline();
@@ -695,7 +695,7 @@ impl MessageVideo {
         // Counted before the spawn: timers that fire together all pass the gate before a task runs.
         PENDING_INLINE.with(|pending| pending.set(pending.get() + 1));
         imp.pending.set(true);
-        utils::spawn(clone!(@weak self as obj, @weak session => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] session, async move {
             let result = session.download_file(file.id).await;
             let imp = obj.imp();
             // Another message or a dropped row gave the place back in clear_media.
@@ -734,7 +734,7 @@ impl MessageVideo {
         let media = utils::new_silent_media_file(path);
         utils::loop_media(&media);
         // Shown from its first frame (none is drawn before), only while the row still holds it.
-        media.connect_invalidate_contents(clone!(@weak self as obj => move |media| {
+        media.connect_invalidate_contents(clone!(#[weak(rename_to = obj)] self, move |media| {
             let imp = obj.imp();
             if imp.media_file.borrow().as_ref() == Some(media) {
                 imp.picture.set_paintable(Some(media));
@@ -746,7 +746,7 @@ impl MessageVideo {
             }
         }));
         let path_owned = path.to_string();
-        media.connect_error_notify(clone!(@weak self as obj => move |media| {
+        media.connect_error_notify(clone!(#[weak(rename_to = obj)] self, move |media| {
             if obj.imp().media_file.borrow().as_ref() == Some(media) {
                 log::warn!(
                     "Inline video playback failed for {}: {:?}",
@@ -775,7 +775,7 @@ impl MessageVideo {
         imp.held.set(imp.held.get() + 1);
         let released = Cell::new(false);
         let message = imp.message.upgrade();
-        viewer.connect_unmap(clone!(@weak self as obj => move |_| {
+        viewer.connect_unmap(clone!(#[weak(rename_to = obj)] self, move |_| {
             let imp = obj.imp();
             if !released.replace(true) && imp.message.upgrade() == message {
                 imp.held.set(imp.held.get().saturating_sub(1));

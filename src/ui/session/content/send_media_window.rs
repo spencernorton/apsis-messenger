@@ -177,37 +177,37 @@ mod imp {
             self.quality_combo.set_model(Some(&quality_model));
             self.quality_combo.set_selected(0);
 
-            self.rotate_left_button.connect_clicked(clone!(@weak obj => move |_| {
+            self.rotate_left_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 let mut spec = obj.imp().photo_edit_spec.get();
                 spec.rotate_cw_90 = (spec.rotate_cw_90 + 3) % 4;
                 obj.imp().photo_edit_spec.set(spec);
                 obj.apply_current_photo_edits();
             }));
-            self.rotate_right_button.connect_clicked(clone!(@weak obj => move |_| {
+            self.rotate_right_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 let mut spec = obj.imp().photo_edit_spec.get();
                 spec.rotate_cw_90 = (spec.rotate_cw_90 + 1) % 4;
                 obj.imp().photo_edit_spec.set(spec);
                 obj.apply_current_photo_edits();
             }));
-            self.flip_h_button.connect_clicked(clone!(@weak obj => move |_| {
+            self.flip_h_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 let mut spec = obj.imp().photo_edit_spec.get();
                 spec.flip_horizontal = !spec.flip_horizontal;
                 obj.imp().photo_edit_spec.set(spec);
                 obj.apply_current_photo_edits();
             }));
-            self.crop_combo.connect_selected_notify(clone!(@weak obj => move |dd| {
+            self.crop_combo.connect_selected_notify(clone!(#[weak] obj, move |dd| {
                 let mut spec = obj.imp().photo_edit_spec.get();
                 spec.crop = media_editor::CropRatio::from_index(dd.selected());
                 obj.imp().photo_edit_spec.set(spec);
                 obj.apply_current_photo_edits();
             }));
-            self.quality_combo.connect_selected_notify(clone!(@weak obj => move |dd| {
+            self.quality_combo.connect_selected_notify(clone!(#[weak] obj, move |dd| {
                 let mut spec = obj.imp().photo_edit_spec.get();
                 spec.quality_preset(dd.selected());
                 obj.imp().photo_edit_spec.set(spec);
                 obj.apply_current_photo_edits();
             }));
-            self.reset_edits_button.connect_clicked(clone!(@weak obj => move |_| {
+            self.reset_edits_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 obj.reset_photo_edits();
             }));
 
@@ -227,7 +227,7 @@ mod imp {
                 .set_tooltip_text(Some(&gettext("Blur the preview until the recipient taps it")));
 
             self.caption_entry
-                .connect_activate(clone!(@weak obj => move |_| {
+                .connect_activate(clone!(#[weak] obj, move |_| {
                     let only_docs = obj
                         .imp()
                         .paths
@@ -243,28 +243,28 @@ mod imp {
                 }));
 
             self.caption_entry
-                .connect_emoji_button_press(clone!(@weak obj => move |_, button| {
+                .connect_emoji_button_press(clone!(#[weak] obj, move |_, button| {
                     obj.show_emoji_chooser(&button);
                 }));
 
             self.preview_video_button
-                .connect_toggled(clone!(@weak obj => move |btn| {
+                .connect_toggled(clone!(#[weak] obj, move |btn| {
                     obj.on_preview_video_toggled(btn.is_active());
                 }));
 
             self.video_quality_combo
-                .connect_selected_notify(clone!(@weak obj => move |dd| {
+                .connect_selected_notify(clone!(#[weak] obj, move |dd| {
                     obj.on_video_quality_changed(dd.selected());
                 }));
             // Back to Original, which cancels the running job.
             self.video_cancel_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.imp().video_quality_combo.set_selected(0);
                 }));
 
             self.add_more_button
-                .connect_clicked(clone!(@weak obj => move |_| {
-                    utils::spawn(clone!(@weak obj => async move {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         obj.add_more_files().await;
                     }));
                 }));
@@ -442,7 +442,7 @@ impl SendMediaWindow {
     /// was requested meanwhile (`seq` is no longer current).
     fn show_texture_async(&self, picture: &gtk::Picture, path: &str, seq: u64) {
         let path = path.to_owned();
-        utils::spawn(clone!(@weak self as obj, @weak picture => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] picture, async move {
             let texture = gio::spawn_blocking(move || gdk::Texture::from_filename(&path).ok())
                 .await
                 .ok()
@@ -490,7 +490,7 @@ impl SendMediaWindow {
         imp.reset_edits_button.set_sensitive(true);
         let seq = imp.edit_seq.get().wrapping_add(1);
         imp.edit_seq.set(seq);
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let res = gio::spawn_blocking(move || {
                 media_editor::apply_photo_edits_to_temp(&orig_path, &spec)
             })
@@ -529,7 +529,7 @@ impl SendMediaWindow {
     }
 
     fn setup_video_quality(&self, path: String) {
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let p = path.clone();
             let probed = gio::spawn_blocking(move || {
                 let info = video_transcode::probe_source(Path::new(&p))?;
@@ -622,7 +622,7 @@ impl SendMediaWindow {
         ));
 
         let (tx, rx) = async_channel::unbounded::<f64>();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             while let Ok(fraction) = rx.recv().await {
                 if obj.imp().compress_seq.get() != seq {
                     break;
@@ -630,7 +630,7 @@ impl SendMediaWindow {
                 obj.imp().video_progress_bar.set_fraction(fraction);
             }
         }));
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let res = gio::spawn_blocking(move || {
                 video_transcode::compress(
                     Path::new(&path),
@@ -748,10 +748,10 @@ impl SendMediaWindow {
         if emoji_chooser.is_none() {
             let chooser = gtk::EmojiChooser::new();
             chooser.set_parent(parent);
-            chooser.connect_emoji_picked(clone!(@weak self as obj => move |_, emoji| {
+            chooser.connect_emoji_picked(clone!(#[weak(rename_to = obj)] self, move |_, emoji| {
                 obj.imp().caption_entry.insert_at_cursor(emoji);
             }));
-            chooser.connect_hide(clone!(@weak self as obj => move |_| {
+            chooser.connect_hide(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.imp().caption_entry.grab_focus();
             }));
             *emoji_chooser = Some(chooser);
@@ -838,7 +838,7 @@ impl SendMediaWindow {
                     imp.file_name_label.set_label(&file_name);
                     imp.file_size_label.set_visible(false);
                     let meta_path = path.clone();
-                    utils::spawn(clone!(@weak self as obj => async move {
+                    utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                         let size_label = gio::spawn_blocking(move || {
                             std::fs::metadata(&meta_path)
                                 .map(|m| glib::format_size(m.len()).to_string())
@@ -889,7 +889,7 @@ impl SendMediaWindow {
             }
             return;
         }
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let p = path.clone();
             let meta = gio::spawn_blocking(move || {
                 media_probe::probe_video_and_thumbnail(&p)
@@ -990,7 +990,7 @@ impl SendMediaWindow {
             remove_btn.add_css_class("circular");
             remove_btn.set_tooltip_text(Some(&gettext("Remove from album")));
             remove_btn.set_label("×");
-            remove_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+            remove_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                 {
                     let mut v = obj.imp().paths.borrow_mut();
                     if idx < v.len() {

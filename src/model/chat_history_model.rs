@@ -166,7 +166,7 @@ impl ChatHistoryModel {
 
         obj.imp().chat.set(Some(chat));
 
-        let new_handler = chat.connect_new_message(clone!(@weak obj => move |chat, message| {
+        let new_handler = chat.connect_new_message(clone!(#[weak] obj, move |chat, message| {
             let replacing = chat.replacing_message_id();
             if replacing != 0 && obj.replace_message(replacing, message.clone()) {
                 return;
@@ -176,7 +176,7 @@ impl ChatHistoryModel {
                 obj.push_front(message);
             }
         }));
-        let deleted_handler = chat.connect_deleted_message(clone!(@weak obj => move |chat, message| {
+        let deleted_handler = chat.connect_deleted_message(clone!(#[weak] obj, move |chat, message| {
             // A pending message being confirmed is swapped by `replace_message`.
             if chat.replacing_message_id() == message.id() && obj.contains_raw(message.id()) {
                 return;

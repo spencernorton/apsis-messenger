@@ -214,7 +214,7 @@ mod imp {
 
             let obj = self.obj();
             let click = gtk::GestureClick::builder().button(1).build();
-            click.connect_released(clone!(@weak obj => move |gesture, n_press, _, _| {
+            click.connect_released(clone!(#[weak] obj, move |gesture, n_press, _, _| {
                 if n_press == 1 {
                     let target_id = obj.imp().target_message_id.get();
                     if target_id != 0 {
@@ -229,7 +229,7 @@ mod imp {
             obj.add_controller(click);
 
             if self.message.upgrade().is_some() {
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     obj.load_replied_message().await;
                 }));
             }
@@ -275,7 +275,7 @@ impl MessageReply {
         imp.sender_label.set_visible(!sender.is_empty());
         imp.message_label.set_label(text);
         if let Some(tex) = thumb {
-            imp.reply_thumb.set_from_paintable(Some(tex));
+            imp.reply_thumb.set_paintable(Some(tex));
             imp.reply_thumb.set_visible(true);
         }
         obj
@@ -496,14 +496,14 @@ impl MessageReply {
         let imp = self.imp();
         let seq = imp.thumb_load_seq.get().wrapping_add(1);
         imp.thumb_load_seq.set(seq);
-        imp.reply_thumb.set_from_paintable(gdk::Paintable::NONE);
+        imp.reply_thumb.set_paintable(gdk::Paintable::NONE);
         imp.reply_thumb.set_visible(false);
 
         let (minithumb, file) = extract_reply_thumbnail(content);
         if let Some(mini) = minithumb {
             let decoded = glib::base64_decode(&mini.data);
             if let Some(tex) = decode_square_thumb_bytes(&decoded) {
-                imp.reply_thumb.set_from_paintable(Some(&tex));
+                imp.reply_thumb.set_paintable(Some(&tex));
                 imp.reply_thumb.set_visible(true);
             }
         }
@@ -548,7 +548,7 @@ impl MessageReply {
                 };
                 let imp = obj.imp();
                 if imp.thumb_load_seq.get() == seq {
-                    imp.reply_thumb.set_from_paintable(Some(&texture));
+                    imp.reply_thumb.set_paintable(Some(&texture));
                     imp.reply_thumb.set_visible(true);
                 }
             }

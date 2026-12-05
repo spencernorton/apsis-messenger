@@ -67,16 +67,16 @@ mod imp {
             let obj = &*self.obj();
 
             self.client_manager
-                .connect_client_removed(clone!(@weak obj => move |_, client| {
+                .connect_client_removed(clone!(#[weak] obj, move |_, client| {
                     if Some(client) == obj.active_client().as_ref() {
                         obj.restore_last_session()
                     }
                 }));
 
             self.client_manager
-                .connect_client_logged_in(clone!(@weak obj => move |_, client| {
+                .connect_client_logged_in(clone!(#[weak] obj, move |_, client| {
                     if Some(client) == obj.active_client().as_ref() {
-                        glib::idle_add_local_once(clone!(@weak obj => move || {
+                        glib::idle_add_local_once(clone!(#[weak] obj, move || {
                             let pending = obj.imp().pending_uris.take();
                             // Through the window, so the passcode lock also holds these.
                             let window = obj
@@ -184,7 +184,7 @@ impl ClientManagerView {
     /// Sets the online status for the active logged in client. This will be called from the
     /// application `Window` when its active state has changed.
     pub(crate) fn set_active_client_online(&self) {
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Some(client) = obj.active_client() {
                 let win = obj.root().and_downcast::<gtk::Window>();
                 let locked = win

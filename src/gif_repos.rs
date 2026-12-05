@@ -1355,7 +1355,7 @@ pub(crate) fn load_gif_preview_into_picture(picture: &gtk::Picture, item: &GifIt
 
     if let Some(path) = local_preview {
         if extension_lowercase(Path::new(&path)) == "gif" {
-            utils::spawn(clone!(@weak picture => async move {
+            utils::spawn(clone!(#[weak] picture, async move {
                 let read_path = path.clone();
                 let bytes = gio::spawn_blocking(move || std::fs::read(&read_path)).await;
                 if let Ok(Ok(bytes)) = bytes {
@@ -1369,7 +1369,7 @@ pub(crate) fn load_gif_preview_into_picture(picture: &gtk::Picture, item: &GifIt
                 }
             }));
         } else {
-            utils::spawn(clone!(@weak picture => async move {
+            utils::spawn(clone!(#[weak] picture, async move {
                 let decode_path = path.clone();
                 if let Ok(Ok(tex)) =
                     gio::spawn_blocking(move || utils::decode_image_from_path(&decode_path)).await
@@ -1394,7 +1394,7 @@ pub(crate) fn load_gif_preview_into_picture(picture: &gtk::Picture, item: &GifIt
         return;
     }
     let scope_item = item.clone();
-    utils::spawn(clone!(@weak picture => async move {
+    utils::spawn(clone!(#[weak] picture, async move {
         let fetch_url = url.clone();
         let fetched = gio::spawn_blocking(move || {
             let scope = scope_for_item_url(&scope_item, &fetch_url);
@@ -1513,7 +1513,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
                     .tooltip_text(gettext("Enabled"))
                     .build();
                 enable_switch.connect_active_notify(
-                    clone!(@strong holder, @strong toast, @strong changed => move |sw| {
+                    clone!(#[strong] holder, #[strong] toast, #[strong] changed, move |sw| {
                         match set_repo_enabled(&repo_id_for_switch, sw.is_active()) {
                             Ok(_) => changed(),
                             Err(e) => {
@@ -1530,7 +1530,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
                 let test_btn = gtk::Button::with_label(&gettext("Test"));
                 test_btn.set_valign(gtk::Align::Center);
                 test_btn.connect_clicked(
-                    clone!(@weak status, @strong toast => move |btn| {
+                    clone!(#[weak] status, #[strong] toast, move |btn| {
                         btn.set_sensitive(false);
                         status.set_label(&gettext_f(
                             "Testing {name}…",
@@ -1538,7 +1538,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
                         ));
                         let repo = repo_for_test.clone();
                         let btn_weak = btn.downgrade();
-                        utils::spawn(clone!(@weak status, @strong toast => async move {
+                        utils::spawn(clone!(#[weak] status, #[strong] toast, async move {
                             let started = Instant::now();
                             let result = gio::spawn_blocking(move || {
                                 search_repo(&repo, "", 8)
@@ -1574,7 +1574,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
                 delete_btn.set_valign(gtk::Align::Center);
                 delete_btn.set_tooltip_text(Some(&gettext("Delete Repository")));
                 delete_btn.connect_clicked(
-                    clone!(@strong holder, @strong toast, @strong changed => move |_| {
+                    clone!(#[strong] holder, #[strong] toast, #[strong] changed, move |_| {
                         match delete_repo(&repo_id_for_delete) {
                             Ok(_) => {
                                 toast(gettext_f(
@@ -1627,7 +1627,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
     vbox.append(&add_group);
 
     type_row.connect_selected_notify(
-        clone!(@weak endpoint_row, @weak browse_btn => move |row| {
+        clone!(#[weak] endpoint_row, #[weak] browse_btn, move |row| {
             let is_local = row.selected() == 1;
             let title = if is_local {
                 gettext("Folder Path")
@@ -1639,8 +1639,8 @@ pub(crate) fn show_manage_gif_repos_dialog(
         }),
     );
 
-    browse_btn.connect_clicked(clone!(@weak dialog, @weak endpoint_row => move |_| {
-        utils::spawn(clone!(@weak dialog, @weak endpoint_row => async move {
+    browse_btn.connect_clicked(clone!(#[weak] dialog, #[weak] endpoint_row, move |_| {
+        utils::spawn(clone!(#[weak] dialog, #[weak] endpoint_row, async move {
             let file_dialog = gtk::FileDialog::builder()
                 .title(gettext("Select GIF Folder"))
                 .build();
@@ -1658,7 +1658,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
     vbox.append(&save_btn);
 
     save_btn.connect_clicked(
-        clone!(@weak name_row, @weak type_row, @weak endpoint_row, @weak api_key_row, @strong rebuild, @strong show_toast, @strong on_changed => move |_| {
+        clone!(#[weak] name_row, #[weak] type_row, #[weak] endpoint_row, #[weak] api_key_row, #[strong] rebuild, #[strong] show_toast, #[strong] on_changed, move |_| {
             let config = GifRepoConfig {
                 id: String::new(),
                 name: name_row.text().to_string(),
@@ -1692,8 +1692,8 @@ pub(crate) fn show_manage_gif_repos_dialog(
     io_box.append(&import_btn);
     vbox.append(&io_box);
 
-    export_btn.connect_clicked(clone!(@weak dialog, @strong show_toast => move |_| {
-        utils::spawn(clone!(@weak dialog, @strong show_toast => async move {
+    export_btn.connect_clicked(clone!(#[weak] dialog, #[strong] show_toast, move |_| {
+        utils::spawn(clone!(#[weak] dialog, #[strong] show_toast, async move {
             let file_dialog = gtk::FileDialog::builder()
                 .title(gettext("Export GIF Repositories"))
                 .initial_name("gif-repos.json")
@@ -1714,8 +1714,8 @@ pub(crate) fn show_manage_gif_repos_dialog(
         }));
     }));
 
-    import_btn.connect_clicked(clone!(@weak dialog, @strong rebuild, @strong show_toast, @strong on_changed => move |_| {
-        utils::spawn(clone!(@weak dialog, @strong rebuild, @strong show_toast, @strong on_changed => async move {
+    import_btn.connect_clicked(clone!(#[weak] dialog, #[strong] rebuild, #[strong] show_toast, #[strong] on_changed, move |_| {
+        utils::spawn(clone!(#[weak] dialog, #[strong] rebuild, #[strong] show_toast, #[strong] on_changed, async move {
             let file_dialog = gtk::FileDialog::builder()
                 .title(gettext("Import GIF Repositories"))
                 .build();
@@ -1863,7 +1863,7 @@ pub(crate) fn build_gif_browser_sandbox_window(
             let query = search.text().to_string();
             status.set_label(&gettext("Searching…"));
             utils::spawn(
-                clone!(@weak flow, @weak status, @weak overlay, @strong seq => async move {
+                clone!(#[weak] flow, #[weak] status, #[weak] overlay, #[strong] seq, async move {
                     let repo_name = repo.name.clone();
                     let result = gio::spawn_blocking(move || search_repo(&repo, &query, 24)).await;
                     if seq.get() != my_seq {
@@ -1909,7 +1909,7 @@ pub(crate) fn build_gif_browser_sandbox_window(
                                 } else {
                                     format!("{} · {}", item.title, item.repo_name)
                                 };
-                                btn.connect_clicked(clone!(@weak overlay => move |_| {
+                                btn.connect_clicked(clone!(#[weak] overlay, move |_| {
                                     overlay.add_toast(adw::Toast::new(&title));
                                 }));
                                 flow.insert(&btn, -1);
@@ -1946,14 +1946,14 @@ pub(crate) fn build_gif_browser_sandbox_window(
         })
     };
 
-    source_dropdown.connect_selected_notify(clone!(@strong load => move |_| {
+    source_dropdown.connect_selected_notify(clone!(#[strong] load, move |_| {
         load();
     }));
-    search_entry.connect_search_changed(clone!(@strong load => move |_| {
+    search_entry.connect_search_changed(clone!(#[strong] load, move |_| {
         load();
     }));
     manage_btn.connect_clicked(
-        clone!(@weak window, @strong refresh_sources => move |_| {
+        clone!(#[weak] window, #[strong] refresh_sources, move |_| {
             let refresh = refresh_sources.clone();
             let parent: &gtk::Window = window.upcast_ref();
             show_manage_gif_repos_dialog(Some(parent), move || refresh());

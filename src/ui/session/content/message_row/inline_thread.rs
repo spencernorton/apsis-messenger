@@ -324,7 +324,7 @@ impl InlineThread {
             .build();
         collapsed_btn.add_css_class("flat");
         collapsed_btn.add_css_class("inline-thread-collapsed");
-        collapsed_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+        collapsed_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.toggle_expanded(true);
         }));
         root_box.append(&collapsed_btn);
@@ -377,7 +377,7 @@ impl InlineThread {
             .build();
         collapse_btn.add_css_class("flat");
         collapse_btn.add_css_class("inline-spine-toggle");
-        collapse_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+        collapse_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.toggle_expanded(false);
         }));
         header_row.append(&collapse_btn);
@@ -420,8 +420,7 @@ impl InlineThread {
         reply_entry.add_css_class("inline-quick-entry");
 
         let esc_ctrl = gtk::EventControllerKey::new();
-        esc_ctrl.connect_key_pressed(clone!(
-            @weak self as obj => @default-return glib::Propagation::Proceed,
+        esc_ctrl.connect_key_pressed(clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::Propagation::Proceed,
             move |_, key, _, _| {
                 if key == gdk::Key::Escape {
                     obj.set_expanded_state(false, false);
@@ -440,10 +439,10 @@ impl InlineThread {
         send_btn.add_css_class("inline-quick-send");
         send_btn.add_css_class("circular");
 
-        reply_entry.connect_activate(clone!(@weak self as obj => move |_| {
+        reply_entry.connect_activate(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.submit_inline_reply();
         }));
-        send_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+        send_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.submit_inline_reply();
         }));
 
@@ -503,7 +502,7 @@ impl InlineThread {
         };
         let handler_id = history.connect_notify_local(
             Some("thread-state-rev"),
-            clone!(@weak self as obj => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.sync_from_message();
             }),
         );
@@ -553,7 +552,7 @@ impl InlineThread {
                 let info = msg.interaction_info();
                 let handler_id = info.connect_notify_local(
                     Some("reply-count"),
-                    clone!(@weak self as obj => move |_, _| {
+                    clone!(#[weak(rename_to = obj)] self, move |_, _| {
                         obj.sync_from_message();
                     }),
                 );
@@ -784,7 +783,7 @@ impl InlineThread {
             }
         }
 
-        utils::spawn(clone!(@weak self as obj, @weak chat, @weak session => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak(rename_to = _chat)] chat, #[weak] session, async move {
             let (has_server_thread, thread_chat_id, thread_id) =
                 match tdlib::functions::get_message_thread(chat_id, root_message_id, client_id)
                     .await
@@ -1022,7 +1021,7 @@ impl InlineThread {
         let reply_to = utils::reply_to_message(reply_target_id);
         let seq = imp.load_seq.get();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             match tdlib::functions::send_message(
                 target.thread_chat_id,
                 topic_id,

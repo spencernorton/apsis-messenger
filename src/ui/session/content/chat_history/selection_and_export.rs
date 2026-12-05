@@ -178,7 +178,7 @@ impl ChatHistory {
         ids.sort_unstable();
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
-        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             // What may be deleted, and for whom, as TDLib says now (it changes with permissions).
             let mut all_for_self = true;
             let mut all_for_everyone = true;
@@ -395,7 +395,7 @@ impl ChatHistory {
         let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
         dialog.connect_response(
             None,
-            clone!(@strong cancelled => move |_, _| cancelled.set(true)),
+            clone!(#[strong] cancelled, move |_, _| cancelled.set(true)),
         );
         dialog.present();
 
@@ -504,7 +504,7 @@ impl ChatHistory {
             .build();
         copy_btn.add_css_class("suggested-action");
         let digest_copy = digest.clone();
-        copy_btn.connect_clicked(clone!(@weak dialog, @weak window => move |_| {
+        copy_btn.connect_clicked(clone!(#[weak] dialog, #[weak] window, move |_| {
             dialog.clipboard().set_text(&digest_copy);
             utils::show_toast(&window, gettext("Thread digest copied"));
             dialog.close();
@@ -531,7 +531,7 @@ impl ChatHistory {
         dialog.set_content(Some(&tv));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;

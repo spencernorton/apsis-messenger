@@ -125,12 +125,12 @@ mod imp {
             let obj = self.obj();
 
             self.placeholder
-                .connect_text_notify(clone!(@weak obj => move |_| obj.notify("placeholder-text")));
+                .connect_text_notify(clone!(#[weak] obj, move |_| obj.notify("placeholder-text")));
 
             // Handle Enter, Escape, Up-arrow edit, and Markdown formatting shortcuts.
             let key_events = gtk::EventControllerKey::new();
             key_events.connect_key_pressed(
-                clone!(@weak obj => @default-return glib::Propagation::Proceed, move |_, key, _, modifier| {
+                clone!(#[weak] obj, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, modifier| {
                     let mods = modifier & gtk::accelerator_get_default_mod_mask();
 
                     // Open mention suggestions take the keys that pick from them.
@@ -227,20 +227,20 @@ mod imp {
             self.text_view.add_controller(key_events);
 
             let press = gtk::GestureClick::new();
-            press.connect_pressed(clone!(@weak obj => move |_, _, _, _| {
+            press.connect_pressed(clone!(#[weak] obj, move |_, _, _, _| {
                 obj.emit_by_name::<()>("emoji-button-press", &[&*obj.imp().emoji_button]);
             }));
             self.emoji_button.add_controller(press);
 
             self.text_view
                 .buffer()
-                .connect_changed(clone!(@weak obj => move |_| {
+                .connect_changed(clone!(#[weak] obj, move |_| {
                     obj.text_buffer_changed();
                     obj.update_mention_query();
                 }));
             self.text_view
                 .buffer()
-                .connect_cursor_position_notify(clone!(@weak obj => move |_| {
+                .connect_cursor_position_notify(clone!(#[weak] obj, move |_| {
                     obj.update_mention_query();
                 }));
             // Undo and redo bring text back without its marks: text replayed inside or next to a
@@ -251,7 +251,7 @@ mod imp {
                 buffer.connect_closure(
                     signal,
                     false,
-                    glib::closure_local!(@watch obj => move |_: gtk::TextBuffer| {
+                    glib::closure_local!(#[watch] obj, move |_: gtk::TextBuffer| {
                         obj.imp().replaying.set(true);
                         obj.imp().replay_touched.borrow_mut().clear();
                     }),
@@ -259,7 +259,7 @@ mod imp {
                 buffer.connect_closure(
                     signal,
                     true,
-                    glib::closure_local!(@watch obj => move |_: gtk::TextBuffer| {
+                    glib::closure_local!(#[watch] obj, move |_: gtk::TextBuffer| {
                         obj.imp().replaying.set(false);
                         obj.unmark_replayed_mentions();
                     }),
@@ -268,7 +268,7 @@ mod imp {
             buffer.connect_closure(
                 "insert-text",
                 true,
-                glib::closure_local!(@watch obj => move |_: gtk::TextBuffer, end: gtk::TextIter, text: String, _: i32| {
+                glib::closure_local!(#[watch] obj, move |_: gtk::TextBuffer, end: gtk::TextIter, text: String, _: i32| {
                     if obj.imp().replaying.get() {
                         let end = end.offset();
                         let start = end - text.chars().count() as i32;
@@ -279,7 +279,7 @@ mod imp {
             buffer.connect_closure(
                 "delete-range",
                 true,
-                glib::closure_local!(@watch obj => move |_: gtk::TextBuffer, start: gtk::TextIter, _: gtk::TextIter| {
+                glib::closure_local!(#[watch] obj, move |_: gtk::TextBuffer, start: gtk::TextIter, _: gtk::TextIter| {
                     if obj.imp().replaying.get() {
                         let at = start.offset();
                         obj.imp().replay_touched.borrow_mut().push((at, at));
@@ -292,7 +292,7 @@ mod imp {
                 self.text_view.buffer().connect_closure(
                     signal,
                     true,
-                    glib::closure_local!(@watch obj => move |buffer: gtk::TextBuffer, tag: gtk::TextTag, start: gtk::TextIter, end: gtk::TextIter| {
+                    glib::closure_local!(#[watch] obj, move |buffer: gtk::TextBuffer, tag: gtk::TextTag, start: gtk::TextIter, end: gtk::TextIter| {
                         if !tag.name().is_some_and(|n| n.starts_with(MENTION_TAG_PREFIX)) {
                             return;
                         }
@@ -318,7 +318,7 @@ mod imp {
             }
 
             self.text_view
-                .connect_paste_clipboard(clone!(@weak obj => move |_| {
+                .connect_paste_clipboard(clone!(#[weak] obj, move |_| {
                     obj.emit_by_name::<()>("paste-clipboard", &[]);
                 }));
         }
