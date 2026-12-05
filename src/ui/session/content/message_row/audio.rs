@@ -116,12 +116,12 @@ mod imp {
             let obj = self.obj();
 
             self.play_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.toggle_playback();
                 }));
 
             self.transcribe_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     if obj.imp().transcript_revealer.reveals_child() && !obj.imp().is_transcribing.get() {
                         obj.imp().transcript_revealer.set_reveal_child(false);
                         return;
@@ -149,14 +149,14 @@ mod imp {
                             },
                         );
                     } else {
-                        utils::spawn(clone!(@weak obj => async move {
+                        utils::spawn(clone!(#[weak] obj, async move {
                             obj.transcribe_now().await;
                         }));
                     }
                 }));
 
             self.copy_transcript_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     let txt = obj.imp().transcript_label.label();
                     if !txt.trim().is_empty() {
                         obj.clipboard().set_text(&txt);
@@ -165,7 +165,7 @@ mod imp {
                 }));
 
             self.open_video_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     if let (Some(window), Some(message)) = (
                         obj.root().and_downcast::<gtk::Window>(),
                         obj.imp().message.upgrade(),
@@ -174,7 +174,7 @@ mod imp {
                     }
                 }));
 
-            self.waveform_area.set_draw_func(clone!(@weak obj => move |_, cr, width, height| {
+            self.waveform_area.set_draw_func(clone!(#[weak] obj, move |_, cr, width, height| {
                 let imp = obj.imp();
                 let bars = imp.waveform_bars.borrow();
                 if bars.is_empty() || width <= 4 || height <= 4 {
@@ -209,7 +209,7 @@ mod imp {
             }));
 
             let wave_click = gtk::GestureClick::builder().button(1).build();
-            wave_click.connect_released(clone!(@weak obj => move |gesture, _, x, _| {
+            wave_click.connect_released(clone!(#[weak] obj, move |gesture, _, x, _| {
                 let imp = obj.imp();
                 let w = imp.waveform_area.width() as f64;
                 if w > 1.0 {
@@ -230,7 +230,7 @@ mod imp {
             self.waveform_area.add_controller(wave_click);
 
             self.seek_scale
-                .connect_value_changed(clone!(@weak obj => move |scale| {
+                .connect_value_changed(clone!(#[weak] obj, move |scale| {
                     let imp = obj.imp();
                     if imp.updating_scale.get() {
                         return;
@@ -308,7 +308,7 @@ impl ui::MessageBaseExt for MessageAudio {
         imp.message_bubble.update_from_message(message, false);
 
         let handler_id =
-            message.connect_content_notify(clone!(@weak self as obj => move |message| {
+            message.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |message| {
                 obj.update_audio(message);
                 obj.imp().message_bubble.rebuild_inline_keyboard(message);
             }));
@@ -655,7 +655,7 @@ impl MessageAudio {
         let session = message.chat_().session_();
         session.download_file_with_updates(
             file_id,
-            clone!(@weak self as obj => move |file| {
+            clone!(#[weak(rename_to = obj)] self, move |file| {
                 if obj.imp().load_seq.get() != expected_seq || obj.root().is_none() {
                     return;
                 }
@@ -701,7 +701,7 @@ impl MessageAudio {
 
         imp.seek_scale.set_sensitive(true);
 
-        media.connect_playing_notify(clone!(@weak self as obj => move |m| {
+        media.connect_playing_notify(clone!(#[weak(rename_to = obj)] self, move |m| {
             let icon = if m.is_playing() {
                 "media-playback-pause-symbolic"
             } else {
@@ -710,7 +710,7 @@ impl MessageAudio {
             obj.imp().play_icon.set_icon_name(Some(icon));
         }));
 
-        media.connect_ended_notify(clone!(@weak self as obj => move |m| {
+        media.connect_ended_notify(clone!(#[weak(rename_to = obj)] self, move |m| {
             if m.is_ended() {
                 let imp = obj.imp();
                 imp.play_icon.set_icon_name(Some("media-playback-start-symbolic"));
@@ -729,7 +729,7 @@ impl MessageAudio {
             }
         }));
 
-        media.connect_timestamp_notify(clone!(@weak self as obj => move |m| {
+        media.connect_timestamp_notify(clone!(#[weak(rename_to = obj)] self, move |m| {
             let imp = obj.imp();
             let total_us = if m.duration() > 0 {
                 m.duration()

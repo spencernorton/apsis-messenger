@@ -89,7 +89,7 @@ mod imp {
             });
 
             let click = gtk::GestureClick::builder().button(1).build();
-            click.connect_released(clone!(@weak obj => move |gesture, n_press, _, _| {
+            click.connect_released(clone!(#[weak] obj, move |gesture, n_press, _, _| {
                 if n_press == 1 {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     // A spoiler first unveils in place; everything else opens the viewer.
@@ -165,7 +165,7 @@ impl ui::MessageBaseExt for MessagePhoto {
 
         // Load photo
         let handler_id =
-            message.connect_content_notify(clone!(@weak self as obj => move |message| {
+            message.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |message| {
                 obj.update_photo(message);
             }));
         imp.handler_id.replace(Some(handler_id));
@@ -256,7 +256,7 @@ impl MessagePhoto {
                 if imp.revealed.get() || utils::should_auto_download_photo(expected) {
                     let file_id = photo_size.photo.id;
                     let session = message.chat_().session_();
-                    utils::spawn(clone!(@weak self as obj, @weak session => async move {
+                    utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] session, async move {
                         obj.download_photo(file_id, &session, seq).await;
                     }));
                 }
@@ -279,7 +279,7 @@ impl MessagePhoto {
     }
 
     fn load_photo(&self, path: String, seq: u64) {
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let Ok(result) = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
                 .await
             else {

@@ -129,7 +129,7 @@ mod imp {
             klass.install_action("session.show-preferences", None, move |widget, _, _| {
                 let parent_window = widget.root().and_then(|r| r.downcast().ok());
                 let preferences = ui::PreferencesWindow::new(parent_window.as_ref(), widget);
-                preferences.connect_close_request(clone!(@weak widget => @default-return glib::Propagation::Proceed, move |_| {
+                preferences.connect_close_request(clone!(#[weak] widget, #[upgrade_or] glib::Propagation::Proceed, move |_| {
                     widget.imp().sidebar.refresh_proxy_badge();
                     glib::Propagation::Proceed
                 }));
@@ -138,7 +138,7 @@ mod imp {
             klass.install_action("session.show-connection-settings", None, move |widget, _, _| {
                 let parent_window = widget.root().and_then(|r| r.downcast().ok());
                 let preferences = ui::PreferencesWindow::new(parent_window.as_ref(), widget);
-                preferences.connect_close_request(clone!(@weak widget => @default-return glib::Propagation::Proceed, move |_| {
+                preferences.connect_close_request(clone!(#[weak] widget, #[upgrade_or] glib::Propagation::Proceed, move |_| {
                     widget.imp().sidebar.refresh_proxy_badge();
                     glib::Propagation::Proceed
                 }));
@@ -175,11 +175,11 @@ mod imp {
             klass.install_action("session.show-contacts", None, move |widget, _, _| {
                 let contacts = ui::ContactsWindow::new(widget.clone());
 
-                contacts.connect_contact_activated(clone!(@weak widget => move |_, user_id| {
+                contacts.connect_contact_activated(clone!(#[weak] widget, move |_, user_id| {
                     widget.select_chat(user_id);
                 }));
 
-                contacts.present(widget);
+                contacts.present(Some(widget));
             });
             klass.add_binding_action(
                 gdk::Key::n,
@@ -290,7 +290,7 @@ mod imp {
             if utils::has_setting_key(&settings, "sidebar-width") {
                 settings.connect_changed(
                     Some("sidebar-width"),
-                    clone!(@weak obj => move |s, _| {
+                    clone!(#[weak] obj, move |s, _| {
                         obj.apply_sidebar_width(s.int("sidebar-width"));
                     }),
                 );
@@ -299,7 +299,7 @@ mod imp {
 
             // Mouse back button (button 8) navigates back to chat list in collapsed/mobile view (#290)
             let back_click = gtk::GestureClick::builder().button(8).build();
-            back_click.connect_pressed(clone!(@weak obj => move |gesture, _, _, _| {
+            back_click.connect_pressed(clone!(#[weak] obj, move |gesture, _, _, _| {
                 let split = &obj.imp().split_view;
                 if split.is_collapsed() && split.shows_content() {
                     split.set_show_content(false);
@@ -309,15 +309,15 @@ mod imp {
             obj.add_controller(back_click);
 
             self.call_decline_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.discard_active_call();
                 }));
             self.call_handoff_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.open_active_call_window();
                 }));
             if let Some(model) = obj.model() {
-                model.connect_call_changed(clone!(@weak obj => move |_| {
+                model.connect_call_changed(clone!(#[weak] obj, move |_| {
                     obj.sync_call_banner();
                 }));
                 obj.sync_call_banner();
@@ -331,7 +331,7 @@ mod imp {
 
 glib::wrapper! {
     pub(crate) struct Session(ObjectSubclass<imp::Session>)
-        @extends gtk::Widget,
+        @extends adw::Bin, gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
@@ -486,7 +486,7 @@ impl Session {
             .map(|c| c.title())
             .unwrap_or_else(|| gettext("Video Chat"));
 
-        utils::spawn(clone!(@weak self as obj, @weak model => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, async move {
             let existing_group_call_id = match tdlib::functions::get_chat(chat_id, client_id).await {
                 Ok(tdlib::enums::Chat::Chat(chat)) => chat.video_chat.group_call_id,
                 Err(_) => 0,
@@ -538,7 +538,7 @@ impl Session {
         let client_id = model.client_().id();
         let call_id = call.id;
         let is_video = call.is_video;
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let _ = tdlib::functions::discard_call(call_id, false, String::new(), 0, is_video, 0, client_id).await;
             obj.imp().call_banner_revealer.set_reveal_child(false);
         }));
@@ -625,7 +625,7 @@ impl Session {
             std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
 
         let targets_ref = current_targets.clone();
-        let populate = clone!(@weak self as obj, @weak dialog, @weak list_box => move |query: String| {
+        let populate = clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] list_box, move |query: String| {
             while let Some(c) = list_box.first_child() {
                 list_box.remove(&c);
             }
@@ -666,7 +666,7 @@ impl Session {
                     .activatable(true)
                     .build();
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-                row.connect_activated(clone!(@weak obj, @weak dialog => move |_| {
+                row.connect_activated(clone!(#[weak] obj, #[weak] dialog, move |_| {
                     dialog.close();
                     obj.select_chat(cid);
                 }));
@@ -686,7 +686,7 @@ impl Session {
         });
 
         let targets_enter = current_targets;
-        search.connect_activate(clone!(@weak self as obj, @weak dialog, @weak list_box => move |_| {
+        search.connect_activate(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] list_box, move |_| {
             let idx = list_box
                 .selected_row()
                 .map(|r| r.index().max(0) as usize)
@@ -699,7 +699,7 @@ impl Session {
         }));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog, @weak list_box => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[weak] list_box, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -753,7 +753,7 @@ impl Session {
                 self.imp().content.jump_to_message(message_id);
             }
         } else {
-            utils::spawn(clone!(@weak self as obj, @weak model => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, async move {
                 match model.fetch_chat(id).await {
                     Ok(chat) => {
                         obj.imp().sidebar.set_selected_chat(Some(&chat));
@@ -808,7 +808,7 @@ impl Session {
             return;
         }
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             obj.resolve_uri(&uri, from_message).await;
         }));
     }
@@ -837,7 +837,7 @@ impl Session {
                 parent.as_ref(),
                 client_id,
                 set_name,
-                clone!(@weak self as obj => move |msg| {
+                clone!(#[weak(rename_to = obj)] self, move |msg| {
                     utils::show_toast(&obj, msg);
                 }),
             );
@@ -850,7 +850,7 @@ impl Session {
                 parent.as_ref(),
                 client_id,
                 proxy_link,
-                clone!(@weak self as obj => move |msg| {
+                clone!(#[weak(rename_to = obj)] self, move |msg| {
                     obj.imp().sidebar.refresh_proxy_badge();
                     utils::show_toast(&obj, msg);
                 }),

@@ -270,7 +270,7 @@ impl PreferencesWindow {
                 .valign(gtk::Align::Center)
                 .build();
             edit_btn.add_css_class("flat");
-            edit_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+            edit_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.open_folder_editor(Some(fid));
             }));
             row.add_suffix(&edit_btn);
@@ -283,9 +283,9 @@ impl PreferencesWindow {
             del_btn.add_css_class("flat");
             del_btn.add_css_class("error");
             let folder_title = chat_list.title();
-            del_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+            del_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                 let folder_title = folder_title.clone();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     if !obj
                         .confirm_action(
                             &gettext("Delete Folder?"),
@@ -337,7 +337,7 @@ impl PreferencesWindow {
                 if let Some(obj) = obj_weak.upgrade() {
                     glib::timeout_add_local_once(
                         std::time::Duration::from_millis(250),
-                        clone!(@weak obj => move || {
+                        clone!(#[weak] obj, move || {
                             obj.refresh_folders_list();
                         }),
                     );
@@ -388,9 +388,9 @@ impl PreferencesWindow {
                             .build();
                         purge_btn.add_css_class("flat");
                         let chat_title = title.clone();
-                        purge_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+                        purge_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                             let chat_title = chat_title.clone();
-                            utils::spawn(clone!(@weak obj => async move {
+                            utils::spawn(clone!(#[weak] obj, async move {
                                 if !obj
                                     .confirm_action(
                                         &gettext("Clear Cached Media?"),
@@ -631,7 +631,7 @@ fn pick_folder_chats(
     let rows: Rc<std::cell::RefCell<Vec<(adw::ActionRow, String)>>> =
         Rc::new(std::cell::RefCell::new(Vec::new()));
 
-    search.connect_search_changed(clone!(@weak list, @strong rows => move |entry| {
+    search.connect_search_changed(clone!(#[weak] list, #[strong] rows, move |entry| {
         let q = entry.text().to_lowercase();
         for (row, title) in rows.borrow().iter() {
             row.set_visible(q.is_empty() || title.to_lowercase().contains(&q));
@@ -639,12 +639,12 @@ fn pick_folder_chats(
         let _ = &list;
     }));
 
-    done_btn.connect_clicked(clone!(@weak dialog, @strong selected, @strong on_done => move |_| {
+    done_btn.connect_clicked(clone!(#[weak] dialog, #[strong] selected, #[strong] on_done, move |_| {
         on_done(selected.borrow().clone());
         dialog.close();
     }));
 
-    utils::spawn(clone!(@weak list, @strong selected, @strong rows => async move {
+    utils::spawn(clone!(#[weak] list, #[strong] selected, #[strong] rows, async move {
         let mut ids: Vec<i64> = Vec::new();
         for chat_list in [tdlib::enums::ChatList::Main, tdlib::enums::ChatList::Archive] {
             if let Ok(tdlib::enums::Chats::Chats(c)) =
@@ -674,7 +674,7 @@ fn pick_folder_chats(
                 .activatable_widget(&check)
                 .build();
             row.add_prefix(&check);
-            check.connect_toggled(clone!(@strong selected => move |c| {
+            check.connect_toggled(clone!(#[strong] selected, move |c| {
                 let mut sel = selected.borrow_mut();
                 sel.retain(|x| *x != id);
                 if c.is_active() {
@@ -818,7 +818,7 @@ pub(crate) fn show_folder_editor_dialog(
         .iter()
         .map(|(row, kind)| (row.downgrade(), *kind))
         .collect();
-    let refresh_chat_rows = Rc::new(clone!(@strong draft => move || {
+    let refresh_chat_rows = Rc::new(clone!(#[strong] draft, move || {
         let d = draft.borrow();
         for (row, kind) in &weak_rows {
             let Some(row) = row.upgrade() else {
@@ -841,10 +841,7 @@ pub(crate) fn show_folder_editor_dialog(
             .build();
         choose.add_css_class("flat");
         let kind = *kind;
-        choose.connect_clicked(clone!(
-            @weak dialog,
-            @strong draft,
-            @strong refresh_chat_rows => move |_| {
+        choose.connect_clicked(clone!(#[weak] dialog, #[strong] draft, #[strong] refresh_chat_rows, move |_| {
                 if !draft.borrow().loaded {
                     return;
                 }
@@ -856,9 +853,7 @@ pub(crate) fn show_folder_editor_dialog(
                         _ => (gettext("Always Excluded Chats"), d.excluded.clone()),
                     }
                 };
-                let on_done: Rc<dyn Fn(Vec<i64>)> = Rc::new(clone!(
-                    @strong draft,
-                    @strong refresh_chat_rows => move |chosen: Vec<i64>| {
+                let on_done: Rc<dyn Fn(Vec<i64>)> = Rc::new(clone!(#[strong] draft, #[strong] refresh_chat_rows, move |chosen: Vec<i64>| {
                         {
                             let mut guard = draft.borrow_mut();
                             let d = &mut *guard;
@@ -935,19 +930,7 @@ pub(crate) fn show_folder_editor_dialog(
         });
     }
 
-    save_btn.connect_clicked(clone!(
-        @weak dialog,
-        @weak toast_overlay,
-        @weak title_row,
-        @weak icon_row,
-        @weak sw_contacts,
-        @weak sw_non_contacts,
-        @weak sw_groups,
-        @weak sw_channels,
-        @weak sw_bots,
-        @weak sw_muted,
-        @weak sw_read,
-        @weak sw_archived => move |_| {
+    save_btn.connect_clicked(clone!(#[weak] dialog, #[weak] toast_overlay, #[weak] title_row, #[weak] icon_row, #[weak] sw_contacts, #[weak] sw_non_contacts, #[weak] sw_groups, #[weak] sw_channels, #[weak] sw_bots, #[weak] sw_muted, #[weak] sw_read, #[weak] sw_archived, move |_| {
             if !draft.borrow().loaded {
                 return;
             }
@@ -1010,7 +993,7 @@ pub(crate) fn show_folder_editor_dialog(
             }
 
             let cb = on_saved.clone();
-            utils::spawn(clone!(@weak dialog, @weak toast_overlay => async move {
+            utils::spawn(clone!(#[weak] dialog, #[weak] toast_overlay, async move {
                 let res = if let Some(fid) = existing_folder_id {
                     tdlib::functions::edit_chat_folder(fid, folder, client_id).await
                 } else {
@@ -1030,7 +1013,7 @@ pub(crate) fn show_folder_editor_dialog(
     ));
 
     let key_ctrl = gtk::EventControllerKey::new();
-    key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+    key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
         if key == gtk::gdk::Key::Escape {
             dialog.close();
             return glib::Propagation::Stop;

@@ -602,7 +602,7 @@ impl Chat {
 
         let chat_id = self.id();
         let client_id = self.session_().client_().id();
-        crate::utils::spawn(glib::clone!(@weak self as obj => async move {
+        crate::utils::spawn(glib::clone!(#[weak(rename_to = obj)] self, async move {
             match tdlib::functions::get_chat_administrators(chat_id, client_id).await {
                 Ok(tdlib::enums::ChatAdministrators::ChatAdministrators(data)) => {
                     obj.imp().admins_loaded.set(true);

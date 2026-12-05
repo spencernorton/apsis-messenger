@@ -117,7 +117,7 @@ mod imp {
 
             let obj = &*self.obj();
 
-            utils::spawn(clone!(@weak obj => async move {
+            utils::spawn(clone!(#[weak] obj, async move {
                 if let Err(e) = tdlib::functions::set_option(
                     "notification_group_count_max".to_string(),
                     Some(tdlib::enums::OptionValue::Integer(tdlib::types::OptionValueInteger {
@@ -395,7 +395,7 @@ impl ClientStateSession {
                 entry.insert(vec![sender]);
 
                 let client_id = self.client_().id();
-                utils::spawn(clone!(@weak self as obj => async move {
+                utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                     let result = tdlib::functions::download_file(file_id, 5, 0, 0, false, client_id).await;
                     match result {
                         Ok(tdlib::enums::File::File(file)) => {
@@ -834,7 +834,7 @@ impl ClientStateSession {
     fn retry_after_fetching_user(&self, user_id: UserId, update: tdlib::enums::Update) {
         log::warn!("An update names the unknown user {user_id}; fetching it first");
         let client_id = self.client_().id();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             match tdlib::functions::get_user(user_id, client_id).await {
                 Ok(tdlib::enums::User::User(td_user)) => {
                     obj.upsert_user(td_user);

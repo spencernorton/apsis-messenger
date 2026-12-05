@@ -417,7 +417,7 @@ mod imp {
                 .set_orientation(gtk::Orientation::Vertical);
 
             self.message_entry.connect_formatted_text_notify(
-                clone!(@weak obj => move |message_entry, _| {
+                clone!(#[weak] obj, move |message_entry, _| {
                     obj.bump_composer_gen();
                     // Enable the send-message action only when the message entry contains
                     // at least one non-whitespace character
@@ -440,21 +440,21 @@ mod imp {
                     obj.schedule_composer_link_preview(&raw_txt);
 
                     // Send typing action
-                    utils::spawn(clone!(@weak obj => async move {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         obj.send_chat_action(tdlib::enums::ChatAction::Typing).await;
                     }));
                 }),
             );
 
             self.message_entry
-                .connect_paste_clipboard(clone!(@weak obj => move |_| {
+                .connect_paste_clipboard(clone!(#[weak] obj, move |_| {
                     obj.handle_paste_action();
                 }));
 
             obj.setup_mentions();
 
             self.message_entry
-                .connect_emoji_button_press(clone!(@weak obj => move |_, button| {
+                .connect_emoji_button_press(clone!(#[weak] obj, move |_, button| {
                     obj.show_emoji_chooser(&button);
                 }));
 
@@ -467,44 +467,44 @@ mod imp {
             obj.action_set_enabled("chat-action-bar.create-poll", true);
 
             self.inline_bot_close_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.clear_inline_bot_results();
                 }));
 
             self.link_preview_close_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.dismiss_composer_link_preview();
                 }));
 
             self.bot_commands_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.show_bot_commands_popover();
                 }));
 
             self.bot_webapp_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.open_bot_menu_web_app();
                 }));
 
             self.bot_keyboard_toggle_button
-                .connect_toggled(clone!(@weak obj => move |btn| {
+                .connect_toggled(clone!(#[weak] obj, move |btn| {
                     let imp = obj.imp();
                     let has_rows = imp.bot_keyboard_box.first_child().is_some();
                     imp.bot_keyboard_box.set_visible(btn.is_active() && has_rows);
                 }));
 
             self.message_entry
-                .connect_activate(clone!(@weak obj => move |_| {
+                .connect_activate(clone!(#[weak] obj, move |_| {
                     let _ = obj.activate_action("chat-action-bar.send-message", None);
                 }));
 
             self.message_entry
-                .connect_activate_silent(clone!(@weak obj => move |_| {
+                .connect_activate_silent(clone!(#[weak] obj, move |_| {
                     let _ = obj.activate_action("chat-action-bar.send-silent", None);
                 }));
 
             self.message_entry
-                .connect_cancel(clone!(@weak obj => move |_| {
+                .connect_cancel(clone!(#[weak] obj, move |_| {
                     if matches!(
                         obj.imp().state.get(),
                         ChatActionBarState::Replying(_) | ChatActionBarState::Editing(_)
@@ -514,7 +514,7 @@ mod imp {
                 }));
 
             self.message_entry
-                .connect_edit_last_message(clone!(@weak obj => move |_| {
+                .connect_edit_last_message(clone!(#[weak] obj, move |_| {
                     if matches!(obj.imp().state.get(), ChatActionBarState::Composing) {
                         if let Some(id) = obj.chat().and_then(|c| c.last_editable_text_message_id()) {
                             obj.edit_message_id(id);
@@ -528,7 +528,7 @@ mod imp {
                 gtk::gdk::DragAction::COPY,
             );
             drop_target.connect_accept(|_, _| true);
-            drop_target.connect_drop(clone!(@weak obj => @default-return false, move |_, value, _, _| {
+            drop_target.connect_drop(clone!(#[weak] obj, #[upgrade_or] false, move |_, value, _, _| {
                 let Ok(file_list) = value.get::<gtk::gdk::FileList>() else {
                     return false;
                 };
@@ -598,19 +598,19 @@ impl ChatActionBar {
         let chat_signal_group = glib::SignalGroup::new::<model::Chat>();
         chat_signal_group.connect_notify_local(
             Some("notification-settings"),
-            clone!(@weak self as obj => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.update_stack_page();
             }),
         );
         chat_signal_group.connect_notify_local(
             Some("block-list"),
-            clone!(@weak self as obj => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.update_stack_page();
             }),
         );
         chat_signal_group.connect_notify_local(
             Some("last-message"),
-            clone!(@weak self as obj => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 if let Some(markup) = obj
                     .chat()
                     .and_then(|c| c.last_message())
@@ -631,7 +631,7 @@ impl ChatActionBar {
         let basic_group_signal_group = glib::SignalGroup::new::<model::BasicGroup>();
         basic_group_signal_group.connect_notify_local(
             Some("status"),
-            clone!(@weak self as obj => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.update_stack_page();
             }),
         );
@@ -642,7 +642,7 @@ impl ChatActionBar {
         let supergroup_signal_group = glib::SignalGroup::new::<model::Supergroup>();
         supergroup_signal_group.connect_notify_local(
             Some("status"),
-            clone!(@weak self as obj => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.update_stack_page();
             }),
         );
@@ -653,7 +653,7 @@ impl ChatActionBar {
         let secret_chat_signal_group = glib::SignalGroup::new::<model::SecretChat>();
         secret_chat_signal_group.connect_notify_local(
             Some("state"),
-            clone!(@weak self as obj => move |_, _| {
+            clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.update_stack_page();
             }),
         );
@@ -912,11 +912,11 @@ impl ChatActionBar {
         let text_copy = raw_text.to_string();
         glib::timeout_add_local_once(
             std::time::Duration::from_millis(400),
-            clone!(@weak self as obj, @weak session => move || {
+            clone!(#[weak(rename_to = obj)] self, #[weak] session, move || {
                 if obj.imp().link_preview_seq.get() != seq {
                     return;
                 }
-                utils::spawn(clone!(@weak obj, @weak session => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] session, async move {
                     let formatted = tdlib::types::FormattedText {
                         text: text_copy,
                         entities: vec![],
@@ -1096,7 +1096,7 @@ impl ChatActionBar {
             reply_id,
             self.active_thread_id(),
         );
-        window.connect_sent(clone!(@weak self as obj => move |_| {
+        window.connect_sent(clone!(#[weak(rename_to = obj)] self, move |_| {
             if obj.chat().map(|c| c.id()) == Some(chat_id)
                 && obj.imp().state.get() == ChatActionBarState::Replying(reply_id)
             {
@@ -1111,7 +1111,7 @@ impl ChatActionBar {
             return;
         };
         let chat_id = chat.id();
-        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             let expected = if is_edit {
                 ChatActionBarState::Editing(message_id)
             } else {
@@ -1462,7 +1462,7 @@ impl ChatActionBar {
         }
         // The restored text becomes the chat's draft (which TDLib keeps) before the kept
         // copy is dropped, so quitting with the composer open cannot lose it.
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if obj.save_message_as_draft().await {
                 failed_store::save(&account, &obj.imp().failed_sends.borrow());
             }
@@ -1579,7 +1579,7 @@ impl ChatActionBar {
             if result.is_ok() {
                 glib::timeout_add_seconds_local_once(
                     5,
-                    clone!(@weak self as obj =>move || {
+                    clone!(#[weak(rename_to = obj)] self,move || {
                         obj.imp().chat_action_in_cooldown.set(false);
                     }),
                 );
@@ -1591,7 +1591,7 @@ impl ChatActionBar {
 
     pub(crate) fn handle_paste_action(&self) {
         if let Some(chat) = self.chat() {
-            utils::spawn(clone!(@weak self as obj => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                 if let Err(e) = obj.handle_image_clipboard(chat).await {
                     log::warn!("Error on pasting an image: {:?}", e);
                 }
@@ -1910,7 +1910,7 @@ impl ChatActionBar {
         let bot_user_id = user.id();
         imp.bot_user_id.set(bot_user_id);
         let client_id = chat.session_().client_().id();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(tdlib::enums::UserFullInfo::UserFullInfo(full)) =
                 tdlib::functions::get_user_full_info(bot_user_id, client_id).await
             {
@@ -2000,7 +2000,7 @@ impl ChatActionBar {
                 btn.add_css_class("bot-kb-button");
                 let btn_text = button.text.clone();
                 let btn_type = button.r#type.clone();
-                btn.connect_clicked(clone!(@weak self as obj => move |_| {
+                btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
                     obj.activate_bot_keyboard_button(&btn_text, btn_type.clone(), one_time);
                 }));
                 row_box.append(&btn);
@@ -2048,7 +2048,7 @@ impl ChatActionBar {
                     self.imp().bot_keyboard_box.set_visible(false);
                     self.imp().bot_keyboard_toggle_button.set_active(false);
                 }
-                utils::spawn(clone!(@weak self as obj => async move {
+                utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                     obj.send_input_content(content, None).await;
                 }));
             }
@@ -2088,7 +2088,7 @@ impl ChatActionBar {
             return;
         };
         let phone = chat.session_().me_().phone_number();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let dialog = adw::MessageDialog::new(
                 Some(&parent),
                 Some(&gettext("Share Phone Number?")),
@@ -2154,7 +2154,7 @@ impl ChatActionBar {
             let btn = gtk::Button::builder().child(&label).build();
             btn.add_css_class("flat");
             let command_text = format!("/{} ", cmd.command);
-            btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+            btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
                 popover.popdown();
                 obj.prefill_text(&command_text);
             }));
@@ -2169,7 +2169,7 @@ impl ChatActionBar {
             .build();
         popover.set_child(Some(&sc));
         popover.set_parent(&*self.imp().bot_commands_button);
-        popover.connect_closed(clone!(@weak self as obj => move |pop| {
+        popover.connect_closed(clone!(#[weak(rename_to = obj)] self, move |pop| {
             let matches_curr = obj
                 .imp()
                 .bot_commands_popover

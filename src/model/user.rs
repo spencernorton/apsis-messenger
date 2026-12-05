@@ -166,7 +166,7 @@ impl User {
                 let delay = (i64::from(expires) - now).clamp(1, i64::from(u32::MAX)) as u32;
                 let source_id = glib::timeout_add_seconds_local_once(
                     delay,
-                    clone!(@weak self as obj => move || {
+                    clone!(#[weak(rename_to = obj)] self, move || {
                         obj.imp().online_timeout_id.replace(None);
                         obj.update_status(tdlib::enums::UserStatus::Offline(
                             tdlib::types::UserStatusOffline {

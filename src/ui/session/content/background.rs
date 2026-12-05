@@ -102,7 +102,7 @@ mod imp {
             let style_manager = adw::StyleManager::default();
             obj.set_theme(hard_coded_themes(style_manager.is_dark()));
 
-            style_manager.connect_dark_notify(clone!(@weak obj => move |style_manager| {
+            style_manager.connect_dark_notify(clone!(#[weak] obj, move |style_manager| {
                 obj.set_theme(hard_coded_themes(style_manager.is_dark()))
             }));
 
@@ -120,7 +120,7 @@ mod imp {
                 if crate::utils::has_setting_key(&settings, key) {
                     settings.connect_changed(
                         Some(key),
-                        clone!(@weak obj => move |_s, _| {
+                        clone!(#[weak] obj, move |_s, _| {
                             obj.apply_wallpaper_settings();
                         }),
                     );
@@ -133,7 +133,7 @@ mod imp {
                 obj.add_css_class("fallback");
             }
 
-            style_manager.connect_high_contrast_notify(clone!(@weak obj => move |style_manager| {
+            style_manager.connect_high_contrast_notify(clone!(#[weak] obj, move |style_manager| {
                 if style_manager.is_high_contrast() {
                     obj.add_css_class("fallback");
                 } else if obj.imp().shader.borrow().is_some() {
@@ -141,7 +141,7 @@ mod imp {
                 }
             }));
 
-            let target = adw::CallbackAnimationTarget::new(clone!(@weak obj => move |progress| {
+            let target = adw::CallbackAnimationTarget::new(clone!(#[weak] obj, move |progress| {
                 let imp = obj.imp();
                 imp.gradient_texture.take();
                 let progress = progress as f32;
@@ -635,7 +635,7 @@ impl Background {
                     imp.wallpaper_seq.set(seq);
                     imp.wallpaper_loading.replace(path.clone());
                     imp.wallpaper_path.replace(path.clone());
-                    glib::MainContext::default().spawn_local(clone!(@weak self as obj => async move {
+                    glib::MainContext::default().spawn_local(clone!(#[weak(rename_to = obj)] self, async move {
                         let decode_path = path.clone();
                         let loaded = gio::spawn_blocking(move || {
                             gdk::Texture::from_filename(&decode_path).map_err(|e| e.to_string())

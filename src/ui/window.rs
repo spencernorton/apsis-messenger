@@ -178,13 +178,13 @@ mod imp {
 
             let client_manager = obj.client_manager_view().client_manager();
             client_manager.connect_update_notification_group(
-                clone!(@weak obj => move |_, notification_group, session| {
+                clone!(#[weak] obj, move |_, notification_group, session| {
                     obj.handle_notifications(notification_group, session);
                 }),
             );
 
             client_manager.connect_active_notifications(
-                clone!(@weak obj => move |_, notification_ids, session| {
+                clone!(#[weak] obj, move |_, notification_ids, session| {
                     obj.handle_active_notifications(notification_ids, session);
                 }),
             );
@@ -192,20 +192,20 @@ mod imp {
             for session in client_manager.sessions() {
                 obj.watch_session_unread(&session);
             }
-            client_manager.connect_client_logged_in(clone!(@weak obj => move |_, client| {
+            client_manager.connect_client_logged_in(clone!(#[weak] obj, move |_, client| {
                 if let Some(session) = client.state().and_downcast::<model::ClientStateSession>() {
                     obj.watch_session_unread(&session);
                 }
                 obj.update_launcher_badge();
             }));
-            client_manager.connect_client_removed(clone!(@weak obj => move |_, _| {
+            client_manager.connect_client_removed(clone!(#[weak] obj, move |_, _| {
                 obj.update_launcher_badge();
             }));
             obj.update_launcher_badge();
 
             // The online state is per client: re-send it after switching accounts.
             obj.client_manager_view()
-                .connect_active_client_notify(clone!(@weak obj => move |_| {
+                .connect_active_client_notify(clone!(#[weak] obj, move |_| {
                     obj.imp().last_sent_online.borrow_mut().clear();
                     obj.sync_online_presence();
                 }));
@@ -213,7 +213,7 @@ mod imp {
             if utils::has_setting_key(&self.settings, "ghost-mode") {
                 self.settings.connect_changed(
                     Some("ghost-mode"),
-                    clone!(@weak obj => move |_, _| {
+                    clone!(#[weak] obj, move |_, _| {
                         obj.sync_online_presence();
                     }),
                 );
@@ -234,7 +234,7 @@ mod imp {
                 }
                 self.settings.connect_changed(
                     Some("norvi-glass"),
-                    clone!(@weak obj => move |s, _| {
+                    clone!(#[weak] obj, move |s, _| {
                         let enable = if s.user_value("norvi-glass").is_some() {
                             s.boolean("norvi-glass")
                         } else {
@@ -252,28 +252,28 @@ mod imp {
             }
 
             self.api_open_portal_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     utils::open_external_uri(&obj, "https://my.telegram.org/apps");
                 }));
             self.api_save_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.submit_api_setup();
                 }));
             self.api_hash_row
-                .connect_entry_activated(clone!(@weak obj => move |_| {
+                .connect_entry_activated(clone!(#[weak] obj, move |_| {
                     obj.submit_api_setup();
                 }));
             self.api_id_row
-                .connect_entry_activated(clone!(@weak obj => move |_| {
+                .connect_entry_activated(clone!(#[weak] obj, move |_| {
                     obj.imp().api_hash_row.grab_focus();
                 }));
 
             self.unlock_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.attempt_unlock();
                 }));
             self.lock_entry_row
-                .connect_entry_activated(clone!(@weak obj => move |_| {
+                .connect_entry_activated(clone!(#[weak] obj, move |_| {
                     obj.attempt_unlock();
                 }));
             self.lock_entry_row.update_property(&[gtk::accessible::Property::Label(
@@ -303,7 +303,7 @@ mod imp {
             // Periodic 10-second supervisor for #53 (30s inactivity -> offline) and #62 (idle auto-lock)
             glib::timeout_add_seconds_local(
                 10,
-                clone!(@weak obj => @default-return glib::ControlFlow::Break, move || {
+                clone!(#[weak] obj, #[upgrade_or] glib::ControlFlow::Break, move || {
                     obj.tick_activity_supervisor();
                     glib::ControlFlow::Continue
                 }),
@@ -416,7 +416,7 @@ impl Window {
         self.close_embedded_dialogs();
         self.withdraw_shown_notifications();
         self.sync_online_presence();
-        glib::idle_add_local_once(clone!(@weak self as obj => move || {
+        glib::idle_add_local_once(clone!(#[weak(rename_to = obj)] self, move || {
             obj.imp().lock_entry_row.grab_focus();
         }));
     }
@@ -482,9 +482,9 @@ impl Window {
     /// each window.
     fn watch_toplevels(&self) {
         // A dialog presented over this window while locked is closed at once.
-        self.dialogs().connect_items_changed(clone!(@weak self as obj => move |_, _, _, added| {
+        self.dialogs().connect_items_changed(clone!(#[weak(rename_to = obj)] self, move |_, _, _, added| {
             if added > 0 && obj.is_locked() {
-                glib::idle_add_local_once(clone!(@weak obj => move || {
+                glib::idle_add_local_once(clone!(#[weak] obj, move || {
                     if obj.is_locked() {
                         obj.close_embedded_dialogs();
                     }
@@ -492,12 +492,12 @@ impl Window {
             }
         }));
         let toplevels = gtk::Window::toplevels();
-        let watch = clone!(@weak self as obj => move |window: &gtk::Window| {
+        let watch = clone!(#[weak(rename_to = obj)] self, move |window: &gtk::Window| {
             if window == obj.upcast_ref::<gtk::Window>() {
                 return;
             }
             obj.watch_activity(window);
-            window.connect_map(clone!(@weak obj => move |window| {
+            window.connect_map(clone!(#[weak] obj, move |window| {
                 if obj.is_locked() {
                     let window = window.clone();
                     glib::idle_add_local_once(move || {
@@ -524,14 +524,14 @@ impl Window {
     fn watch_activity(&self, window: &gtk::Window) {
         let motion_ctrl = gtk::EventControllerMotion::new();
         motion_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
-        motion_ctrl.connect_motion(clone!(@weak self as obj => move |_, _, _| {
+        motion_ctrl.connect_motion(clone!(#[weak(rename_to = obj)] self, move |_, _, _| {
             obj.note_user_activity();
         }));
         window.add_controller(motion_ctrl);
 
         let key_act = gtk::EventControllerKey::new();
         key_act.set_propagation_phase(gtk::PropagationPhase::Capture);
-        key_act.connect_key_pressed(clone!(@weak self as obj => @default-return glib::Propagation::Proceed, move |_, _, _, _| {
+        key_act.connect_key_pressed(clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::Propagation::Proceed, move |_, _, _, _| {
             obj.note_user_activity();
             glib::Propagation::Proceed
         }));
@@ -539,13 +539,13 @@ impl Window {
 
         let scroll_act = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         scroll_act.set_propagation_phase(gtk::PropagationPhase::Capture);
-        scroll_act.connect_scroll(clone!(@weak self as obj => @default-return glib::Propagation::Proceed, move |_, _, _| {
+        scroll_act.connect_scroll(clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::Propagation::Proceed, move |_, _, _| {
             obj.note_user_activity();
             glib::Propagation::Proceed
         }));
         window.add_controller(scroll_act);
 
-        window.connect_is_active_notify(clone!(@weak self as obj => move |window| {
+        window.connect_is_active_notify(clone!(#[weak(rename_to = obj)] self, move |window| {
             if window.is_active() {
                 obj.note_user_activity();
             }
@@ -770,7 +770,7 @@ impl Window {
 
     fn watch_session_unread(&self, session: &model::ClientStateSession) {
         session.main_chat_list().connect_unread_unmuted_message_count_notify(
-            clone!(@weak self as obj => move |_| {
+            clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.update_launcher_badge();
             }),
         );
@@ -888,7 +888,7 @@ impl Window {
 
                         let file_id = avatar_file.id;
                         utils::spawn(
-                            clone!(@weak session, @weak app, @weak self as obj => async move {
+                            clone!(#[weak] session, #[weak] app, #[weak(rename_to = obj)] self, async move {
                                 match session.download_file(file_id).await {
                                     Ok(file) => {
                                         // The lock may have engaged, or the notification been

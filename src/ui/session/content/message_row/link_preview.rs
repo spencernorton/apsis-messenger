@@ -438,7 +438,7 @@ impl LinkPreview {
         obj.set_child(Some(&outer));
 
         let click = gtk::GestureClick::builder().button(1).build();
-        click.connect_released(clone!(@weak obj => move |gesture, n_press, _, _| {
+        click.connect_released(clone!(#[weak] obj, move |gesture, n_press, _, _| {
             if n_press == 1 {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 let url = obj.imp().url.borrow().clone();

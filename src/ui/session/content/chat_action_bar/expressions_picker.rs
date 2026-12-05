@@ -53,7 +53,7 @@ impl ChatActionBar {
 
         popover.set_child(Some(&root_box));
         popover.set_parent(parent);
-        popover.connect_closed(clone!(@weak self as obj => move |pop| {
+        popover.connect_closed(clone!(#[weak(rename_to = obj)] self, move |pop| {
             let matches_curr = obj
                 .imp()
                 .expressions_popover
@@ -226,10 +226,10 @@ impl ChatActionBar {
         search_row.append(&system_emoji_btn);
         vbox.append(&search_row);
 
-        system_emoji_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |btn| {
+        system_emoji_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |btn| {
             let chooser = gtk::EmojiChooser::new();
             chooser.set_parent(btn);
-            chooser.connect_emoji_picked(clone!(@weak obj => move |_, emoji| {
+            chooser.connect_emoji_picked(clone!(#[weak] obj, move |_, emoji| {
                 obj.imp().message_entry.insert_at_cursor(emoji);
             }));
             chooser.connect_closed(move |c| {
@@ -264,7 +264,7 @@ impl ChatActionBar {
         let render_seq: std::rc::Rc<Cell<u64>> = std::rc::Rc::new(Cell::new(0));
 
         let populate: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(
-            clone!(@weak self as obj, @weak popover, @weak flow, @strong session_opt, @strong active_category, @strong render_seq => move |q: String| {
+            clone!(#[weak(rename_to = obj)] self, #[weak] popover, #[weak] flow, #[strong] session_opt, #[strong] active_category, #[strong] render_seq, move |q: String| {
                 let seq = render_seq.get().wrapping_add(1);
                 render_seq.set(seq);
                 while let Some(c) = flow.first_child() {
@@ -293,7 +293,7 @@ impl ChatActionBar {
 
                     // Replay Telegram Lottie animation on hover when hydrated
                     let motion = gtk::EventControllerMotion::new();
-                    motion.connect_enter(clone!(@weak btn => move |_, _, _| {
+                    motion.connect_enter(clone!(#[weak] btn, move |_, _, _| {
                         if let Some(st) = btn.child().and_downcast::<ui::Sticker>() {
                             st.play_animation();
                         }
@@ -311,7 +311,7 @@ impl ChatActionBar {
                             let em_owned = em.to_string();
                             let sess = session.clone();
                             let seq_ref = render_seq.clone();
-                            utils::spawn(clone!(@weak btn => async move {
+                            utils::spawn(clone!(#[weak] btn, async move {
                                 let Some(sticker_data) = crate::emoji_reactions::fetch_animated_emoji_sticker(client_id, &em_owned).await else {
                                     return;
                                 };
@@ -337,7 +337,7 @@ impl ChatActionBar {
                     }
 
                     let em_s = em.to_string();
-                    btn.connect_clicked(clone!(@weak obj, @weak popover => move |clicked| {
+                    btn.connect_clicked(clone!(#[weak] obj, #[weak] popover, move |clicked| {
                         clicked.remove_css_class("anim-emoji-tap");
                         clicked.add_css_class("anim-emoji-tap");
                         let weak_b = clicked.downgrade();
@@ -387,7 +387,7 @@ impl ChatActionBar {
             let client_id = session.client_().id();
             let sess = session.clone();
             let seq_ref = render_seq.clone();
-            utils::spawn(clone!(@weak self as obj, @weak cats_bar, @weak flow, @weak popover => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] cats_bar, #[weak] flow, #[weak] popover, async move {
                 if let Ok(tdlib::enums::StickerSets::StickerSets(sets)) =
                     tdlib::functions::get_installed_sticker_sets(
                         tdlib::enums::StickerType::CustomEmoji,
@@ -404,12 +404,12 @@ impl ChatActionBar {
                         pbtn.set_tooltip_text(Some(&set_info.title));
                         let sess_click = sess.clone();
                         let seq_click = seq_ref.clone();
-                        pbtn.connect_clicked(clone!(@weak obj, @weak flow, @weak popover => move |_| {
+                        pbtn.connect_clicked(clone!(#[weak] obj, #[weak] flow, #[weak] popover, move |_| {
                             let my_seq = seq_click.get().wrapping_add(1);
                             seq_click.set(my_seq);
                             let sess_inner = sess_click.clone();
                             let seq_inner = seq_click.clone();
-                            utils::spawn(clone!(@weak obj, @weak flow, @weak popover => async move {
+                            utils::spawn(clone!(#[weak] obj, #[weak] flow, #[weak] popover, async move {
                                 let Ok(tdlib::enums::StickerSet::StickerSet(full)) =
                                     tdlib::functions::get_sticker_set(set_id, client_id).await
                                 else {
@@ -445,7 +445,7 @@ impl ChatActionBar {
                                         Some(fallback.upcast()),
                                     );
                                     btn.set_child(Some(&st));
-                                    btn.connect_clicked(clone!(@weak obj, @weak popover => move |_| {
+                                    btn.connect_clicked(clone!(#[weak] obj, #[weak] popover, move |_| {
                                         obj.imp().message_entry.insert_at_cursor(&em);
                                         let _ = &popover;
                                     }));
@@ -506,7 +506,7 @@ impl ChatActionBar {
         let session = chat.session_();
         let client_id = session.client_().id();
 
-        let render_stickers = clone!(@weak self as obj, @weak popover, @weak flow, @weak session => move |stickers: Vec<tdlib::types::Sticker>| {
+        let render_stickers = clone!(#[weak(rename_to = obj)] self, #[weak] popover, #[weak] flow, #[weak] session, move |stickers: Vec<tdlib::types::Sticker>| {
             while let Some(c) = flow.first_child() {
                 flow.remove(&c);
             }
@@ -532,14 +532,14 @@ impl ChatActionBar {
                     if let Some(tf) = thumb_file.or(main_webp) {
                         if tf.local.is_downloading_completed && !tf.local.path.is_empty() {
                             let p = tf.local.path;
-                            utils::spawn(clone!(@weak pic => async move {
+                            utils::spawn(clone!(#[weak] pic, async move {
                                 if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&p)).await {
                                     pic.set_paintable(Some(&tex));
                                 }
                             }));
                         } else {
                             let fid = tf.id;
-                            utils::spawn(clone!(@weak pic, @weak session => async move {
+                            utils::spawn(clone!(#[weak] pic, #[weak] session, async move {
                                 if let Ok(dl) = session.download_file(fid).await {
                                     let p = dl.local.path;
                                     if !p.is_empty() {
@@ -570,7 +570,7 @@ impl ChatActionBar {
                 );
                 btn.set_child(Some(&live_sticker));
 
-                btn.connect_clicked(clone!(@weak obj, @weak popover => move |_| {
+                btn.connect_clicked(clone!(#[weak] obj, #[weak] popover, move |_| {
                     popover.popdown();
                     let content = tdlib::enums::InputMessageContent::InputMessageSticker(
                         tdlib::types::InputMessageSticker {
@@ -583,7 +583,7 @@ impl ChatActionBar {
                             emoji: emoji.clone(),
                         },
                     );
-                    utils::spawn(clone!(@weak obj => async move {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         obj.send_input_content(content, None).await;
                     }));
                 }));
@@ -607,7 +607,7 @@ impl ChatActionBar {
         packs_bar.append(&recent_pill);
 
         let render_init = render_stickers.clone();
-        utils::spawn(clone!(@weak packs_bar => async move {
+        utils::spawn(clone!(#[weak] packs_bar, async move {
             if let Ok(tdlib::enums::Stickers::Stickers(s)) =
                 tdlib::functions::get_recent_stickers(false, client_id).await
             {
@@ -727,7 +727,7 @@ impl ChatActionBar {
                 match source {
                     Some(repo) => {
                         status_label.set_label(&gettext("Searching…"));
-                        utils::spawn(clone!(@weak obj, @weak popover, @weak flow_box, @weak status_label, @strong seq => async move {
+                        utils::spawn(clone!(#[weak] obj, #[weak] popover, #[weak] flow_box, #[weak] status_label, #[strong] seq, async move {
                             let result = gio::spawn_blocking(move || {
                                 crate::gif_repos::search_repo(&repo, &query, 24)
                             })
@@ -758,7 +758,7 @@ impl ChatActionBar {
                     None => {
                         status_label.set_label("");
                         let query_lower = query.trim().to_ascii_lowercase();
-                        utils::spawn(clone!(@weak obj, @weak popover, @weak flow_box, @weak status_label, @weak session, @strong seq => async move {
+                        utils::spawn(clone!(#[weak] obj, #[weak] popover, #[weak] flow_box, #[weak] status_label, #[weak] session, #[strong] seq, async move {
                             let Ok(tdlib::enums::Animations::Animations(anims)) =
                                 tdlib::functions::get_saved_animations(client_id).await
                             else {
@@ -822,14 +822,14 @@ impl ChatActionBar {
             })
         };
 
-        source_dropdown.connect_selected_notify(clone!(@strong load => move |_| {
+        source_dropdown.connect_selected_notify(clone!(#[strong] load, move |_| {
             load();
         }));
-        search.connect_search_changed(clone!(@strong load => move |_| {
+        search.connect_search_changed(clone!(#[strong] load, move |_| {
             load();
         }));
         manage_btn.connect_clicked(
-            clone!(@weak self as obj, @strong refresh_sources => move |_| {
+            clone!(#[weak(rename_to = obj)] self, #[strong] refresh_sources, move |_| {
                 let parent = obj.root().and_downcast::<gtk::Window>();
                 let refresh = refresh_sources.clone();
                 crate::gif_repos::show_manage_gif_repos_dialog(parent.as_ref(), move || refresh());
@@ -947,14 +947,14 @@ pub(super) fn build_saved_gif_tile(
             let tf = thumb.file;
             if tf.local.is_downloading_completed && !tf.local.path.is_empty() {
                 let p = tf.local.path;
-                utils::spawn(clone!(@weak pic => async move {
+                utils::spawn(clone!(#[weak] pic, async move {
                     if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&p)).await {
                         pic.set_paintable(Some(&tex));
                     }
                 }));
             } else {
                 let fid = tf.id;
-                utils::spawn(clone!(@weak pic, @weak session => async move {
+                utils::spawn(clone!(#[weak] pic, #[weak] session, async move {
                     if let Ok(dl) = session.download_file(fid).await {
                         let p = dl.local.path;
                         if !p.is_empty() {
@@ -968,7 +968,7 @@ pub(super) fn build_saved_gif_tile(
         }
     }
 
-    btn.connect_clicked(clone!(@weak obj, @weak popover => move |_| {
+    btn.connect_clicked(clone!(#[weak] obj, #[weak] popover, move |_| {
         popover.popdown();
         let content = tdlib::enums::InputMessageContent::InputMessageAnimation(
             tdlib::types::InputMessageAnimation {
@@ -985,7 +985,7 @@ pub(super) fn build_saved_gif_tile(
                 has_spoiler: false,
             },
         );
-        utils::spawn(clone!(@weak obj => async move {
+        utils::spawn(clone!(#[weak] obj, async move {
             obj.send_input_content(content, None).await;
         }));
     }));
@@ -999,8 +999,8 @@ pub(super) fn build_saved_gif_tile(
     remove_btn.set_halign(gtk::Align::End);
     remove_btn.set_valign(gtk::Align::Start);
     remove_btn.set_tooltip_text(Some(&gettext("Remove from Saved GIFs")));
-    remove_btn.connect_clicked(clone!(@weak obj, @weak flow, @weak tile => move |_| {
-        utils::spawn(clone!(@weak obj, @weak flow, @weak tile => async move {
+    remove_btn.connect_clicked(clone!(#[weak] obj, #[weak] flow, #[weak] tile, move |_| {
+        utils::spawn(clone!(#[weak] obj, #[weak] flow, #[weak] tile, async move {
             match tdlib::functions::remove_saved_animation(
                 tdlib::enums::InputFile::Id(tdlib::types::InputFileId { id: file_id }),
                 client_id,
@@ -1046,13 +1046,13 @@ pub(super) fn build_repo_gif_tile(
     btn.set_child(Some(&pic));
 
     let item_for_send = item.clone();
-    btn.connect_clicked(clone!(@weak obj, @weak popover => move |_| {
+    btn.connect_clicked(clone!(#[weak] obj, #[weak] popover, move |_| {
         popover.popdown();
         let item = item_for_send.clone();
         let Some(target) = obj.send_target() else {
             return;
         };
-        utils::spawn(clone!(@weak obj => async move {
+        utils::spawn(clone!(#[weak] obj, async move {
             let downloaded = gio::spawn_blocking(move || {
                 let (path, w, h, dur, thumb_path) =
                     crate::gif_repos::download_gif_to_temp(&item)?;
@@ -1109,9 +1109,9 @@ pub(super) fn build_repo_gif_tile(
     star_btn.set_halign(gtk::Align::End);
     star_btn.set_valign(gtk::Align::Start);
     star_btn.set_tooltip_text(Some(&gettext("Save to Saved GIFs")));
-    star_btn.connect_clicked(clone!(@weak obj => move |_| {
+    star_btn.connect_clicked(clone!(#[weak] obj, move |_| {
         let item = item.clone();
-        utils::spawn(clone!(@weak obj => async move {
+        utils::spawn(clone!(#[weak] obj, async move {
             let downloaded = gio::spawn_blocking(move || {
                 crate::gif_repos::download_gif_to_temp(&item)
             })

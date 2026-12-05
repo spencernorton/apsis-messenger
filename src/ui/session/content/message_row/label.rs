@@ -131,8 +131,7 @@ mod imp {
             self.parent_constructed();
 
             let obj = self.obj();
-            self.label.connect_activate_link(glib::clone!(
-                @weak obj => @default-return glib::Propagation::Proceed,
+            self.label.connect_activate_link(glib::clone!(#[weak] obj, #[upgrade_or] glib::Propagation::Proceed,
                 move |_, uri| {
                     utils::open_external_uri(&obj, uri);
                     glib::Propagation::Stop
@@ -436,7 +435,7 @@ impl MessageLabel {
         if self.imp().slots.borrow().is_empty() {
             return;
         }
-        glib::idle_add_local_once(clone!(@weak self as obj => move || {
+        glib::idle_add_local_once(clone!(#[weak(rename_to = obj)] self, move || {
             obj.refresh_emoji_metrics();
         }));
     }
@@ -512,7 +511,7 @@ impl MessageLabel {
         imp.requested.borrow_mut().extend(missing.iter().copied());
         let client_id = session.client_().id();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let mut found = Vec::new();
             for chunk in missing.chunks(EMOJI_FETCH_CHUNK) {
                 match tdlib::functions::get_custom_emoji_stickers(chunk.to_vec(), client_id).await {
@@ -762,7 +761,7 @@ impl MessageLabel {
 
             if let Some(indicators) = imp.indicators.borrow().as_ref() {
                 indicators.set_parent(self);
-                let hid = indicators.connect_updated(glib::clone!(@weak self as obj => move |_| {
+                let hid = indicators.connect_updated(glib::clone!(#[weak(rename_to = obj)] self, move |_| {
                     obj.refresh_indicators_layout();
                 }));
                 imp.indicators_handler

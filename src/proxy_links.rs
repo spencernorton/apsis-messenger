@@ -332,32 +332,21 @@ pub(crate) fn show_import_proxy_dialog(
     buttons.append(&connect_button);
     content.append(&buttons);
 
-    cancel_button.connect_clicked(clone!(@weak dialog => move |_| {
+    cancel_button.connect_clicked(clone!(#[weak] dialog, move |_| {
         dialog.close();
     }));
 
     let link = Rc::new(link);
     let on_connected = Rc::new(on_connected);
 
-    connect_button.connect_clicked(clone!(
-        @weak dialog,
-        @weak status_label,
-        @weak connect_button,
-        @weak disabled_button,
-        @strong link,
-        @strong on_connected => move |_| {
+    connect_button.connect_clicked(clone!(#[weak] dialog, #[weak] status_label, #[weak] connect_button, #[weak] disabled_button, #[strong] link, #[strong] on_connected, move |_| {
             connect_button.set_sensitive(false);
             disabled_button.set_sensitive(false);
             status_label.set_label(&gettext("Connecting…"));
             let server = link.server.clone();
             let port = link.port;
             let proxy_type = link.proxy_type.clone();
-            utils::spawn(clone!(
-                @weak dialog,
-                @weak status_label,
-                @weak connect_button,
-                @weak disabled_button,
-                @strong on_connected => async move {
+            utils::spawn(clone!(#[weak] dialog, #[weak] status_label, #[weak] connect_button, #[weak] disabled_button, #[strong] on_connected, async move {
                     // Tested before it is saved, so a failed test never touches the list
                     // (TDLib hands back the existing entry for an identical proxy, which
                     // must never be removed because of this test). It is added disabled and
@@ -419,7 +408,7 @@ pub(crate) fn show_import_proxy_dialog(
                                     (*on_connected)(format!("{server}:{port}"));
                                     glib::timeout_add_local_once(
                                         std::time::Duration::from_millis(1200),
-                                        clone!(@weak dialog => move || {
+                                        clone!(#[weak] dialog, move || {
                                             dialog.close();
                                         }),
                                     );
@@ -452,23 +441,14 @@ pub(crate) fn show_import_proxy_dialog(
         }
     ));
 
-    disabled_button.connect_clicked(clone!(
-        @weak dialog,
-        @weak status_label,
-        @weak connect_button,
-        @weak disabled_button,
-        @strong link => move |_| {
+    disabled_button.connect_clicked(clone!(#[weak] dialog, #[weak] status_label, #[weak] connect_button, #[weak] disabled_button, #[strong] link, move |_| {
             connect_button.set_sensitive(false);
             disabled_button.set_sensitive(false);
             status_label.set_label(&gettext("Saving…"));
             let server = link.server.clone();
             let port = link.port;
             let proxy_type = link.proxy_type.clone();
-            utils::spawn(clone!(
-                @weak dialog,
-                @weak status_label,
-                @weak connect_button,
-                @weak disabled_button => async move {
+            utils::spawn(clone!(#[weak] dialog, #[weak] status_label, #[weak] connect_button, #[weak] disabled_button, async move {
                     match crate::proxy_manager::add_proxy(
                         server,
                         port,
@@ -484,7 +464,7 @@ pub(crate) fn show_import_proxy_dialog(
                             ));
                             glib::timeout_add_local_once(
                                 std::time::Duration::from_millis(1200),
-                                clone!(@weak dialog => move || {
+                                clone!(#[weak] dialog, move || {
                                     dialog.close();
                                 }),
                             );
@@ -507,7 +487,7 @@ pub(crate) fn show_import_proxy_dialog(
     dialog.set_content(Some(&toolbar_view));
 
     let key_ctrl = gtk::EventControllerKey::new();
-    key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+    key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
         if key == gtk::gdk::Key::Escape {
             dialog.close();
             return glib::Propagation::Stop;

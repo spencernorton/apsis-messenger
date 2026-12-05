@@ -217,7 +217,7 @@ impl Application {
         let ticks = Cell::new(0u32);
         glib::timeout_add_local(
             Duration::from_millis(100),
-            clone!(@weak self as app, @weak window => @default-return glib::ControlFlow::Break, move || {
+            clone!(#[weak(rename_to = app)] self, #[weak] window, #[upgrade_or] glib::ControlFlow::Break, move || {
                 let auth_ready = window
                     .client_manager_view()
                     .active_client()
@@ -232,7 +232,7 @@ impl Application {
 
                 if auth_ready {
                     let cm = window.client_manager_view().client_manager();
-                    crate::utils::spawn(clone!(@weak app, @weak window, @strong cm => async move {
+                    crate::utils::spawn(clone!(#[weak] app, #[weak] window, #[strong] cm, async move {
                         cm.shutdown().await;
                         println!("SMOKE_OK: templates instantiated and TDLib auth state reached");
                         window.set_hide_on_close(false);
@@ -257,7 +257,7 @@ impl Application {
     fn setup_gactions(&self) {
         // Quit
         let action_quit = gio::SimpleAction::new("quit", None);
-        action_quit.connect_activate(clone!(@weak self as app => move |_, _| {
+        action_quit.connect_activate(clone!(#[weak(rename_to = app)] self, move |_, _| {
             if app.imp().quit_in_progress.replace(true) {
                 return;
             }
@@ -275,7 +275,7 @@ impl Application {
                 let watchdog = model::shutdown_budget(cm.n_items() as usize) + Duration::from_secs(2);
                 glib::timeout_add_local_once(
                     watchdog,
-                    clone!(@weak app, @weak window => move || {
+                    clone!(#[weak] app, #[weak] window, move || {
                         if !finished_watchdog.replace(true) {
                             log::warn!(
                                 "Timed out waiting for TDLib shutdown; forcing clean exit"
@@ -285,7 +285,7 @@ impl Application {
                         }
                     }),
                 );
-                crate::utils::spawn(clone!(@weak app, @weak window, @strong cm => async move {
+                crate::utils::spawn(clone!(#[weak] app, #[weak] window, #[strong] cm, async move {
                     cm.shutdown().await;
                     if !finished.replace(true) {
                         window.close();
@@ -300,7 +300,7 @@ impl Application {
 
         // About
         let action_about = gio::SimpleAction::new("about", None);
-        action_about.connect_activate(clone!(@weak self as app => move |_, _| {
+        action_about.connect_activate(clone!(#[weak(rename_to = app)] self, move |_, _| {
             app.show_about_dialog();
         }));
         self.add_action(&action_about);
@@ -308,7 +308,7 @@ impl Application {
         // Select chat
         let action_select_chat =
             gio::SimpleAction::new("select-chat", Some(glib::VariantTy::new("(ix)").unwrap()));
-        action_select_chat.connect_activate(clone!(@weak self as app => move |_, data| {
+        action_select_chat.connect_activate(clone!(#[weak(rename_to = app)] self, move |_, data| {
             if let Some((client_id, chat_id)) = data.and_then(|v| v.get()) {
                 let window = app.main_window();
                 window.present_and_focus();
@@ -320,7 +320,7 @@ impl Application {
         // Mark chat read directly from desktop notification banner (PR #332)
         let action_mark_read =
             gio::SimpleAction::new("mark-chat-read", Some(glib::VariantTy::new("(ixi)").unwrap()));
-        action_mark_read.connect_activate(clone!(@weak self as app => move |_, data| {
+        action_mark_read.connect_activate(clone!(#[weak(rename_to = app)] self, move |_, data| {
             if let Some((client_id, chat_id, notification_id)) =
                 data.and_then(|v| v.get::<(i32, i64, i32)>())
             {
@@ -335,7 +335,7 @@ impl Application {
         let action_new_login_production_server =
             gio::SimpleAction::new("new-login-production-server", None);
         action_new_login_production_server.connect_activate(
-            clone!(@weak self as app => move |_, _| {
+            clone!(#[weak(rename_to = app)] self, move |_, _| {
                 app.main_window().client_manager_view().add_new_client(false);
             }),
         );
@@ -343,7 +343,7 @@ impl Application {
 
         // New login on test server
         let action_new_login_test_server = gio::SimpleAction::new("new-login-test-server", None);
-        action_new_login_test_server.connect_activate(clone!(@weak self as app => move |_, _| {
+        action_new_login_test_server.connect_activate(clone!(#[weak(rename_to = app)] self, move |_, _| {
             app.main_window().client_manager_view().add_new_client(true);
         }));
         self.add_action(&action_new_login_test_server);

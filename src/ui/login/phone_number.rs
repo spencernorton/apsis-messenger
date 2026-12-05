@@ -125,7 +125,7 @@ mod imp {
                         .is_empty(),
                 );
 
-                utils::spawn(clone!(@weak obj, @weak model => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] model, async move {
                     if let Err(e) = model.load_country_codes().await {
                         utils::show_toast(
                             &obj,
@@ -249,7 +249,7 @@ impl PhoneNumber {
         self.freeze(true, false);
     }
     pub(crate) fn focus_input(&self) {
-        glib::idle_add_local_once(clone!(@weak self as obj => move || {
+        glib::idle_add_local_once(clone!(#[weak(rename_to = obj)] self, move || {
             obj.imp().input.select_number_without_calling_code();
         }));
     }
@@ -346,26 +346,19 @@ impl PhoneNumber {
             .halign(gtk::Align::Center)
             .build();
         switch_dc_btn.add_css_class("pill");
-        switch_dc_btn.connect_clicked(clone!(@weak self as obj, @weak dialog => move |_| {
+        switch_dc_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |_| {
             dialog.close();
             let cmv = utils::ancestor::<_, ui::ClientManagerView>(&obj);
             cmv.add_new_client(!on_test_dc);
         }));
         vbox.append(&switch_dc_btn);
 
-        save_btn.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak type_row,
-            @weak host_row,
-            @weak port_row,
-            @weak user_row,
-            @weak pass_row => move |_| {
+        save_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] type_row, #[weak] host_row, #[weak] port_row, #[weak] user_row, #[weak] pass_row, move |_| {
                 let mode = type_row.selected();
                 if mode == 0 {
                     dialog.close();
                     crate::proxy_manager::note_proxy_selection();
-                    utils::spawn(clone!(@weak obj => async move {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         let _ = tdlib::functions::disable_proxy(client_id).await;
                         utils::show_toast(&obj, gettext("Switched login to Direct Connection"));
                     }));
@@ -397,7 +390,7 @@ impl PhoneNumber {
                     }),
                 };
                 dialog.close();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match crate::proxy_manager::add_proxy(server.clone(), port, true, proxy_type, client_id).await {
                         Ok(_) => utils::show_toast(&obj, format!("Connected via {server}:{port}")),
                         Err(e) => utils::show_toast(&obj, e.message),
@@ -409,7 +402,7 @@ impl PhoneNumber {
         tv.set_content(Some(&vbox));
         dialog.set_content(Some(&tv));
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;

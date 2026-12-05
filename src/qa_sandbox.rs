@@ -2484,7 +2484,7 @@ impl Drop for LocalHttpServer {
 
 pub(crate) fn run_qa_sandbox(app: &Application, main_window: &ui::Window, out_dir: PathBuf) {
     utils::set_qa_ignore_window_focus(true);
-    utils::spawn(clone!(@weak app, @weak main_window => async move {
+    utils::spawn(clone!(#[weak] app, #[weak] main_window, async move {
         let mut failures: Vec<String> = Vec::new();
         let mut captures: Vec<Value> = Vec::new();
         let mut interaction_checks = serde_json::Map::new();
@@ -3767,7 +3767,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
                 "qa_shop_bot",
             );
             let answer = Rc::new(RefCell::new(String::new()));
-            confirm.connect_response(None, clone!(@strong answer => move |_, response| {
+            confirm.connect_response(None, clone!(#[strong] answer, move |_, response| {
                 answer.replace(response.to_string());
             }));
             confirm.present();
@@ -6021,7 +6021,7 @@ async fn qa_notes_reactions(
         actions.add_action(&gio::SimpleAction::new(name, None));
     }
     let react = gio::SimpleAction::new("react-with", Some(glib::VariantTy::STRING));
-    react.connect_activate(clone!(@strong picked => move |_, emoji| {
+    react.connect_activate(clone!(#[strong] picked, move |_, emoji| {
         picked.borrow_mut().extend(emoji.and_then(|e| e.get::<String>()));
     }));
     actions.add_action(&react);
@@ -7481,7 +7481,7 @@ pub(crate) fn run_showcase_screenshots(app: &Application, main_window: &ui::Wind
     let main_window = main_window.clone();
     let _ = std::fs::create_dir_all(&out_dir);
 
-    glib::MainContext::default().spawn_local(clone!(@strong app, @strong main_window => async move {
+    glib::MainContext::default().spawn_local(clone!(#[strong] app, #[strong] main_window, async move {
         settle_ui(350).await;
         let style_manager = adw::StyleManager::default();
         let prev_scheme = style_manager.color_scheme();

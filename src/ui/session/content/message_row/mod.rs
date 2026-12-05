@@ -496,7 +496,7 @@ impl Row {
                         cb.add_css_class("selection-mode");
                         let main_row = self.ensure_main_row();
                         main_row.prepend(&cb);
-                        cb.connect_toggled(clone!(@weak self as row => move |btn| {
+                        cb.connect_toggled(clone!(#[weak(rename_to = row)] self, move |btn| {
                             if row.imp().updating_check.get() {
                                 return;
                             }
@@ -664,7 +664,7 @@ impl Row {
                     .build();
                 copy_btn.add_css_class("suggested-action");
                 let tr_copy = translated.text.clone();
-                copy_btn.connect_clicked(clone!(@weak dialog, @weak window => move |_| {
+                copy_btn.connect_clicked(clone!(#[weak] dialog, #[weak] window, move |_| {
                     dialog.clipboard().set_text(&tr_copy);
                     utils::show_toast(&window, gettext("Translation copied"));
                     dialog.close();
@@ -695,7 +695,7 @@ impl Row {
                 toolbar_view.set_content(Some(&sc));
                 dialog.set_content(Some(&toolbar_view));
                 let key_ctrl = gtk::EventControllerKey::new();
-                key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+                key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
                     if key == gdk::Key::Escape {
                         dialog.close();
                         return glib::Propagation::Stop;
@@ -834,7 +834,7 @@ impl Row {
         Self::fill_reaction_strip(strip, &shown, &message.interaction_info().reactions().0);
 
         let msg_id = message.id();
-        utils::spawn(clone!(@weak self as obj, @weak strip => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] strip, async move {
             let Ok(tdlib::enums::AvailableReactions::AvailableReactions(avail)) =
                 tdlib::functions::get_message_available_reactions(key.1, msg_id, 8, key.0).await
             else {
@@ -907,7 +907,7 @@ impl Row {
 
         // While open: the menu page held at its size and the items hidden around the strip.
         let expanded = Rc::new(RefCell::new(None::<(Option<gtk::Widget>, Vec<gtk::Widget>)>));
-        let set_expanded = Rc::new(clone!(@weak strip, @weak more, @weak scroller, @weak grid, @strong expanded => move |open: bool| {
+        let set_expanded = Rc::new(clone!(#[weak] strip, #[weak] more, #[weak] scroller, #[weak] grid, #[strong] expanded, move |open: bool| {
             let mut state = expanded.borrow_mut();
             if open == state.is_some() {
                 return;
@@ -966,7 +966,7 @@ impl Row {
             more.set_icon_name(if open { "pan-up-symbolic" } else { "pan-down-symbolic" });
             more.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
         }));
-        more.connect_clicked(clone!(@strong set_expanded, @strong expanded => move |_| {
+        more.connect_clicked(clone!(#[strong] set_expanded, #[strong] expanded, move |_| {
             let open = expanded.borrow().is_none();
             set_expanded(open);
         }));
@@ -996,7 +996,7 @@ impl Row {
         });
         // Replay Telegram's Lottie `select_animation` whenever the pointer hovers this cell.
         let motion = gtk::EventControllerMotion::new();
-        motion.connect_enter(clone!(@weak cell => move |_, _, _| {
+        motion.connect_enter(clone!(#[weak] cell, move |_, _, _| {
             if let Some(sticker) = cell.child().and_downcast::<ui::Sticker>() {
                 sticker.play_animation();
             }
@@ -1044,7 +1044,7 @@ impl Row {
             return;
         }
 
-        utils::spawn(clone!(@weak cell, @weak session => async move {
+        utils::spawn(clone!(#[weak] cell, #[weak] session, async move {
             let Some(rx) = crate::emoji_reactions::fetch_emoji_reaction(client_id, &emoji_owned).await else {
                 return;
             };
@@ -1188,7 +1188,7 @@ impl Row {
             .build();
         copy_all_btn.add_css_class("suggested-action");
         let full_text = text.clone();
-        copy_all_btn.connect_clicked(clone!(@weak dialog, @weak window => move |_| {
+        copy_all_btn.connect_clicked(clone!(#[weak] dialog, #[weak] window, move |_| {
             dialog.clipboard().set_text(&full_text);
             utils::show_toast(&window, gettext("Copied to clipboard"));
             dialog.close();
@@ -1217,7 +1217,7 @@ impl Row {
         dialog.set_content(Some(&toolbar_view));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -1327,7 +1327,7 @@ impl Row {
                             row.add_prefix(&av);
                         }
                         let uid = viewer.user_id;
-                        row.connect_activated(clone!(@weak self as row_self, @weak dialog => move |_| {
+                        row.connect_activated(clone!(#[weak(rename_to = row_self)] self, #[weak] dialog, move |_| {
                             dialog.close();
                             if let Some(sess_ui) = row_self
                                 .ancestor(ui::Session::static_type())
@@ -1348,7 +1348,7 @@ impl Row {
                 tv.set_content(Some(&sc));
                 dialog.set_content(Some(&tv));
                 let key_ctrl = gtk::EventControllerKey::new();
-                key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+                key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
                     if key == gdk::Key::Escape {
                         dialog.close();
                         return glib::Propagation::Stop;
@@ -1391,14 +1391,14 @@ impl Row {
 
         dialog.choose(
             gio::Cancellable::NONE,
-            clone!(@weak self as obj => move |response| {
+            clone!(#[weak(rename_to = obj)] self, move |response| {
                 if response == "yes" {
                     if let Some(lead) = obj.lead_message() {
                         let ids = obj.all_row_message_ids();
                         let chat = lead.chat_();
                         let chat_id = chat.id();
                         let client_id = chat.session_().client_().id();
-                        utils::spawn(clone!(@weak obj => async move {
+                        utils::spawn(clone!(#[weak] obj, async move {
                             if let Err(e) =
                                 ui::ChatHistory::delete_messages_chunked(chat_id, ids, revoke, client_id).await
                             {
@@ -1624,14 +1624,14 @@ impl Row {
                         avatar.set_tooltip_text(Some(&gettext("View Profile")));
 
                         let lclick = gtk::GestureClick::builder().button(1).build();
-                        lclick.connect_released(clone!(@weak self as row => move |gesture, _, _, _| {
+                        lclick.connect_released(clone!(#[weak(rename_to = row)] self, move |gesture, _, _, _| {
                             gesture.set_state(gtk::EventSequenceState::Claimed);
                             row.open_sender_profile();
                         }));
                         avatar.add_controller(lclick);
 
                         let rclick = gtk::GestureClick::builder().button(3).build();
-                        rclick.connect_released(clone!(@weak self as row, @weak avatar => move |gesture, _, x, y| {
+                        rclick.connect_released(clone!(#[weak(rename_to = row)] self, #[weak] avatar, move |gesture, _, x, y| {
                             gesture.set_state(gtk::EventSequenceState::Claimed);
                             if let Some(msg) = row.lead_message() {
                                 let session = msg.chat_().session_();
@@ -1695,13 +1695,13 @@ impl Row {
         self.update_content(message.clone());
 
         if let Some(msg) = message.downcast_ref::<model::Message>() {
-            let handler_id = msg.connect_content_notify(clone!(@weak self as obj => move |m| {
+            let handler_id = msg.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |m| {
                 obj.update_content(m.clone().upcast());
                 obj.update_actions();
             }));
             imp.content_handler_id.replace(Some(handler_id));
 
-            let pin_handler = msg.connect_is_pinned_notify(clone!(@weak self as obj => move |_| {
+            let pin_handler = msg.connect_is_pinned_notify(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.update_actions();
             }));
             imp.pinned_handler_id.replace(Some(pin_handler));
@@ -1711,7 +1711,7 @@ impl Row {
 
         self.disconnect_properties_handler();
         if let Some(lead) = self.lead_message() {
-            let handler = lead.connect_properties_loaded_notify(clone!(@weak self as obj => move |_| {
+            let handler = lead.connect_properties_loaded_notify(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.update_actions();
                 obj.sync_inline_thread();
             }));

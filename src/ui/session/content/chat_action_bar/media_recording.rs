@@ -124,7 +124,7 @@ impl ChatActionBar {
         self.imp()
             .voice_recorder
             .replace(Some((child, out_path, started)));
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             obj.check_voice_pipeline(pid, 0).await;
         }));
         self.imp()
@@ -132,13 +132,13 @@ impl ChatActionBar {
             .set_label(&gettext("0:00 — Recording Opus voice message…"));
         self.imp().action_bar_stack.set_visible_child_name("recording");
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             obj.send_chat_action(tdlib::enums::ChatAction::RecordingVoiceNote).await;
         }));
 
         let sid = glib::timeout_add_seconds_local(
             1,
-            clone!(@weak self as obj => @default-return glib::ControlFlow::Break, move || {
+            clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::ControlFlow::Break, move || {
                 let elapsed = obj
                     .imp()
                     .voice_recorder
@@ -154,7 +154,7 @@ impl ChatActionBar {
                     .recording_timer_label
                     .set_label(&format!("{mins}:{rem:02} — Recording Opus voice message…"));
                 if secs % 4 == 0 {
-                    utils::spawn(clone!(@weak obj => async move {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         obj.send_chat_action(tdlib::enums::ChatAction::RecordingVoiceNote).await;
                     }));
                 }
@@ -289,7 +289,7 @@ impl ChatActionBar {
                 .activatable(true)
                 .build();
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            row.connect_activated(clone!(@weak self as obj, @weak dialog => move |_| {
+            row.connect_activated(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |_| {
                 dialog.close();
                 let opts = tdlib::types::MessageSendOptions {
                     disable_notification: false,
@@ -304,7 +304,7 @@ impl ChatActionBar {
                     sending_id: 0,
                     ..Default::default()
                 };
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     obj.send_text_message_with_options(Some(opts)).await;
                 }));
             }));
@@ -321,7 +321,7 @@ impl ChatActionBar {
         spin.set_hexpand(true);
         let custom_btn = gtk::Button::with_label(&gettext("Schedule (min)"));
         custom_btn.add_css_class("suggested-action");
-        custom_btn.connect_clicked(clone!(@weak self as obj, @weak dialog, @weak spin => move |_| {
+        custom_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] spin, move |_| {
             let mins = spin.value_as_int().max(1) as i64;
             let ts = glib::DateTime::now_utc().unwrap().to_unix() + mins * 60;
             dialog.close();
@@ -338,7 +338,7 @@ impl ChatActionBar {
                 sending_id: 0,
                 ..Default::default()
             };
-            utils::spawn(clone!(@weak obj => async move {
+            utils::spawn(clone!(#[weak] obj, async move {
                 obj.send_text_message_with_options(Some(opts)).await;
             }));
         }));
@@ -349,7 +349,7 @@ impl ChatActionBar {
         toolbar_view.set_content(Some(&content_box));
         dialog.set_content(Some(&toolbar_view));
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -367,7 +367,7 @@ impl ChatActionBar {
         };
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let count = match tdlib::functions::get_chat_scheduled_messages(chat_id, client_id)
                 .await
             {
@@ -428,7 +428,7 @@ impl ChatActionBar {
         dialog.set_content(Some(&toolbar_view));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -436,13 +436,13 @@ impl ChatActionBar {
             glib::Propagation::Proceed
         }));
         dialog.add_controller(key_ctrl);
-        dialog.connect_close_request(clone!(@weak self as obj => @default-return glib::Propagation::Proceed, move |_| {
+        dialog.connect_close_request(clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::Propagation::Proceed, move |_| {
             obj.refresh_scheduled_button();
             glib::Propagation::Proceed
         }));
         dialog.present();
 
-        utils::spawn(clone!(@weak self as obj, @weak dialog, @weak list_box, @weak status_label => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] list_box, #[weak] status_label, async move {
             let messages = match tdlib::functions::get_chat_scheduled_messages(chat_id, client_id)
                 .await
             {
@@ -507,7 +507,7 @@ impl ChatActionBar {
         let delete_btn = gtk::Button::with_label(&gettext("Delete"));
         delete_btn.add_css_class("destructive-action");
 
-        send_now_btn.connect_clicked(clone!(@weak host as obj, @weak list_box, @weak card => move |btn| {
+        send_now_btn.connect_clicked(clone!(#[weak(rename_to = obj)] host, #[weak] list_box, #[weak] card, move |btn| {
             let Some(text) = text_payload.clone() else {
                 utils::show_toast(
                     &obj,
@@ -522,7 +522,7 @@ impl ChatActionBar {
             } else {
                 fallback_thread_id
             };
-            utils::spawn(clone!(@weak obj, @weak list_box, @weak card => async move {
+            utils::spawn(clone!(#[weak] obj, #[weak] list_box, #[weak] card, async move {
                 let content = tdlib::enums::InputMessageContent::InputMessageText(
                     tdlib::types::InputMessageText {
                         text,
@@ -562,9 +562,9 @@ impl ChatActionBar {
             }));
         }));
 
-        delete_btn.connect_clicked(clone!(@weak host as obj, @weak list_box, @weak card => move |btn| {
+        delete_btn.connect_clicked(clone!(#[weak(rename_to = obj)] host, #[weak] list_box, #[weak] card, move |btn| {
             btn.set_sensitive(false);
-            utils::spawn(clone!(@weak obj, @weak list_box, @weak card => async move {
+            utils::spawn(clone!(#[weak] obj, #[weak] list_box, #[weak] card, async move {
                 match tdlib::functions::delete_messages(chat_id, vec![msg_id], true, client_id)
                     .await
                 {
@@ -750,7 +750,7 @@ impl ChatActionBar {
         let recorder_start = recorder.clone();
         let timer_start = timer_src.clone();
         let cancelled_start = cancelled.clone();
-        utils::spawn(clone!(@weak self as obj, @weak dialog, @weak status_label, @weak timer_label, @weak stop_btn => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] status_label, #[weak] timer_label, #[weak] stop_btn, async move {
             let started = gio::spawn_blocking(|| crate::media_probe::VideoNoteRecorder::start(None)).await;
             match started {
                 Ok(Ok(rec)) => {
@@ -768,7 +768,7 @@ impl ChatActionBar {
                     let timer_tick = timer_start.clone();
                     let sid = glib::timeout_add_seconds_local(
                         1,
-                        clone!(@weak obj, @weak dialog, @weak timer_label => @default-return glib::ControlFlow::Break, move || {
+                        clone!(#[weak] obj, #[weak] dialog, #[weak] timer_label, #[upgrade_or] glib::ControlFlow::Break, move || {
                             let secs = recorder_tick
                                 .borrow()
                                 .as_ref()
@@ -806,7 +806,7 @@ impl ChatActionBar {
         let recorder_cancel = recorder.clone();
         let timer_cancel = timer_src.clone();
         let cancelled_btn = cancelled.clone();
-        cancel_btn.connect_clicked(clone!(@weak dialog => move |_| {
+        cancel_btn.connect_clicked(clone!(#[weak] dialog, move |_| {
             cancelled_btn.set(true);
             let rec_opt = recorder_cancel.borrow_mut().take();
             if let Some(sid) = timer_cancel.borrow_mut().take() {
@@ -822,7 +822,7 @@ impl ChatActionBar {
 
         let recorder_stop = recorder.clone();
         let timer_stop = timer_src.clone();
-        stop_btn.connect_clicked(clone!(@weak self as obj, @weak dialog => move |btn| {
+        stop_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |btn| {
             btn.set_sensitive(false);
             if let Some(sid) = timer_stop.borrow_mut().take() {
                 remove_source_if_registered(sid);
@@ -859,7 +859,7 @@ impl ChatActionBar {
     ) {
         let dialog_weak = dialog.clone();
         let target = self.send_target();
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let finalized = gio::spawn_blocking(move || recorder.stop_and_finalize()).await;
             dialog_weak.close();
             match finalized {

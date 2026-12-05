@@ -526,7 +526,7 @@ impl ChatHistoryRow {
         let Some(item) = item else {
             return;
         };
-        let handler = item.connect_grouping_changed(glib::clone!(@weak self as obj => move |item| {
+        let handler = item.connect_grouping_changed(glib::clone!(#[weak(rename_to = obj)] self, move |item| {
             if let Some(row) = obj.child().and_then(|w| w.downcast::<ui::MessageRow>().ok()) {
                 row.set_grouped_with_older(item.grouped_with_older());
                 row.set_grouped_with_newer(item.grouped_with_newer());

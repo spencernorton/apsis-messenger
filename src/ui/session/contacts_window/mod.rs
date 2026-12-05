@@ -113,7 +113,7 @@ mod imp {
             self.sort_model.set_incremental(true);
             self.search_filter.replace(Some(filter));
 
-            self.search_entry.connect_search_changed(clone!(@weak obj => move |entry| {
+            self.search_entry.connect_search_changed(clone!(#[weak] obj, move |entry| {
                 let imp = obj.imp();
                 *imp.search_text.borrow_mut() = entry.text().to_string();
                 let filter = imp.search_filter.borrow().clone();
@@ -123,15 +123,15 @@ mod imp {
             }));
 
             self.add_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.show_add_contact_dialog();
                 }));
             self.refresh_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.refresh_contacts();
                 }));
             self.remove_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.remove_selected_contact();
                 }));
         }
@@ -177,7 +177,7 @@ impl ContactsWindow {
 
         obj.imp().session.set(session).unwrap();
 
-        utils::spawn(clone!(@weak obj => async move {
+        utils::spawn(clone!(#[weak] obj, async move {
             obj.fetch_contacts().await;
         }));
 
@@ -216,7 +216,7 @@ impl ContactsWindow {
     }
 
     fn refresh_contacts(&self) {
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let ok = obj.fetch_contacts().await;
             obj.imp().toast_overlay.add_toast(adw::Toast::new(&if ok {
                 gettext("Contacts refreshed")
@@ -263,11 +263,11 @@ impl ContactsWindow {
 
         dialog.choose(
             gio::Cancellable::NONE,
-            clone!(@weak self as obj => move |response| {
+            clone!(#[weak(rename_to = obj)] self, move |response| {
                 if response != "remove" {
                     return;
                 }
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::remove_contacts(vec![user_id], client_id).await {
                         Ok(()) => {
                             if let Some(list) = obj.imp().contacts.borrow().as_ref() {
@@ -355,18 +355,8 @@ impl ContactsWindow {
         toast_overlay.set_child(Some(&toolbar_view));
         dialog.set_content(Some(&toast_overlay));
 
-        import_button.connect_clicked(clone!(
-            @weak dialog,
-            @weak toast_overlay,
-            @weak first_row,
-            @weak last_row,
-            @weak phone_row => move |_| {
-                utils::spawn(clone!(
-                    @weak dialog,
-                    @weak toast_overlay,
-                    @weak first_row,
-                    @weak last_row,
-                    @weak phone_row => async move {
+        import_button.connect_clicked(clone!(#[weak] dialog, #[weak] toast_overlay, #[weak] first_row, #[weak] last_row, #[weak] phone_row, move |_| {
+                utils::spawn(clone!(#[weak] dialog, #[weak] toast_overlay, #[weak] first_row, #[weak] last_row, #[weak] phone_row, async move {
                         let file_dialog = gtk::FileDialog::builder()
                             .title(gettext("Import Contact (.vcf)"))
                             .modal(true)
@@ -413,13 +403,7 @@ impl ContactsWindow {
             }
         ));
 
-        add_button.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak toast_overlay,
-            @weak first_row,
-            @weak last_row,
-            @weak phone_row => move |_| {
+        add_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] toast_overlay, #[weak] first_row, #[weak] last_row, #[weak] phone_row, move |_| {
                 let first_name = first_row.text().trim().to_string();
                 let last_name = last_row.text().trim().to_string();
                 let phone_number = phone_row.text().trim().to_string();
@@ -439,7 +423,7 @@ impl ContactsWindow {
                 };
 
                 dialog.close();
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match crate::contacts::add_contact(contact, client_id).await {
                         Ok(_) => {
                             obj.fetch_contacts().await;
@@ -459,8 +443,7 @@ impl ContactsWindow {
         ));
 
         let key_controller = gtk::EventControllerKey::new();
-        key_controller.connect_key_pressed(clone!(
-            @weak dialog => @default-return glib::Propagation::Proceed,
+        key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
             move |_, key, _, _| {
                 if key == gtk::gdk::Key::Escape {
                     dialog.close();

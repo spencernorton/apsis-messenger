@@ -439,7 +439,7 @@ mod imp {
             obj.setup_expressions();
             glib::timeout_add_seconds_local(
                 60,
-                clone!(@weak obj => @default-return glib::ControlFlow::Break, move || {
+                clone!(#[weak] obj, #[upgrade_or] glib::ControlFlow::Break, move || {
                     obj.refresh_header_subtitle();
                     glib::ControlFlow::Continue
                 }),
@@ -447,7 +447,7 @@ mod imp {
             self.search_bar.connect_entry(&*self.search_entry);
 
             self.search_bar
-                .connect_search_mode_enabled_notify(clone!(@weak obj => move |bar| {
+                .connect_search_mode_enabled_notify(clone!(#[weak] obj, move |bar| {
                     if bar.is_search_mode() {
                         obj.imp().search_entry.grab_focus();
                     } else {
@@ -466,32 +466,32 @@ mod imp {
             self.search_filter_dropdown.set_model(Some(&filter_model));
             self.search_filter_dropdown.set_selected(0);
             self.search_filter_dropdown
-                .connect_selected_notify(clone!(@weak obj => move |_| {
+                .connect_selected_notify(clone!(#[weak] obj, move |_| {
                     let q = obj.imp().search_entry.text().to_string();
                     obj.perform_in_chat_search(q);
                 }));
             self.search_entry
-                .connect_search_changed(clone!(@weak obj => move |entry| {
+                .connect_search_changed(clone!(#[weak] obj, move |entry| {
                     obj.perform_in_chat_search(entry.text().to_string());
                 }));
 
             self.search_entry
-                .connect_activate(clone!(@weak obj => move |_| {
+                .connect_activate(clone!(#[weak] obj, move |_| {
                     obj.step_search_match(true);
                 }));
 
             self.search_prev_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.step_search_match(true);
                 }));
 
             self.search_next_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.step_search_match(false);
                 }));
 
             self.pinned_banner_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     let msg_id = obj.imp().pinned_message_id.get();
                     if msg_id != 0 {
                         obj.scroll_to_message(msg_id);
@@ -499,54 +499,54 @@ mod imp {
                 }));
 
             self.unpin_banner_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.unpin_current_banner_message();
                 }));
 
             self.selection_cancel_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.exit_selection_mode();
                 }));
             self.secret_ttl_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.show_secret_ttl_dialog();
                 }));
             self.selection_forward_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.batch_forward_selected();
                 }));
             self.selection_copy_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.batch_copy_selected();
                 }));
             self.selection_export_md_button
-                .connect_clicked(clone!(@weak obj => move |_| {
-                    utils::spawn(clone!(@weak obj => async move {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         obj.export_transcript(false, true).await;
                     }));
                 }));
             self.selection_delete_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.batch_delete_selected();
                 }));
 
             self.voice_call_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.start_private_call(false);
                 }));
             self.video_call_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.start_private_call(true);
                 }));
             self.group_call_button
-                .connect_clicked(clone!(@weak obj => move |_| {
+                .connect_clicked(clone!(#[weak] obj, move |_| {
                     obj.open_group_call();
                 }));
 
             // Right-clicking empty topics panel or top bar space opens a cursor-anchored
             // context menu with New Topic and layout controls (zero fixed bottom buttons).
             let panel_rclick = gtk::GestureClick::builder().button(3).build();
-            panel_rclick.connect_released(clone!(@weak obj => move |gesture, _, x, y| {
+            panel_rclick.connect_released(clone!(#[weak] obj, move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 let panel = obj.imp().forum_topics_panel.get();
                 obj.show_topic_context_menu(&panel, x, y, None);
@@ -554,7 +554,7 @@ mod imp {
             self.forum_topics_panel.add_controller(panel_rclick);
 
             let scroller_rclick = gtk::GestureClick::builder().button(3).build();
-            scroller_rclick.connect_released(clone!(@weak obj => move |gesture, _, x, y| {
+            scroller_rclick.connect_released(clone!(#[weak] obj, move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 let scroller = obj.imp().forum_topics_scroller.get();
                 obj.show_topic_context_menu(&scroller, x, y, None);
@@ -562,7 +562,7 @@ mod imp {
             self.forum_topics_scroller.add_controller(scroller_rclick);
 
             let esc_ctrl = gtk::EventControllerKey::new();
-            esc_ctrl.connect_key_pressed(clone!(@weak obj => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+            esc_ctrl.connect_key_pressed(clone!(#[weak] obj, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
                 if key == gdk::Key::Escape && obj.is_selection_mode() {
                     obj.exit_selection_mode();
                     return glib::Propagation::Stop;
@@ -577,7 +577,7 @@ mod imp {
             if utils::has_setting_key(&settings, "wide-chat-layout") {
                 settings.connect_changed(
                     Some("wide-chat-layout"),
-                    clone!(@weak obj => move |s, _| {
+                    clone!(#[weak] obj, move |s, _| {
                         obj.apply_wide_layout(s.boolean("wide-chat-layout"));
                     }),
                 );
@@ -585,7 +585,7 @@ mod imp {
             if utils::has_setting_key(&settings, "forum-topics-layout") {
                 settings.connect_changed(
                     Some("forum-topics-layout"),
-                    clone!(@weak obj => move |_, _| {
+                    clone!(#[weak] obj, move |_, _| {
                         obj.apply_forum_topics_layout();
                     }),
                 );
@@ -593,7 +593,7 @@ mod imp {
             if utils::has_setting_key(&settings, "ghost-mode") {
                 settings.connect_changed(
                     Some("ghost-mode"),
-                    clone!(@weak obj => move |s, _| {
+                    clone!(#[weak] obj, move |s, _| {
                         if !s.boolean("ghost-mode") && !obj.imp().viewed_message_ids.borrow().is_empty() {
                             obj.imp().viewed_message_ids_changed.set(true);
                             obj.schedule_view_messages();
@@ -604,15 +604,15 @@ mod imp {
             let _ = self.settings.set(settings);
 
             self.chat_toolbar_view
-                .connect_top_bar_height_notify(clone!(@weak obj => move |_| {
+                .connect_top_bar_height_notify(clone!(#[weak] obj, move |_| {
                     obj.sync_toolbar_insets();
                 }));
             self.chat_column_view
-                .connect_top_bar_height_notify(clone!(@weak obj => move |_| {
+                .connect_top_bar_height_notify(clone!(#[weak] obj, move |_| {
                     obj.sync_toolbar_insets();
                 }));
             self.chat_column_view
-                .connect_bottom_bar_height_notify(clone!(@weak obj => move |_| {
+                .connect_bottom_bar_height_notify(clone!(#[weak] obj, move |_| {
                     obj.sync_toolbar_insets();
                 }));
             obj.sync_toolbar_insets();
@@ -622,14 +622,14 @@ mod imp {
             self.window_title
                 .set_tooltip_text(Some(&gettext("Click to view profile or chat info")));
             let title_lclick = gtk::GestureClick::builder().button(1).build();
-            title_lclick.connect_released(clone!(@weak obj => move |gesture, _, _, _| {
+            title_lclick.connect_released(clone!(#[weak] obj, move |gesture, _, _, _| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 obj.open_info_dialog();
             }));
             self.window_title.add_controller(title_lclick);
 
             let title_rclick = gtk::GestureClick::builder().button(3).build();
-            title_rclick.connect_released(clone!(@weak obj => move |gesture, _, x, y| {
+            title_rclick.connect_released(clone!(#[weak] obj, move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 obj.show_header_context_menu(x, y);
             }));
@@ -637,14 +637,14 @@ mod imp {
 
             // Drag-and-drop files/images directly onto chat history
             let drop_target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
-            drop_target.connect_enter(clone!(@weak obj => @default-return gdk::DragAction::COPY, move |_, _, _| {
+            drop_target.connect_enter(clone!(#[weak] obj, #[upgrade_or] gdk::DragAction::COPY, move |_, _, _| {
                 obj.imp().background.add_css_class("drop-target-active");
                 gdk::DragAction::COPY
             }));
-            drop_target.connect_leave(clone!(@weak obj => move |_| {
+            drop_target.connect_leave(clone!(#[weak] obj, move |_| {
                 obj.imp().background.remove_css_class("drop-target-active");
             }));
-            drop_target.connect_drop(clone!(@weak obj => @default-return false, move |_, value, _, _| {
+            drop_target.connect_drop(clone!(#[weak] obj, #[upgrade_or] false, move |_, value, _, _| {
                 obj.imp().background.remove_css_class("drop-target-active");
                 let Ok(file_list) = value.get::<gdk::FileList>() else {
                     return false;
@@ -666,8 +666,7 @@ mod imp {
             let wheel_scroll =
                 gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
             wheel_scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
-            wheel_scroll.connect_scroll(clone!(
-                @weak obj => @default-return glib::Propagation::Proceed,
+            wheel_scroll.connect_scroll(clone!(#[weak] obj, #[upgrade_or] glib::Propagation::Proceed,
                 move |ctrl, _dx, dy| obj.handle_smooth_wheel_scroll(ctrl, dy)
             ));
             self.scrolled_window.add_controller(wheel_scroll);
@@ -678,29 +677,28 @@ mod imp {
             // cannot be left to the rows). Events pass on until the gesture is clearly
             // sideways; from then on they drive the row under the pointer instead.
             let pointer = gtk::EventControllerMotion::new();
-            pointer.connect_enter(clone!(@weak obj => move |_, x, y| {
+            pointer.connect_enter(clone!(#[weak] obj, move |_, x, y| {
                 obj.imp().swipe_pointer.set((x, y));
             }));
-            pointer.connect_motion(clone!(@weak obj => move |_, x, y| {
+            pointer.connect_motion(clone!(#[weak] obj, move |_, x, y| {
                 obj.imp().swipe_pointer.set((x, y));
             }));
             self.chat_overlay.add_controller(pointer);
             let swipe = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
             swipe.set_propagation_phase(gtk::PropagationPhase::Capture);
-            swipe.connect_scroll_begin(clone!(@weak obj => move |_| {
+            swipe.connect_scroll_begin(clone!(#[weak] obj, move |_| {
                 obj.swipe_gesture_begin();
             }));
-            swipe.connect_scroll(clone!(
-                @weak obj => @default-return glib::Propagation::Proceed,
+            swipe.connect_scroll(clone!(#[weak] obj, #[upgrade_or] glib::Propagation::Proceed,
                 move |ctrl, dx, dy| obj.swipe_gesture_scroll(ctrl.unit(), dx, dy)
             ));
-            swipe.connect_scroll_end(clone!(@weak obj => move |_| {
+            swipe.connect_scroll_end(clone!(#[weak] obj, move |_| {
                 obj.swipe_gesture_end();
             }));
             self.chat_overlay.add_controller(swipe);
 
             // The ⋮ menu re-reads what this chat allows as it opens.
-            self.chat_menu_button.connect_active_notify(clone!(@weak obj => move |button| {
+            self.chat_menu_button.connect_active_notify(clone!(#[weak] obj, move |button| {
                 if button.is_active() {
                     if let Some(chat) = obj.chat() {
                         // Membership may have changed elsewhere; the flags arrive later.
@@ -711,7 +709,7 @@ mod imp {
             }));
 
             let adj = self.list_view.vadjustment().unwrap();
-            adj.connect_value_changed(clone!(@weak obj => move |adj| {
+            adj.connect_value_changed(clone!(#[weak] obj, move |adj| {
                 obj.schedule_visible_rescan();
                 obj.view_messages();
 
@@ -745,7 +743,7 @@ mod imp {
                 if has_newer && adj.value() + adj.page_size() >= adj.upper() - adj.page_size() * 1.2 {
                     if let Some(model) = imp.model.borrow().clone() {
                         imp.is_loading_messages.set(true);
-                        utils::spawn(clone!(@weak obj, @weak model => async move {
+                        utils::spawn(clone!(#[weak] obj, #[weak] model, async move {
                             let _ = model.load_newer_messages(25).await;
                             if obj.owns_model(&model) {
                                 obj.imp().is_loading_messages.set(false);
@@ -764,7 +762,7 @@ mod imp {
                 if let Some(model) = model_opt {
                     imp.is_loading_messages.set(true);
 
-                    utils::spawn(clone!(@weak obj, @weak model => async move {
+                    utils::spawn(clone!(#[weak] obj, #[weak] model, async move {
                         if let Err(model::ChatHistoryError::Tdlib(e)) =
                             model.load_older_messages(20).await
                         {
@@ -778,7 +776,7 @@ mod imp {
                 }
             }));
 
-            adj.connect_upper_notify(clone!(@weak obj => move |_| {
+            adj.connect_upper_notify(clone!(#[weak] obj, move |_| {
                 if obj.sticky() || obj.imp().is_auto_scrolling.get() {
                     obj.snap_to_bottom_immediately();
                 } else {
@@ -786,7 +784,7 @@ mod imp {
                 }
             }));
 
-            adj.connect_page_size_notify(clone!(@weak obj => move |adj| {
+            adj.connect_page_size_notify(clone!(#[weak] obj, move |adj| {
                 if obj.sticky() {
                     obj.snap_to_bottom_immediately();
                 } else {
@@ -836,7 +834,7 @@ mod imp {
 
             let obj = self.obj();
             if let Some(window) = obj.parent_window() {
-                let handler_id = window.connect_is_active_notify(clone!(@weak obj => move |win| {
+                let handler_id = window.connect_is_active_notify(clone!(#[weak] obj, move |win| {
                     if win.is_active() && !obj.imp().viewed_message_ids.borrow().is_empty() {
                         obj.imp().viewed_message_ids_changed.set(true);
                         obj.schedule_view_messages();
@@ -958,7 +956,7 @@ impl ChatHistory {
         }
         let anchor = chat.last_read_inbox_message_id();
         let (chat_id, client_id) = (chat.id(), chat.session_().client_().id());
-        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             // The newer messages after the last read one (with nothing read yet, after the
             // first possible message).
             let from = if anchor != 0 { anchor } else { FIRST_SERVER_MESSAGE_ID };
@@ -1025,7 +1023,7 @@ impl ChatHistory {
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
 
-        jump_btn.connect_clicked(clone!(@weak self as obj, @weak dialog, @weak calendar => move |_| {
+        jump_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] calendar, move |_| {
             let dt = calendar.date();
             let end_of_day = glib::DateTime::from_local(
                 dt.year(),
@@ -1038,7 +1036,7 @@ impl ChatHistory {
             .unwrap_or(dt);
             let ts = i32::try_from(end_of_day.to_unix()).unwrap_or(i32::MAX);
             dialog.close();
-            utils::spawn(clone!(@weak obj => async move {
+            utils::spawn(clone!(#[weak] obj, async move {
                 match tdlib::functions::get_chat_message_by_date(chat_id, ts, client_id).await {
                     Ok(tdlib::enums::Message::Message(m)) => {
                         obj.scroll_to_message(m.id);
@@ -1053,7 +1051,7 @@ impl ChatHistory {
         tv.set_content(Some(&vbox));
         dialog.set_content(Some(&tv));
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;
@@ -1137,14 +1135,14 @@ impl ChatHistory {
             _ => gettext("View Group / Channel Info"),
         };
         let info_btn = make_item(&info_label);
-        info_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+        info_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
             popover.popdown();
             obj.open_info_dialog();
         }));
         menu_box.append(&info_btn);
 
         let search_btn = make_item(&gettext("Search in Chat"));
-        search_btn.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+        search_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
             popover.popdown();
             obj.toggle_search();
         }));
@@ -1178,7 +1176,7 @@ impl ChatHistory {
     }
 
     pub(super) fn request_sponsored_message(&self, chat: &model::Chat, list: &gio::ListStore) {
-        utils::spawn(clone!(@weak chat, @weak list => async move {
+        utils::spawn(clone!(#[weak] chat, #[weak] list, async move {
             match model::SponsoredMessage::request(&chat).await {
                 Ok(sponsored_message) => {
                     if let Some(sponsored_message) = sponsored_message {
@@ -1231,7 +1229,7 @@ impl ChatHistory {
         if imp.view_gate_closers.get() > 0 || imp.visible_rescan_scheduled.replace(true) {
             return;
         }
-        glib::idle_add_local_once(clone!(@weak self as obj => move || {
+        glib::idle_add_local_once(clone!(#[weak(rename_to = obj)] self, move || {
             obj.imp().visible_rescan_scheduled.set(false);
             obj.register_visible_rows();
         }));
@@ -1272,7 +1270,7 @@ impl ChatHistory {
             return;
         }
 
-        glib::idle_add_local_once(clone!(@weak self as obj => move || {
+        glib::idle_add_local_once(clone!(#[weak(rename_to = obj)] self, move || {
             obj.imp().view_messages_scheduled.set(false);
             obj.view_messages();
         }));
@@ -1303,7 +1301,7 @@ impl ChatHistory {
 
         let strip = ui::MessageRow::reaction_strip();
         menu.add_child(&strip, "reactions");
-        menu.connect_show(clone!(@weak strip => move |menu| {
+        menu.connect_show(clone!(#[weak] strip, move |menu| {
             // Adding the class on every open restarts the strip's CSS entrance animation.
             strip.add_css_class("opening");
             // The popover focuses its first focusable child, a reaction, so Enter would react
@@ -1314,7 +1312,7 @@ impl ChatHistory {
                 strip.set_can_focus(true);
             }
         }));
-        menu.connect_closed(clone!(@weak strip => move |_| strip.remove_css_class("opening")));
+        menu.connect_closed(clone!(#[weak] strip, move |_| strip.remove_css_class("opening")));
 
         (menu, strip)
     }
@@ -1408,7 +1406,7 @@ impl ChatHistory {
                 model.clone().upcast()
             };
 
-            utils::spawn(clone!(@weak self as obj, @weak model => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, async move {
                 let _gate = initial_gate;
                 if model.thread_filter() == model::PENDING_TOPIC {
                     return;
@@ -1469,7 +1467,7 @@ impl ChatHistory {
             }));
 
             let new_msg_handler =
-                chat.connect_new_message(clone!(@weak self as obj => move |_, msg| {
+                chat.connect_new_message(clone!(#[weak(rename_to = obj)] self, move |_, msg| {
                     if msg.is_outgoing() {
                         obj.imp().background.animate();
                     } else {
@@ -1480,16 +1478,16 @@ impl ChatHistory {
                     }
                 }));
             let pin_changed_handler =
-                chat.connect_pinned_message_changed(clone!(@weak self as obj => move |chat| {
+                chat.connect_pinned_message_changed(clone!(#[weak(rename_to = obj)] self, move |chat| {
                     obj.refresh_pinned_message(chat);
                 }));
             let perm_handler =
-                chat.connect_permissions_notify(clone!(@weak self as obj => move |chat| {
+                chat.connect_permissions_notify(clone!(#[weak(rename_to = obj)] self, move |chat| {
                     obj.imp()
                         .unpin_banner_button
                         .set_visible(chat.can_pin_messages());
                 }));
-            let flags_handler = chat.connect_deletion_flags_changed(clone!(@weak self as obj => move |chat| {
+            let flags_handler = chat.connect_deletion_flags_changed(clone!(#[weak(rename_to = obj)] self, move |chat| {
                 if obj.chat().as_ref() == Some(chat) {
                     obj.update_removal_actions(chat);
                 }
@@ -1503,9 +1501,7 @@ impl ChatHistory {
 
             if let model::ChatType::Supergroup(sg) = chat.chat_type() {
                 if !sg.is_channel() {
-                    let sg_handler = sg.connect_is_forum_notify(clone!(
-                        @weak self as obj,
-                        @weak chat => move |_| {
+                    let sg_handler = sg.connect_is_forum_notify(clone!(#[weak(rename_to = obj)] self, #[weak] chat, move |_| {
                             if obj.chat().as_ref() == Some(&chat) {
                                 obj.refresh_header_subtitle();
                                 obj.refresh_topic_actions();
@@ -1524,7 +1520,7 @@ impl ChatHistory {
             // GTK otherwise keeps its scroll anchor on the previous newest message, and the
             // new row opening under it (its entrance) would end one row below the view.
             // Connected after `set_model`, so the list has taken the change in first.
-            selection.connect_items_changed(clone!(@weak self as obj => move |list, position, _removed, added| {
+            selection.connect_items_changed(clone!(#[weak(rename_to = obj)] self, move |list, position, _removed, added| {
                 if position == 0 && added > 0 && obj.sticky() && list.n_items() > 0 {
                     obj.imp().list_view.scroll_to(0, gtk::ListScrollFlags::NONE, None);
                 }
@@ -1717,8 +1713,7 @@ impl ChatHistory {
 
         if imp.smooth_scroll_tick_id.borrow().is_none() {
             imp.smooth_scroll_last_time_us.set(0);
-            let tick_id = imp.scrolled_window.add_tick_callback(clone!(
-                @weak self as obj => @default-return glib::ControlFlow::Break,
+            let tick_id = imp.scrolled_window.add_tick_callback(clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::ControlFlow::Break,
                 move |_, clock| obj.tick_smooth_scroll(clock)
             ));
             imp.smooth_scroll_tick_id.replace(Some(tick_id));
@@ -1808,7 +1803,7 @@ impl ChatHistory {
             if model.has_unloaded_newer() {
                 self.cancel_smooth_scroll();
                 imp.is_auto_scrolling.set(true);
-                utils::spawn(clone!(@weak self as obj, @weak model => async move {
+                utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, async move {
                     let _ = model.reset_to_latest().await;
                     obj.perform_jump_to_bottom(seq);
                 }));
@@ -1845,7 +1840,7 @@ impl ChatHistory {
 
         // One idle snap after GTK settles row allocations, plus a bounded safety clear so
         // `is_auto_scrolling` can never remain stuck true.
-        glib::idle_add_local_once(clone!(@weak self as obj => move || {
+        glib::idle_add_local_once(clone!(#[weak(rename_to = obj)] self, move || {
             if obj.imp().auto_scroll_seq.get() == seq && obj.imp().is_auto_scrolling.get() {
                 obj.snap_to_bottom_immediately();
                 obj.imp().is_auto_scrolling.set(false);
@@ -1854,7 +1849,7 @@ impl ChatHistory {
         }));
         glib::timeout_add_local_once(
             std::time::Duration::from_millis(250),
-            clone!(@weak self as obj => move || {
+            clone!(#[weak(rename_to = obj)] self, move || {
                 if obj.imp().auto_scroll_seq.get() == seq {
                     obj.imp().is_auto_scrolling.set(false);
                     obj.update_sticky_from_adjustment();
@@ -1868,7 +1863,7 @@ impl ChatHistory {
         let seq = imp.pinned_seq.get().wrapping_add(1);
         imp.pinned_seq.set(seq);
 
-        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             match chat.fetch_pinned_message().await {
                 Ok(Some(pinned)) => {
                     if obj.imp().pinned_seq.get() != seq {
@@ -1915,7 +1910,7 @@ impl ChatHistory {
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
 
-        utils::spawn(clone!(@weak self as obj, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             match tdlib::functions::unpin_chat_message(chat_id, msg_id, client_id).await {
                 Ok(()) => {
                     chat.emit_by_name::<()>("pinned-message-changed", &[]);
@@ -1970,7 +1965,7 @@ impl ChatHistory {
             );
             let chat_id = chat.id();
             let client_id = chat.session_().client_().id();
-            utils::spawn(clone!(@weak self as obj => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                 if let Ok(tdlib::enums::Chat::Chat(info)) =
                     tdlib::functions::get_chat(chat_id, client_id).await
                 {
@@ -2010,13 +2005,13 @@ impl ChatHistory {
         dialog.set_default_response(Some("apply"));
         dialog.connect_response(
             None,
-            clone!(@weak self as obj, @weak dropdown => move |dlg, resp| {
+            clone!(#[weak(rename_to = obj)] self, #[weak] dropdown, move |dlg, resp| {
                 if resp == "apply" {
                     let secs = crate::secret_chat::SECRET_TTL_PRESETS
                         .get(dropdown.selected() as usize)
                         .map(|(s, _)| *s)
                         .unwrap_or(0);
-                    utils::spawn(clone!(@weak obj => async move {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         match tdlib::functions::set_chat_message_auto_delete_time(
                             chat_id,
                             secs,
@@ -2163,7 +2158,7 @@ impl ChatHistory {
             parent.as_ref(),
             chat_id,
             &title,
-            clone!(@weak self as obj => move || {
+            clone!(#[weak(rename_to = obj)] self, move || {
                 obj.imp().background.apply_wallpaper_settings();
             }),
         );
@@ -2296,7 +2291,7 @@ impl ChatHistory {
             return;
         }
         imp.is_loading_messages.set(true);
-        utils::spawn(clone!(@weak self as obj, @weak model, @weak adj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] model, #[weak] adj, async move {
             for _ in 0..TOP_UP_ROUNDS {
                 let before = model.loaded_message_count();
                 if !matches!(model.load_older_messages(40).await, Ok(true)) {
@@ -2493,7 +2488,7 @@ impl ChatHistory {
 
         // Nothing counts as read while the view is still on its way to the target.
         let gate = self.close_view_gate();
-        utils::spawn(clone!(@weak self as obj, @weak history_model, @weak chat => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] history_model, #[weak] chat, async move {
             let _gate = gate;
             // A target in another listed topic: select that topic, which scrolls once it has loaded.
             if obj.imp().active_thread_id.get() != 0 {
@@ -2810,7 +2805,7 @@ where
     F: Fn(i64, i32) -> Fut + 'static,
     Fut: Future<Output = Result<(), tdlib::types::Error>>,
 {
-    utils::spawn(clone!(@weak chat => async move  {
+    utils::spawn(clone!(#[weak] chat, async move  {
         if let Err(e) = op(
             chat.id(),
             chat.session_().client_().id(),

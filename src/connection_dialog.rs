@@ -971,7 +971,7 @@ pub(crate) fn show(
 
     {
         let weak = Rc::downgrade(&dialog);
-        type_row.connect_selected_notify(clone!(@weak ssh_hint, @weak singbox_hint => move |_| {
+        type_row.connect_selected_notify(clone!(#[weak] ssh_hint, #[weak] singbox_hint, move |_| {
             let Some(d) = weak.upgrade() else { return };
             if !d.applying_profile.get() {
                 d.reset_hidden_state();
@@ -1059,9 +1059,9 @@ pub(crate) fn show(
             }
         });
     }
-    paste.connect_clicked(clone!(@weak link_row => move |button| {
+    paste.connect_clicked(clone!(#[weak] link_row, move |button| {
         let clipboard = button.clipboard();
-        clipboard.read_text_async(gio::Cancellable::NONE, clone!(@weak link_row => move |result| {
+        clipboard.read_text_async(gio::Cancellable::NONE, clone!(#[weak] link_row, move |result| {
             if let Ok(Some(text)) = result {
                 link_row.set_text(text.trim());
             }
@@ -1070,7 +1070,7 @@ pub(crate) fn show(
 
     {
         let weak = Rc::downgrade(&dialog);
-        choose_key.connect_clicked(clone!(@weak window => move |_| {
+        choose_key.connect_clicked(clone!(#[weak] window, move |_| {
         let weak = weak.clone();
         let file_dialog = gtk::FileDialog::builder().title(gettext("Choose your SSH key")).modal(true).build();
         if let Some(home) = glib::home_dir().to_str() {
@@ -1143,7 +1143,7 @@ pub(crate) fn show(
         });
     }
 
-    cancel.connect_clicked(clone!(@weak window => move |_| window.close()));
+    cancel.connect_clicked(clone!(#[weak] window, move |_| window.close()));
 
     // Save: add (and switch to it) or edit.
     let on_done = Rc::new(on_done);
@@ -1189,7 +1189,7 @@ pub(crate) fn show(
 
     let key = gtk::EventControllerKey::new();
     key.connect_key_pressed(
-        clone!(@weak window => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        clone!(#[weak] window, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 window.close();
                 return glib::Propagation::Stop;

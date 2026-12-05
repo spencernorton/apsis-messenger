@@ -508,11 +508,7 @@ pub(crate) fn present_stories_viewer(
 
     // Keyboard shortcuts: Escape closes, Left/Right steps when reply entry isn't focused
     let key_ctrl = gtk::EventControllerKey::new();
-    key_ctrl.connect_key_pressed(clone!(
-        @weak win,
-        @weak prev_btn,
-        @weak next_btn,
-        @weak reply_entry => @default-return glib::Propagation::Proceed,
+    key_ctrl.connect_key_pressed(clone!(#[weak] win, #[weak] prev_btn, #[weak] next_btn, #[weak] reply_entry, #[upgrade_or] glib::Propagation::Proceed,
         move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 win.close();

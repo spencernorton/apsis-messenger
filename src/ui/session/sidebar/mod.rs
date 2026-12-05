@@ -119,7 +119,7 @@ mod imp {
 
             if let Some(session) = session {
                 session.archive_chat_list().connect_items_changed(
-                    clone!(@weak obj, @weak session => move |chat_list, _, _, _| {
+                    clone!(#[weak] obj, #[weak(rename_to = _session)] session, move |chat_list, _, _, _| {
                         if chat_list.n_items() == 0 {
                             obj.imp().navigation_view.pop_to_tag("chats");
                         }
@@ -330,7 +330,7 @@ impl Sidebar {
         let client_id = session.client_().id();
         self.start_connection_watch(client_id);
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let snap = match crate::connection::snapshot(client_id).await {
                 Ok(snap) => snap,
                 Err(e) => {
@@ -488,10 +488,10 @@ impl Sidebar {
                     } else if entry.id != chosen {
                         row.set_activatable(true);
                         let id = entry.id.clone();
-                        row.connect_activated(clone!(@weak obj, @weak pop => move |_| {
+                        row.connect_activated(clone!(#[weak] obj, #[weak] pop, move |_| {
                             pop.popdown();
                             let id = id.clone();
-                            utils::spawn(clone!(@weak obj => async move {
+                            utils::spawn(clone!(#[weak] obj, async move {
                                 match crate::connection::select(&id, client_id).await {
                                     Ok(message) => utils::show_toast(&obj, message),
                                     Err(e) if crate::proxy_manager::is_superseded(&e) => {}
@@ -535,7 +535,7 @@ impl Sidebar {
             .hexpand(true)
             .build();
         settings_button.add_css_class("flat");
-        settings_button.connect_clicked(clone!(@weak self as obj, @weak popover => move |_| {
+        settings_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |_| {
             popover.popdown();
             let _ = obj.activate_action("session.show-connection-settings", None);
         }));
@@ -651,13 +651,13 @@ impl Sidebar {
             .build();
         add_member_button.add_css_class("flat");
         members_row.add_suffix(&add_member_button);
-        add_member_button.connect_clicked(clone!(@weak self as obj, @weak members_row, @strong members => move |_| {
+        add_member_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] members_row, #[strong] members, move |_| {
             let Some(ui_session) = obj.ancestor(ui::Session::static_type()).and_downcast::<ui::Session>() else {
                 return;
             };
             let contacts = ui::ContactsWindow::new(ui_session.clone());
             contacts.set_picker(&gettext("Add Member"));
-            contacts.connect_contact_activated(clone!(@weak members_row, @strong members => move |_, user_id| {
+            contacts.connect_contact_activated(clone!(#[weak] members_row, #[strong] members, move |_, user_id| {
                 let mut list = members.borrow_mut();
                 if !list.contains(&user_id) {
                     list.push(user_id);
@@ -667,7 +667,7 @@ impl Sidebar {
                     &[("count", &list.len().to_string())],
                 ));
             }));
-            contacts.present(&ui_session);
+            contacts.present(Some(&ui_session));
         }));
         let auto_delete_model = gtk::StringList::new(&[
             &gettext("Off"),
@@ -703,7 +703,7 @@ impl Sidebar {
 
         type_row.connect_notify_local(
             Some("selected"),
-            clone!(@weak type_row as combo, @weak forum_row, @weak members_row => move |_, _| {
+            clone!(#[weak(rename_to = combo)] type_row, #[weak] forum_row, #[weak] members_row, move |_, _| {
                 let selected = combo.selected();
                 forum_row.set_sensitive(selected == 1);
                 members_row.set_sensitive(selected == 0);
@@ -711,16 +711,7 @@ impl Sidebar {
         );
         forum_row.set_sensitive(true);
 
-        create_button.connect_clicked(clone!(
-            @weak self as obj,
-            @weak dialog,
-            @weak type_row,
-            @weak title_row,
-            @weak description_row,
-            @strong members,
-            @weak auto_delete_row,
-            @weak forum_switch,
-            @weak session => move |_| {
+        create_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] type_row, #[weak] title_row, #[weak] description_row, #[strong] members, #[weak] auto_delete_row, #[weak] forum_switch, #[weak] session, move |_| {
                 let title = title_row.text().trim().to_string();
                 if title.is_empty() {
                     utils::show_toast(&obj, gettext("Enter a title first"));
@@ -735,7 +726,7 @@ impl Sidebar {
                     .unwrap_or(0);
                 let member_ids: Vec<i64> = members.borrow().clone();
                 dialog.close();
-                utils::spawn(clone!(@weak obj, @weak session => async move {
+                utils::spawn(clone!(#[weak] obj, #[weak] session, async move {
                     let created = match kind {
                         0 => {
                             tdlib::functions::create_new_basic_group_chat(
@@ -810,7 +801,7 @@ impl Sidebar {
         ));
 
         let key_ctrl = gtk::EventControllerKey::new();
-        key_ctrl.connect_key_pressed(clone!(@weak dialog => @default-return glib::Propagation::Proceed, move |_, key, _, _| {
+        key_ctrl.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 dialog.close();
                 return glib::Propagation::Stop;

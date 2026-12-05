@@ -356,7 +356,7 @@ fn save_contact_vcf(widget: &gtk::Widget, contact: tdlib::types::Contact) {
         .to_string();
     let initial_name = format!("{}.vcf", if safe_name.is_empty() { "contact" } else { &safe_name });
 
-    utils::spawn(clone!(@weak widget => async move {
+    utils::spawn(clone!(#[weak] widget, async move {
         let dialog = gtk::FileDialog::builder()
             .title(gettext("Save Contact (.vcf)"))
             .initial_name(initial_name)
@@ -480,11 +480,11 @@ pub(crate) fn build_contact_card_widget(
         message_button.add_css_class("pill");
         let user_id = contact.user_id;
         let on_open = on_open_chat;
-        message_button.connect_clicked(clone!(@weak card => move |_| {
+        message_button.connect_clicked(clone!(#[weak] card, move |_| {
             if let Some(callback) = &on_open {
                 callback(user_id);
             } else if let Some(cid) = client_id {
-                utils::spawn(clone!(@weak card => async move {
+                utils::spawn(clone!(#[weak] card, async move {
                     match tdlib::functions::create_private_chat(user_id, false, cid).await {
                         Ok(_) => utils::show_toast(&card, gettext("Chat opened")),
                         Err(e) => utils::show_toast(
@@ -503,9 +503,9 @@ pub(crate) fn build_contact_card_widget(
         add_button.add_css_class("flat");
         add_button.add_css_class("pill");
         let contact_for_add = contact_owned.clone();
-        add_button.connect_clicked(clone!(@weak card => move |_| {
+        add_button.connect_clicked(clone!(#[weak] card, move |_| {
             let contact = contact_for_add.clone();
-            utils::spawn(clone!(@weak card => async move {
+            utils::spawn(clone!(#[weak] card, async move {
                 match add_contact(contact, cid).await {
                     Ok(_) => utils::show_toast(&card, gettext("Contact added")),
                     Err(e) => utils::show_toast(
@@ -523,7 +523,7 @@ pub(crate) fn build_contact_card_widget(
         copy_button.add_css_class("flat");
         copy_button.add_css_class("pill");
         let phone_raw = contact.phone_number.clone();
-        copy_button.connect_clicked(clone!(@weak card => move |button| {
+        copy_button.connect_clicked(clone!(#[weak] card, move |button| {
             button.clipboard().set_text(&phone_raw);
             utils::show_toast(&card, gettext("Phone number copied"));
         }));
@@ -533,7 +533,7 @@ pub(crate) fn build_contact_card_widget(
     let save_button = icon_label_button("document-save-symbolic", &gettext("Save .vcf"));
     save_button.add_css_class("flat");
     save_button.add_css_class("pill");
-    save_button.connect_clicked(clone!(@weak card => move |_| {
+    save_button.connect_clicked(clone!(#[weak] card, move |_| {
         save_contact_vcf(card.upcast_ref(), contact_owned.clone());
     }));
     actions.append(&save_button);
@@ -608,7 +608,7 @@ fn populate_contacts_list(
 
         let contact_for_send = contact.clone();
         let on_send_button = on_send.clone();
-        send_button.connect_clicked(clone!(@weak dialog => move |_| {
+        send_button.connect_clicked(clone!(#[weak] dialog, move |_| {
             on_send_button(contact_for_send.clone());
             dialog.close();
         }));
@@ -617,7 +617,7 @@ fn populate_contacts_list(
 
         let contact_for_row = contact.clone();
         let on_send_row = on_send.clone();
-        row.connect_activated(clone!(@weak dialog => move |_| {
+        row.connect_activated(clone!(#[weak] dialog, move |_| {
             on_send_row(contact_for_row.clone());
             dialog.close();
         }));
@@ -721,7 +721,7 @@ fn build_share_contact_dialog(
         my_button.set_halign(gtk::Align::Start);
         let my_contact = user_to_contact(&session.me_());
         let on_send_my = on_send.clone();
-        my_button.connect_clicked(clone!(@weak dialog => move |_| {
+        my_button.connect_clicked(clone!(#[weak] dialog, move |_| {
             on_send_my(my_contact.clone());
             dialog.close();
         }));
@@ -797,11 +797,7 @@ fn build_share_contact_dialog(
 
     populate_contacts_list(&contacts_list, &contacts_store.borrow(), "", &on_send, &dialog);
 
-    search_entry.connect_search_changed(clone!(
-        @weak contacts_list,
-        @weak dialog,
-        @strong contacts_store,
-        @strong on_send => move |entry| {
+    search_entry.connect_search_changed(clone!(#[weak] contacts_list, #[weak] dialog, #[strong] contacts_store, #[strong] on_send, move |entry| {
             populate_contacts_list(
                 &contacts_list,
                 &contacts_store.borrow(),
@@ -814,12 +810,7 @@ fn build_share_contact_dialog(
 
     if demo_contacts.is_none() {
         if let Some(session) = session.clone() {
-            utils::spawn(clone!(
-                @weak contacts_list,
-                @weak dialog,
-                @weak search_entry,
-                @strong contacts_store,
-                @strong on_send => async move {
+            utils::spawn(clone!(#[weak] contacts_list, #[weak] dialog, #[weak] search_entry, #[strong] contacts_store, #[strong] on_send, async move {
                     match session.fetch_contacts().await {
                         Ok(users) => {
                             let contacts: Vec<tdlib::types::Contact> =
@@ -843,22 +834,8 @@ fn build_share_contact_dialog(
     }
 
     // Import .vcf -> fill the custom fields
-    import_button.connect_clicked(clone!(
-        @weak dialog,
-        @weak toast_overlay,
-        @weak first_row,
-        @weak last_row,
-        @weak phone_row,
-        @weak email_row,
-        @weak org_row => move |_| {
-            utils::spawn(clone!(
-                @weak dialog,
-                @weak toast_overlay,
-                @weak first_row,
-                @weak last_row,
-                @weak phone_row,
-                @weak email_row,
-                @weak org_row => async move {
+    import_button.connect_clicked(clone!(#[weak] dialog, #[weak] toast_overlay, #[weak] first_row, #[weak] last_row, #[weak] phone_row, #[weak] email_row, #[weak] org_row, move |_| {
+            utils::spawn(clone!(#[weak] dialog, #[weak] toast_overlay, #[weak] first_row, #[weak] last_row, #[weak] phone_row, #[weak] email_row, #[weak] org_row, async move {
                     let file_dialog = gtk::FileDialog::builder()
                         .title(gettext("Import Contact (.vcf)"))
                         .modal(true)
@@ -904,15 +881,7 @@ fn build_share_contact_dialog(
     ));
 
     // Send the custom contact
-    send_contact_button.connect_clicked(clone!(
-        @weak dialog,
-        @weak toast_overlay,
-        @weak first_row,
-        @weak last_row,
-        @weak phone_row,
-        @weak email_row,
-        @weak org_row,
-        @strong on_send => move |_| {
+    send_contact_button.connect_clicked(clone!(#[weak] dialog, #[weak] toast_overlay, #[weak] first_row, #[weak] last_row, #[weak] phone_row, #[weak] email_row, #[weak] org_row, #[strong] on_send, move |_| {
             let first_name = first_row.text().trim().to_string();
             let last_name = last_row.text().trim().to_string();
             let phone_number = phone_row.text().trim().to_string();
@@ -942,8 +911,7 @@ fn build_share_contact_dialog(
     ));
 
     let key_controller = gtk::EventControllerKey::new();
-    key_controller.connect_key_pressed(clone!(
-        @weak dialog => @default-return glib::Propagation::Proceed,
+    key_controller.connect_key_pressed(clone!(#[weak] dialog, #[upgrade_or] glib::Propagation::Proceed,
         move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
                 dialog.close();

@@ -249,6 +249,7 @@ pub(crate) async fn start() -> Result<ScreenCastSession, String> {
         .get::<glib::variant::Handle>()
         .map(|handle| handle.0)
         .ok_or_else(|| "the portal returned no PipeWire connection".to_string())?;
+    let fds = fds.ok_or_else(|| "the portal returned no file descriptors".to_string())?;
     let raw = fds
         .get(index)
         .map_err(|e| e.message().to_string())?;

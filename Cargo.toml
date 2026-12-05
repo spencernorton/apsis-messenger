@@ -1,12 +1,12 @@
 [package]
 name = "apsis-messenger"
-version = "0.25.2"
+version = "0.25.3"
 license = "GPL-3.0-or-later"
 authors = ["Spencer Norton", "Marco Melorio", "Marcus Behrendt"]
 edition = "2021"
 
 [dependencies]
-adw = { version = "0.6", package = "libadwaita", features = ["v1_5"] }
+adw = { version = "0.7", package = "libadwaita", features = ["v1_5"] }
 aes = "0.8"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1"
@@ -17,12 +17,12 @@ ctr = "0.9"
 futures = { version = "0.3", default-features = false }
 gettext-rs = { version = "0.8", features = ["gettext-system"] }
 flate2 = "1"
-gstreamer = "0.22"
-gstreamer-app = "0.22"
-gstreamer-sdp = "0.22"
-gstreamer-video = "0.22"
-gstreamer-webrtc = "0.22"
-gtk = { version = "0.8", package = "gtk4", features = ["gnome_45", "blueprint"] }
+gstreamer = "0.23"
+gstreamer-app = "0.23"
+gstreamer-sdp = "0.23"
+gstreamer-video = "0.23"
+gstreamer-webrtc = "0.23"
+gtk = { version = "0.9", package = "gtk4", features = ["gnome_45", "blueprint"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 indexmap = "2"
 libc = "0.2"
@@ -34,10 +34,10 @@ rlottie = "0.5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde_json = "1"
-shumate = { version = "0.5", package = "libshumate" }
+shumate = { version = "0.6", package = "libshumate" }
 tdlib = { package = "tdlib-rs", path = "vendor/tdlib-rs", features = ["pkg-config"] }
 thiserror = "1"
-webkit6 = "0.3"
+webkit6 = "0.4"
 
 [profile.release]
 opt-level = "z"

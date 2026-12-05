@@ -910,7 +910,7 @@ impl ConnectionPage {
             let edit = item(&gettext("Edit…"));
             let weak = Rc::downgrade(self);
             let entry_c = entry.clone();
-            edit.connect_clicked(clone!(@weak popover => move |_| {
+            edit.connect_clicked(clone!(#[weak] popover, move |_| {
                 popover.popdown();
                 if let Some(page) = weak.upgrade() {
                     page.open_dialog(Some(entry_c.clone()));
@@ -921,7 +921,7 @@ impl ConnectionPage {
         if let Some(link) = entry.share_link() {
             let share = item(&gettext("Share link and QR code"));
             let window = self.window.clone();
-            share.connect_clicked(clone!(@weak popover => move |_| {
+            share.connect_clicked(clone!(#[weak] popover, move |_| {
                 popover.popdown();
                 if let Some(window) = window.upgrade() {
                     let _ = window.show_proxy_share_dialog(&link);
@@ -933,7 +933,7 @@ impl ConnectionPage {
         remove.add_css_class("error");
         let weak = Rc::downgrade(self);
         let entry_c = entry.clone();
-        remove.connect_clicked(clone!(@weak popover => move |_| {
+        remove.connect_clicked(clone!(#[weak] popover, move |_| {
             popover.popdown();
             let Some(page) = weak.upgrade() else { return };
             let Some(client_id) = page.client_id else { return };
@@ -1062,7 +1062,7 @@ impl PreferencesWindow {
                 .build();
         }
         imp.connection_summary_row
-            .connect_activated(clone!(@weak self as obj => move |_| {
+            .connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
                 obj.show_connection_page();
             }));
         let weak = self.downgrade();
@@ -1092,7 +1092,7 @@ impl PreferencesWindow {
                 .set_subtitle(&gettext("Sign in to Telegram to choose a connection"));
             return;
         };
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(snap) = connection::snapshot(client_id).await {
                 obj.apply_connection_summary(&snap);
             }

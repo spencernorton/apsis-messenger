@@ -106,7 +106,7 @@ mod imp {
             self.disconnect_model_signal();
 
             let n_items = if let Some(ref model) = model {
-                let handler = model.connect_items_changed(clone!(@weak obj => move |_, p, r, a| {
+                let handler = model.connect_items_changed(clone!(#[weak] obj, move |_, p, r, a| {
                     obj.imp().model_items_changed(p, r, a);
                 }));
                 self.signal_handler.replace(Some(handler));
@@ -183,7 +183,7 @@ mod imp {
                     if new_item_position == gtk::INVALID_LIST_POSITION {
                         // A reorder removes and re-adds the folder in two signals: only
                         // forget the selection when it is still gone once they were handled.
-                        glib::idle_add_local_once(clone!(@weak obj => move || {
+                        glib::idle_add_local_once(clone!(#[weak] obj, move || {
                             obj.imp().drop_selection_if_gone(&chat_list);
                         }));
                     }

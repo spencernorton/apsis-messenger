@@ -120,7 +120,7 @@ mod imp {
             self.list_view.set_factory(Some(&factory));
 
             self.list_view
-                .connect_activate(clone!(@weak obj => move |list_view, pos| {
+                .connect_activate(clone!(#[weak] obj, move |list_view, pos| {
                     if let Some(chat) = list_view
                         .model()
                         .and_then(|m| m.item(pos))
@@ -131,7 +131,7 @@ mod imp {
                 }));
 
             self.search_entry
-                .connect_search_changed(clone!(@weak obj => move |_| {
+                .connect_search_changed(clone!(#[weak] obj, move |_| {
                     if let Some(filter) = obj.imp().filter.get() {
                         filter.changed(gtk::FilterChange::Different);
                     }
@@ -139,7 +139,7 @@ mod imp {
                 }));
 
             self.search_entry
-                .connect_activate(clone!(@weak obj => move |_| {
+                .connect_activate(clone!(#[weak] obj, move |_| {
                     if let Some(chat) = obj
                         .imp()
                         .filter_model
@@ -244,7 +244,7 @@ impl ForwardWindow {
         let (Some(session), Some(store)) = (imp.session.upgrade(), imp.store.get().cloned()) else {
             return;
         };
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let found = tdlib::functions::search_contacts(query, 20, session.client_().id()).await;
             if obj.imp().contact_search_seq.get() != seq {
                 return;
@@ -301,7 +301,7 @@ impl ForwardWindow {
         let parent_win = self.transient_for();
         let count = ids.len();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let res = tdlib::functions::forward_messages(
                 target_chat_id,
                 None,

@@ -239,7 +239,7 @@ mod imp {
                 if let Some(scrolled) = ancestor.downcast_ref::<gtk::ScrolledWindow>() {
                     for adjustment in [scrolled.vadjustment(), scrolled.hadjustment()] {
                         let handler = adjustment.connect_value_changed(
-                            clone!(@weak obj => move |_| obj.queue_view_check()),
+                            clone!(#[weak] obj, move |_| obj.queue_view_check()),
                         );
                         handlers.push((adjustment, handler));
                     }
@@ -249,13 +249,13 @@ mod imp {
             self.scroll_handlers.replace(handlers);
             if let Some(window) = obj.root().and_downcast::<gtk::Window>() {
                 let suspend_handler =
-                    window.connect_suspended_notify(clone!(@weak obj => move |_| {
+                    window.connect_suspended_notify(clone!(#[weak] obj, move |_| {
                         obj.sync_playback();
                     }));
                 self.suspend_handler
                     .replace(Some((window.downgrade(), suspend_handler)));
                 let active_handler =
-                    window.connect_is_active_notify(clone!(@weak obj => move |_| {
+                    window.connect_is_active_notify(clone!(#[weak] obj, move |_| {
                         obj.sync_playback();
                     }));
                 self.active_handler
@@ -639,11 +639,11 @@ impl Sticker {
         let Some(clock) = self.frame_clock() else {
             return;
         };
-        let handler = clock.connect_after_paint(clone!(@weak self as obj => move |_| {
+        let handler = clock.connect_after_paint(clone!(#[weak(rename_to = obj)] self, move |_| {
             if let Some((clock, handler)) = obj.imp().view_check.take() {
                 clock.disconnect(handler);
             }
-            glib::idle_add_local_once(clone!(@weak obj => move || obj.sync_playback()));
+            glib::idle_add_local_once(clone!(#[weak] obj, move || obj.sync_playback()));
         }));
         imp.view_check.replace(Some((clock, handler)));
     }

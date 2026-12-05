@@ -127,7 +127,7 @@ pub(crate) fn show_sticker_set_window(
     dialog.present();
 
     let on_toast = std::rc::Rc::new(on_toast);
-    utils::spawn(clone!(@weak dialog, @weak action_btn, @weak subtitle_label, @weak flow => async move {
+    utils::spawn(clone!(#[weak] dialog, #[weak] action_btn, #[weak] subtitle_label, #[weak] flow, async move {
         let set = match tdlib::functions::search_sticker_set(set_name.clone(), false, client_id).await {
             Ok(tdlib::enums::StickerSet::StickerSet(s)) => s,
             Err(e) => {
@@ -166,12 +166,12 @@ pub(crate) fn show_sticker_set_window(
         sync_btn(&action_btn, set.is_installed);
 
         let toast_cb = on_toast.clone();
-        action_btn.connect_clicked(clone!(@weak action_btn, @strong installed => move |_| {
+        action_btn.connect_clicked(clone!(#[weak] action_btn, #[strong] installed, move |_| {
             let target_install = !installed.get();
             action_btn.set_sensitive(false);
             let title_clone = set_title.clone();
             let toast_inner = toast_cb.clone();
-            utils::spawn(clone!(@weak action_btn, @strong installed => async move {
+            utils::spawn(clone!(#[weak] action_btn, #[strong] installed, async move {
                 match tdlib::functions::change_sticker_set(set_id, target_install, false, client_id).await {
                     Ok(()) => {
                         installed.set(target_install);
@@ -231,7 +231,7 @@ pub(crate) fn show_sticker_set_window(
                 }
             } else {
                 let fid = thumb_file.id;
-                utils::spawn(clone!(@weak pic, @weak emoji_lbl => async move {
+                utils::spawn(clone!(#[weak] pic, #[weak] emoji_lbl, async move {
                     if let Ok(tdlib::enums::File::File(f)) =
                         tdlib::functions::download_file(fid, 10, 0, 0, true, client_id).await
                     {

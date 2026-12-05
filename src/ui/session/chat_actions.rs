@@ -381,14 +381,14 @@ pub(crate) fn pick_contact_and_open(session: &ui::Session, secret: bool) {
     } else {
         gettext("New Message")
     });
-    contacts.connect_contact_activated(glib::clone!(@weak session => move |_, user_id| {
+    contacts.connect_contact_activated(glib::clone!(#[weak] session, move |_, user_id| {
         if secret {
             start_secret_chat(&session, user_id);
         } else {
             session.select_chat(user_id);
         }
     }));
-    contacts.present(session);
+    contacts.present(Some(session));
 }
 
 pub(crate) fn start_secret_chat(session: &ui::Session, user_id: i64) {
@@ -396,7 +396,7 @@ pub(crate) fn start_secret_chat(session: &ui::Session, user_id: i64) {
         return;
     };
     let client_id = model.client_().id();
-    utils::spawn(glib::clone!(@weak session => async move {
+    utils::spawn(glib::clone!(#[weak] session, async move {
         match tdlib::functions::create_new_secret_chat(user_id, client_id).await {
             Ok(tdlib::enums::Chat::Chat(chat)) => session.select_chat(chat.id),
             Err(e) => {

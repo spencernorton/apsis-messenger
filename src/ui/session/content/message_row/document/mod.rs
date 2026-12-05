@@ -123,7 +123,7 @@ impl ui::MessageBaseExt for MessageDocument {
         imp.message_bubble.update_from_message(message, false);
 
         let handler_id =
-            message.connect_content_notify(clone!(@weak self as obj => move |message| {
+            message.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |message| {
                 obj.update_document(message);
             }));
         imp.handler_id.replace(Some(handler_id));
@@ -192,9 +192,9 @@ impl MessageDocument {
             }
             FileStatus::CanBeDownloaded => {
                 // Download file
-                click.connect_released(clone!(@weak self as obj, @weak session => move |click, _, _, _| {
+                click.connect_released(clone!(#[weak(rename_to = obj)] self, #[weak] session, move |click, _, _, _| {
                     let message = obj.imp().message.upgrade().map(|message| message.downgrade());
-                    session.download_file_with_updates(file_id, clone!(@weak obj, @weak session => move |file| {
+                    session.download_file_with_updates(file_id, clone!(#[weak] obj, #[weak] session, move |file| {
                         // TDLib sends no content update for a finished download: keep the
                         // finished file on the message, or a later bind offers it again.
                         if file.local.is_downloading_completed {
@@ -211,7 +211,7 @@ impl MessageDocument {
                     let imp = obj.imp();
 
                     imp.status_indicator.set_status(FileStatus::Downloading(0.0));
-                    let handler_id = click.connect_released(clone!(@weak session => move |_, _, _, _| {
+                    let handler_id = click.connect_released(clone!(#[weak] session, move |_, _, _, _| {
                         session.cancel_download_file(file_id);
                     }));
                     if let Some(handler_id) = imp.status_handler_id.replace(Some(handler_id)) {
@@ -225,11 +225,11 @@ impl MessageDocument {
                     imp.status_indicator.set_visible(false);
                 }
                 let path = file.local.path.clone();
-                click.connect_released(clone!(@weak self as obj => move |_, _, _, _| {
+                click.connect_released(clone!(#[weak(rename_to = obj)] self, move |_, _, _, _| {
                     // Protected content may be downloaded for viewing but never handed to
                     // another app; the permission is asked for afresh on every open.
                     let path = path.clone();
-                    utils::spawn(clone!(@weak obj => async move {
+                    utils::spawn(clone!(#[weak] obj, async move {
                         let message = obj.imp().message.upgrade();
                         let allowed = match message {
                             Some(m) => utils::media_may_leave_app_now(&m).await,
@@ -289,7 +289,7 @@ impl MessageDocument {
                     }
 
                     let session = message.chat_().session_();
-                    utils::spawn(clone!(@weak self as obj => async move {
+                    utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                         if let Ok(file) = session.download_file(thumbnail.file.id).await
                         {
                             obj.set_decoded_thumbnail(file.local.path);
@@ -306,7 +306,7 @@ impl MessageDocument {
     }
 
     fn set_decoded_thumbnail(&self, path: String) {
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let path_for_decode = path.clone();
             let decoded = gio::spawn_blocking(move || utils::decode_image_from_path(&path_for_decode))
                 .await

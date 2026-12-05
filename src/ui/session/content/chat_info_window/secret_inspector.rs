@@ -12,7 +12,7 @@ impl ChatInfoWindow {
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
 
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let Ok(tdlib::enums::SecretChat::SecretChat(data)) =
                 tdlib::functions::get_secret_chat(secret_chat_id, client_id).await
             else {
@@ -146,7 +146,7 @@ impl ChatInfoWindow {
             }
             syncing_ttl.set(false);
             let syncing_c = syncing_ttl.clone();
-            ttl_row.connect_selected_notify(clone!(@weak obj => move |combo| {
+            ttl_row.connect_selected_notify(clone!(#[weak] obj, move |combo| {
                 if syncing_c.get() {
                     return;
                 }
@@ -154,7 +154,7 @@ impl ChatInfoWindow {
                     .get(combo.selected() as usize)
                     .map(|(s, _)| *s)
                     .unwrap_or(0);
-                utils::spawn(clone!(@weak obj => async move {
+                utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::set_chat_message_auto_delete_time(chat_id, secs, client_id).await {
                         Ok(()) => {
                             let short = crate::secret_chat::format_ttl_short(secs);
@@ -172,7 +172,7 @@ impl ChatInfoWindow {
                     .valign(gtk::Align::Center)
                     .build();
                 close_btn.add_css_class("destructive-action");
-                close_btn.connect_clicked(clone!(@weak obj => move |_| {
+                close_btn.connect_clicked(clone!(#[weak] obj, move |_| {
                     let parent: gtk::Window = obj.clone().upcast();
                     let weak_obj = obj.downgrade();
                     ui::helpers::show_confirm_dialog(

@@ -94,7 +94,7 @@ mod imp {
                 obj.apply_album_width(history.bubble_max_width());
                 let handler = history.connect_notify_local(
                     Some("bubble-max-width"),
-                    glib::clone!(@weak obj => move |history, _| {
+                    glib::clone!(#[weak] obj, move |history, _| {
                         obj.apply_album_width(history.bubble_max_width());
                     }),
                 );
@@ -134,7 +134,7 @@ impl ui::MessageBaseExt for MessageAlbum {
             }
             let mut handlers = Vec::with_capacity(messages.len());
             for msg in messages {
-                let hid = msg.connect_content_notify(clone!(@weak self as obj => move |_| {
+                let hid = msg.connect_content_notify(clone!(#[weak(rename_to = obj)] self, move |_| {
                     obj.rebuild_mosaic();
                 }));
                 handlers.push((msg.downgrade(), hid));
@@ -365,7 +365,7 @@ impl MessageAlbum {
         }
 
         if let Some(path) = ready_path {
-            utils::spawn(clone!(@weak self as obj, @weak picture => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] picture, async move {
                 if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&path)).await {
                     if obj.imp().load_seq.get() == expected_seq {
                         picture.set_paintable(Some(&tex));
@@ -374,7 +374,7 @@ impl MessageAlbum {
             }));
         } else if let Some(fid) = file_to_download {
             let session = msg.chat_().session_();
-            utils::spawn(clone!(@weak self as obj, @weak picture, @weak session => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] picture, #[weak] session, async move {
                 if let Ok(file) = session.download_file(fid).await {
                     let p = file.local.path;
                     if !p.is_empty() {
@@ -390,7 +390,7 @@ impl MessageAlbum {
 
         let click = gtk::GestureClick::builder().button(1).build();
         let target_msg = msg.clone();
-        click.connect_released(clone!(@weak self as obj => move |gesture, n_press, _, _| {
+        click.connect_released(clone!(#[weak(rename_to = obj)] self, move |gesture, n_press, _, _| {
             if n_press == 1 {
                 if let Some(history) = obj
                     .ancestor(ui::ChatHistory::static_type())

@@ -290,7 +290,7 @@ impl CallWindow {
         }
 
         let client_id = session.client_().id();
-        utils::spawn(clone!(@weak obj => async move {
+        utils::spawn(clone!(#[weak] obj, async move {
             // How the media may leave this machine is settled before anything is sent.
             let Some(call_route) = obj.choose_route(true).await else {
                 obj.finish_call(gettext("Call cancelled"));
@@ -415,7 +415,7 @@ impl CallWindow {
             obj.handle_group_participant_update(group_call_id, &participant);
         }
         let client_id = session.client_().id();
-        utils::spawn(clone!(@weak obj => async move {
+        utils::spawn(clone!(#[weak] obj, async move {
             if let Ok(tdlib::enums::GroupCall::GroupCall(group_call)) =
                 tdlib::functions::get_group_call(group_call_id, client_id).await
             {
@@ -426,7 +426,7 @@ impl CallWindow {
         // The group's media goes to Telegram's servers over UDP, which no proxy
         // carries: with a proxy or Never connect directly on, joining needs an
         // explicit choice (or is refused) rather than going direct unasked.
-        utils::spawn(clone!(@weak obj => async move {
+        utils::spawn(clone!(#[weak] obj, async move {
             if obj.choose_route(false).await.is_some() {
                 if !obj.imp().state.borrow().ended {
                     obj.imp().state.borrow_mut().group_route_accepted = true;
@@ -479,24 +479,24 @@ impl CallWindow {
     fn subscribe_session(&self, session: &model::ClientStateSession) {
         // By call id, so the update that ends the call (which clears the
         // session's active call) still reaches this window.
-        session.connect_call_updated(clone!(@weak self as obj => move |session, call_id| {
+        session.connect_call_updated(clone!(#[weak(rename_to = obj)] self, move |session, call_id| {
             if let Some(call) = session.call(call_id) {
                 obj.handle_call_update(&call);
             }
         }));
         session.connect_new_call_signaling_data(
-            clone!(@weak self as obj => move |_, call_id, data| {
+            clone!(#[weak(rename_to = obj)] self, move |_, call_id, data| {
                 obj.handle_signaling_data(call_id, &data);
             }),
         );
-        session.connect_group_call_updated(clone!(@weak self as obj => move |_, json| {
+        session.connect_group_call_updated(clone!(#[weak(rename_to = obj)] self, move |_, json| {
             match serde_json::from_str::<tdlib::types::GroupCall>(&json) {
                 Ok(group_call) => obj.handle_group_call_update(&group_call),
                 Err(e) => log::debug!("call window: ignoring bad group call JSON: {e}"),
             }
         }));
         session.connect_group_call_participant_updated(
-            clone!(@weak self as obj => move |_, group_call_id, json| {
+            clone!(#[weak(rename_to = obj)] self, move |_, group_call_id, json| {
                 match serde_json::from_str::<tdlib::types::GroupCallParticipant>(&json) {
                     Ok(participant) => {
                         obj.handle_group_participant_update(group_call_id, &participant)
@@ -512,14 +512,14 @@ impl CallWindow {
     fn start_timers(&self) {
         let duration_timer = glib::timeout_add_local(
             Duration::from_secs(1),
-            clone!(@weak self as obj => @default-return glib::ControlFlow::Break, move || {
+            clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::ControlFlow::Break, move || {
                 obj.refresh_status_label();
                 glib::ControlFlow::Continue
             }),
         );
         let stats_timer = glib::timeout_add_local(
             Duration::from_secs(2),
-            clone!(@weak self as obj => @default-return glib::ControlFlow::Break, move || {
+            clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::ControlFlow::Break, move || {
                 if let Some(engine) = obj.imp().engine.borrow().as_ref() {
                     engine.request_stats();
                 }
@@ -528,7 +528,7 @@ impl CallWindow {
         );
         let health_timer = glib::timeout_add_local(
             MEDIA_HEALTH_INTERVAL,
-            clone!(@weak self as obj => @default-return glib::ControlFlow::Break, move || {
+            clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::ControlFlow::Break, move || {
                 obj.log_media_health();
                 glib::ControlFlow::Continue
             }),
@@ -1036,54 +1036,54 @@ impl CallWindow {
         let _ = self.imp().widgets.set(widgets);
 
         // --- Wire controls -------------------------------------------------
-        accept_voice_button.connect_clicked(clone!(@weak self as obj => move |_| {
+        accept_voice_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.accept_incoming(false);
         }));
-        accept_video_button.connect_clicked(clone!(@weak self as obj => move |_| {
+        accept_video_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.accept_incoming(true);
         }));
-        decline_button.connect_clicked(clone!(@weak self as obj => move |_| {
+        decline_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.end_call();
         }));
-        end_button.connect_clicked(clone!(@weak self as obj => move |_| {
+        end_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.end_call();
         }));
-        handoff_button.connect_clicked(clone!(@weak self as obj => move |_| {
+        handoff_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.handoff_to_telegram();
         }));
-        mic_button.connect_toggled(clone!(@weak self as obj => move |button| {
+        mic_button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |button| {
             obj.on_mic_toggled(button.is_active());
         }));
-        camera_button.connect_toggled(clone!(@weak self as obj => move |button| {
+        camera_button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |button| {
             obj.on_camera_toggled(button.is_active());
         }));
-        screen_button.connect_toggled(clone!(@weak self as obj => move |button| {
+        screen_button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |button| {
             obj.on_screen_toggled(button.is_active());
         }));
-        record_button.connect_toggled(clone!(@weak self as obj => move |button| {
+        record_button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |button| {
             obj.on_record_toggled(button.is_active());
         }));
-        speaker_button.connect_toggled(clone!(@weak self as obj => move |button| {
+        speaker_button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |button| {
             obj.on_speaker_toggled(button.is_active());
         }));
-        hand_button.connect_toggled(clone!(@weak self as obj => move |button| {
+        hand_button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |button| {
             obj.on_hand_toggled(button.is_active());
         }));
-        participants_button.connect_toggled(clone!(@weak self as obj => move |button| {
+        participants_button.connect_toggled(clone!(#[weak(rename_to = obj)] self, move |button| {
             obj.widgets()
                 .participants_sidebar
                 .set_visible(button.is_active());
         }));
-        refresh_devices_button.connect_clicked(clone!(@weak self as obj => move |_| {
+        refresh_devices_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             obj.refresh_device_lists();
         }));
-        ice_restart_btn.connect_clicked(clone!(@weak self as obj => move |_| {
+        ice_restart_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, move |_| {
             if let Some(eng) = obj.imp().engine.borrow().as_ref() {
                 eng.restart_ice();
                 obj.toast(gettext("ICE restart requested"));
             };
         }));
-        let apply_dsp = clone!(@weak self as obj, @weak aec_check, @weak ns_check, @weak agc_check => move || {
+        let apply_dsp = clone!(#[weak(rename_to = obj)] self, #[weak] aec_check, #[weak] ns_check, #[weak] agc_check, move || {
             let dsp = engine::AudioDspConfig {
                 echo_cancel: aec_check.is_active(),
                 noise_suppression: ns_check.is_active(),
@@ -1115,7 +1115,7 @@ impl CallWindow {
             let f = apply_dsp;
             agc_check.connect_toggled(move |_| f());
         }
-        mic_dropdown.connect_selected_notify(clone!(@weak self as obj => move |dropdown| {
+        mic_dropdown.connect_selected_notify(clone!(#[weak(rename_to = obj)] self, move |dropdown| {
             let selected = dropdown.selected();
             let device = obj
                 .imp()
@@ -1126,7 +1126,7 @@ impl CallWindow {
                 .unwrap_or_default();
             obj.on_device_selected("call-audio-input-device", &device);
         }));
-        speaker_dropdown.connect_selected_notify(clone!(@weak self as obj => move |dropdown| {
+        speaker_dropdown.connect_selected_notify(clone!(#[weak(rename_to = obj)] self, move |dropdown| {
             let selected = dropdown.selected();
             let device = obj
                 .imp()
@@ -1137,7 +1137,7 @@ impl CallWindow {
                 .unwrap_or_default();
             obj.on_device_selected("call-audio-output-device", &device);
         }));
-        camera_dropdown.connect_selected_notify(clone!(@weak self as obj => move |dropdown| {
+        camera_dropdown.connect_selected_notify(clone!(#[weak(rename_to = obj)] self, move |dropdown| {
             let selected = dropdown.selected();
             let device = obj
                 .imp()
@@ -1149,7 +1149,7 @@ impl CallWindow {
             obj.on_device_selected("call-video-device", &device);
         }));
 
-        self.connect_close_request(clone!(@weak self as obj => @default-return glib::Propagation::Proceed, move |_| {
+        self.connect_close_request(clone!(#[weak(rename_to = obj)] self, #[upgrade_or] glib::Propagation::Proceed, move |_| {
             obj.cleanup_for_close();
             glib::Propagation::Proceed
         }));
@@ -1204,7 +1204,7 @@ impl CallWindow {
         if self.imp().widgets.get().is_none() {
             return;
         }
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let lists = gtk::gio::spawn_blocking(|| {
                 (
                     engine::CallEngine::enumerate_audio_inputs(),
@@ -1624,7 +1624,7 @@ impl CallWindow {
         &self,
         receiver: async_channel::Receiver<EngineEvent>,
     ) {
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             while let Ok(event) = receiver.recv().await {
                 obj.handle_engine_event(event);
             }
@@ -1827,7 +1827,7 @@ impl CallWindow {
                 imp.preview_generation.set(generation);
                 // Its own loop: a frame or failure still queued when this preview is stopped,
                 // replaced or handed over to the call must not reach the call's camera.
-                utils::spawn(clone!(@weak self as obj => async move {
+                utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                     while let Ok(event) = receiver.recv().await {
                         if obj.imp().preview_generation.get() != generation {
                             break;
@@ -2211,7 +2211,7 @@ Bitrate:   {}",
             if with_video { "on" } else { "off" },
             if is_muted { "muted" } else { "on" }
         );
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             match tdlib::functions::join_video_chat(
                 group_call_id,
                 None,
@@ -2553,7 +2553,7 @@ Bitrate:   {}",
         }
         glib::timeout_add_local_once(
             Duration::from_millis(150),
-            clone!(@weak self as obj => move || {
+            clone!(#[weak(rename_to = obj)] self, move || {
                 obj.imp().participants_dirty.set(false);
                 obj.rebuild_participant_list();
             }),
@@ -2657,7 +2657,7 @@ impl CallWindow {
             return;
         }
         self.widgets().incoming_bar.set_visible(false);
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             // How the media may leave this machine is settled before the call is answered.
             let Some(call_route) = obj.choose_route(true).await else {
                 // Still ringing: the user can decline, or answer again.
@@ -2708,7 +2708,7 @@ impl CallWindow {
         self.set_status(status);
         glib::timeout_add_local_once(
             Duration::from_millis(1400),
-            clone!(@weak self as obj => move || {
+            clone!(#[weak(rename_to = obj)] self, move || {
                 obj.close();
             }),
         );
@@ -2957,7 +2957,7 @@ impl CallWindow {
         if self.imp().screencast_pending.replace(true) {
             return;
         }
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let started = screencast::start().await;
             obj.imp().screencast_pending.set(false);
             if obj.imp().state.borrow().ended || !obj.widgets().screen_button.is_active() {
@@ -3045,7 +3045,7 @@ impl CallWindow {
                 ));
                 return;
             };
-            utils::spawn(clone!(@weak self as obj => async move {
+            utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
                 match tdlib::functions::start_group_call_screen_sharing(
                     group_call_id,
                     audio_source_id,
@@ -3126,7 +3126,7 @@ impl CallWindow {
             tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
                 user_id: my_id,
             });
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Err(e) = tdlib::functions::toggle_group_call_participant_is_hand_raised(
                 group_call_id,
                 participant_id,

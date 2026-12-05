@@ -70,7 +70,7 @@ mod imp {
             self.parent_constructed();
             let bubble = self.message_bubble.get();
             let click = gtk::GestureClick::builder().button(1).build();
-            click.connect_released(clone!(@weak bubble => move |_, n_press, _, _| {
+            click.connect_released(clone!(#[weak] bubble, move |_, n_press, _, _| {
                 if n_press == 1 && bubble.has_css_class("emoji-only") {
                     bubble.remove_css_class("anim-emoji-tap");
                     bubble.add_css_class("anim-emoji-tap");
@@ -144,7 +144,7 @@ impl ui::MessageBaseExt for MessageText {
             apply(message, &bubble);
             let watch = model::Message::this_expression("content").watch(
                 Some(message),
-                clone!(@weak message, @weak bubble => move || apply(&message, &bubble)),
+                clone!(#[weak] message, #[weak] bubble, move || apply(&message, &bubble)),
             );
             bindings.push(watch);
 
@@ -166,7 +166,7 @@ impl ui::MessageBaseExt for MessageText {
                         else {
                             return;
                         };
-                        utils::spawn(clone!(@weak win => async move {
+                        utils::spawn(clone!(#[weak] win, async move {
                             let _ = tdlib::functions::create_private_chat(
                                 user_id,
                                 false,
@@ -245,7 +245,7 @@ impl ui::MessageBaseExt for MessageText {
                             let formatted = mt.text.clone();
                             let original_plain = mt.text.text.clone();
                             let bubble = imp.message_bubble.get();
-                            utils::spawn(clone!(@weak self as obj, @weak bubble, @weak message => async move {
+                            utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] bubble, #[weak] message, async move {
                                 // Released when this request ends or its row is gone.
                                 let _inflight = inflight;
                                 let request = crate::auto_translate::TranslationTarget {

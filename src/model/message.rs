@@ -33,7 +33,7 @@ pub(crate) fn user_or_placeholder(
     log::warn!("Message names the unknown user {user_id}; fetching it");
     let user = session.upsert_user(placeholder_user(user_id));
     let client_id = session.client_().id();
-    utils::spawn(clone!(@weak session => async move {
+    utils::spawn(clone!(#[weak] session, async move {
         match tdlib::functions::get_user(user_id, client_id).await {
             Ok(tdlib::enums::User::User(td_user)) => {
                 session.upsert_user(td_user);
@@ -57,7 +57,7 @@ pub(crate) fn chat_or_placeholder(
     let user_id = if chat_id > 0 { chat_id } else { 0 };
     let user = user_or_placeholder_quiet(session, user_id);
     let chat = model::Chat::new(session, placeholder_chat(chat_id, user.id()));
-    utils::spawn(clone!(@weak session => async move {
+    utils::spawn(clone!(#[weak] session, async move {
         if let Err(e) = session.fetch_chat(chat_id).await {
             log::warn!("Failed to fetch chat {chat_id}: {}", e.message);
         }
@@ -352,7 +352,7 @@ impl Message {
         let client_id = session.client_().id();
         let seq = self.imp().properties_seq.get().wrapping_add(1);
         self.imp().properties_seq.set(seq);
-        utils::spawn(clone!(@weak self as obj => async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Ok(tdlib::enums::MessageProperties::MessageProperties(properties)) =
                 tdlib::functions::get_message_properties(chat_id, message_id, client_id).await
             {
