@@ -533,7 +533,7 @@ impl ChatActionBar {
                         if tf.local.is_downloading_completed && !tf.local.path.is_empty() {
                             let p = tf.local.path;
                             utils::spawn(clone!(#[weak] pic, async move {
-                                if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&p)).await {
+                                if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_shared(&p)).await {
                                     pic.set_paintable(Some(&tex));
                                 }
                             }));
@@ -543,7 +543,7 @@ impl ChatActionBar {
                                 if let Ok(dl) = session.download_file(fid).await {
                                     let p = dl.local.path;
                                     if !p.is_empty() {
-                                        if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&p)).await {
+                                        if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_shared(&p)).await {
                                             pic.set_paintable(Some(&tex));
                                         }
                                     }
@@ -948,7 +948,7 @@ pub(super) fn build_saved_gif_tile(
             if tf.local.is_downloading_completed && !tf.local.path.is_empty() {
                 let p = tf.local.path;
                 utils::spawn(clone!(#[weak] pic, async move {
-                    if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&p)).await {
+                    if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_shared(&p)).await {
                         pic.set_paintable(Some(&tex));
                     }
                 }));
@@ -958,7 +958,7 @@ pub(super) fn build_saved_gif_tile(
                     if let Ok(dl) = session.download_file(fid).await {
                         let p = dl.local.path;
                         if !p.is_empty() {
-                            if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_from_path(&p)).await {
+                            if let Ok(Ok(tex)) = gio::spawn_blocking(move || utils::decode_image_shared(&p)).await {
                                 pic.set_paintable(Some(&tex));
                             }
                         }

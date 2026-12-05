@@ -181,6 +181,11 @@ impl ClientStateSession {
     }
 
     /// Returns the `model::Chat` of the specified id, if present.
+    /// Messages cached by all of this account's chats (QA resource profile).
+    pub(crate) fn qa_cached_message_count(&self) -> usize {
+        self.imp().chats.borrow().values().map(|c| c.qa_cached_message_count()).sum()
+    }
+
     pub(crate) fn try_chat(&self, id: ChatId) -> Option<model::Chat> {
         self.imp().chats.borrow().get(&id).cloned()
     }

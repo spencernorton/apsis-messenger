@@ -29,6 +29,7 @@ mod proxy_bridge;
 mod proxy_manager;
 mod secret_chat;
 mod qa_chat;
+mod qa_profile;
 mod qa_sandbox;
 mod sticker_sets;
 mod snippets;

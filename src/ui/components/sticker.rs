@@ -880,7 +880,7 @@ impl Sticker {
                 animation.upcast()
             }
             tdlib::enums::StickerFormat::Webp => {
-                let result = gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                let result = gio::spawn_blocking(move || utils::decode_image_shared(&path))
                     .await
                     .unwrap();
 

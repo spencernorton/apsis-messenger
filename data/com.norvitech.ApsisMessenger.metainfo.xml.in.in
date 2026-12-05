@@ -90,6 +90,11 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.26.0" date="2026-12-05">
+      <description translatable="no">
+        <p>Uses less memory and CPU for the same result: a start in the background no longer loads the graphics driver until the window shows, message rows build their reply-thread controls only when a message has a thread, pictures shown in several places are decoded once, and chats in the background keep smaller caches. Nothing looks or behaves differently.</p>
+      </description>
+    </release>
     <release version="0.25.4" date="2026-12-05">
       <description translatable="no">
         <p>Updates the Rust bindings for GTK, GStreamer and WebKit (from 0.25.3) and makes a test reliable. Nothing changes in the app.</p>

@@ -437,10 +437,14 @@ mod imp {
             obj.notify("sticky");
 
             obj.setup_expressions();
+            // "Last seen" wording ages by the minute. Off screen (window hidden in the
+            // background) nobody reads it; `map` brings it up to date when it returns.
             glib::timeout_add_seconds_local(
                 60,
                 clone!(#[weak] obj, #[upgrade_or] glib::ControlFlow::Break, move || {
-                    obj.refresh_header_subtitle();
+                    if obj.is_mapped() {
+                        obj.refresh_header_subtitle();
+                    }
                     glib::ControlFlow::Continue
                 }),
             );
@@ -812,6 +816,7 @@ mod imp {
                     chat.disconnect(handler_id);
                 }
                 perform_chat_action(&chat, tdlib::functions::close_chat);
+                chat.close_history();
             }
         }
     }
@@ -820,6 +825,7 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             self.obj().sync_bubble_width_for_allocation();
+            self.obj().refresh_header_subtitle();
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
@@ -1343,6 +1349,7 @@ impl ChatHistory {
                 chat.disconnect(handler_id);
             }
             perform_chat_action(chat.as_ref(), tdlib::functions::close_chat);
+            chat.close_history();
         }
 
         imp.list_view.set_model(gtk::SelectionModel::NONE);
@@ -1377,6 +1384,7 @@ impl ChatHistory {
             self.update_removal_actions(chat);
             ui::chat_actions::refresh_deletion_flags(chat);
 
+            chat.open_history();
             let model = model::ChatHistoryModel::new(chat);
             // Nothing counts as read until the view has settled where this chat opens.
             let initial_gate = (model.thread_filter() != model::PENDING_TOPIC)

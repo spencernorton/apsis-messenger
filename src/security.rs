@@ -1,6 +1,5 @@
 use std::io::Read;
 
-use gtk::gio::prelude::SettingsExt;
 
 use crate::utils;
 
@@ -445,11 +444,8 @@ pub(crate) fn verify_passcode(passcode: &str, record: &str) -> bool {
 }
 
 pub(crate) fn configured_passcode_record() -> Option<String> {
-    let settings = utils::ApsisSettings::default();
-    if !utils::has_setting_key(&settings, "app-lock-hash") {
-        return None;
-    }
-    let raw = settings.string("app-lock-hash").trim().to_string();
+    // A missing key reads as empty: no passcode.
+    let raw = utils::setting_string("app-lock-hash", "").trim().to_string();
     if raw.is_empty() {
         None
     } else {

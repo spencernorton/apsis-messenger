@@ -1,3 +1,18 @@
+apsis-messenger (0.26.0) resolute; urgency=medium
+
+  * Efficiency release: less memory and CPU for the same result.
+  * A background start no longer loads the GL driver and GStreamer until the
+    window first shows or media opens (101 MiB less resident memory).
+  * Message rows build the reply-thread strip only for messages with a
+    thread (31% fewer widgets in a scrolled chat).
+  * Decoded pictures are shared by the widgets showing the same file.
+  * Chats whose history is not on screen keep fewer incoming messages cached
+    and do not ask for each new message's permissions until opened.
+  * Freed memory is returned to the system once the window stays hidden.
+  * QA: offline resource profile (APSIS_QA_PROBE=offline-profile).
+
+ -- NorviTech <apt@globalentry.systems>  Sat, 05 Dec 2026 16:39:00 +0000
+
 apsis-messenger (0.25.4) resolute; urgency=medium
 
   * First public release of the 0.25.3 binding update (glib 0.20 generation,

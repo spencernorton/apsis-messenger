@@ -316,7 +316,7 @@ pub(crate) fn present_stories_viewer(
                             };
                             if let Some(path) = path {
                                 if let Ok(Ok(tex)) =
-                                    gio::spawn_blocking(move || utils::decode_image_from_path(&path))
+                                    gio::spawn_blocking(move || utils::decode_image_shared(&path))
                                         .await
                                 {
                                     if load_seq_c.get() == seq {

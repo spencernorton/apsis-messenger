@@ -124,8 +124,18 @@ enum Event {
         frame: usize,
         width: i32,
         height: i32,
-        data: Vec<u8>,
+        data: glib::Bytes,
     },
+}
+
+/// A rendered surface handed to GTK as it is: its pixels become the texture's bytes
+/// without a copy.
+struct RenderedSurface(rlottie::Surface);
+
+impl AsRef<[u8]> for RenderedSurface {
+    fn as_ref(&self) -> &[u8] {
+        self.0.data_as_bytes()
+    }
 }
 
 enum Command {
@@ -227,7 +237,7 @@ fn worker_main(rx: mpsc::Receiver<Command>) {
                     rlottie::Surface::new(rlottie::Size::new(w as usize, h as usize));
                 job.animation
                     .render(frame.min(job.frames.saturating_sub(1)), &mut surface);
-                let data = surface.data_as_bytes().to_vec();
+                let data = glib::Bytes::from_owned(RenderedSurface(surface));
                 if job
                     .events
                     .send_blocking(Event::Frame {
@@ -534,7 +544,7 @@ impl LottieAnimation {
                         width,
                         height,
                         gdk::MemoryFormat::B8g8r8a8Premultiplied,
-                        &glib::Bytes::from_owned(data),
+                        &data,
                         stride,
                     )
                     .upcast();

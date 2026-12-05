@@ -2,6 +2,18 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.26.0 — 2026-12-05
+
+Apsis uses less memory and does less work for the same result; nothing looks or behaves differently. Measured with the new resource profile on a copy of a real account, offline, with GTK's GL renderer:
+
+- **Starting in the background:** a `--background` start no longer loads the GL driver and GStreamer until the window first shows or a media file opens: 101 MiB less resident memory (270 → 169 MiB) while it waits.
+- **Chat history:** the reply-thread strip under a message (about 25 widgets, including a text entry) is built only for messages that have a thread. A scrolled chat keeps 31% fewer widgets (6,400 → 4,445), scrolling takes about 12% less CPU, and memory is 11 MiB lower.
+- **Pictures:** profile photos, stickers, photos and thumbnails shown in several places at once (a sender's photo beside each of their messages, a sticker sent many times) are decoded and uploaded to the GPU once and shared while any of them is on screen. A file that changes is decoded again.
+- **Background chats:** chats whose history is not on screen keep up to 200 incoming messages cached (2,000 before; your own messages stay, for editing the last one) and no longer ask what may be done with each new message until the chat opens. 1,200 messages arriving in the background take half the CPU and a quarter of the wake-ups.
+- **Hidden window:** memory freed while the window was open is returned to the system once it has stayed hidden for 30 seconds (20 MiB in the profile).
+- **Smaller savings:** pointer motion no longer re-checks the lock and presence settings on every event; the settings read per scroll step or per row reuse one settings object; a chat that keeps its place in the list (a new message in the top chat) keeps its row instead of having it rebuilt; the chat header's "last seen" refresh pauses while the window is hidden; animated sticker frames reach GTK without a copy; the launcher badge is sent only when the unread count changes; screen sharing scales the picture down before converting its colours (on a 4K screen, a ninth of the conversion work); the call route check builds its ICE probe once.
+- **QA:** `APSIS_QA_PROBE=offline-profile scripts/qa-offline-probe.sh` records CPU time, wake-ups, memory, widget counts and cached messages per scripted phase on a copy of an account, offline; `APSIS_QA_DISPLAY=shell` runs it with GTK's GPU renderer.
+
 ## 0.25.4 — 2026-12-05
 
 The first public release with the 0.25.3 changes: the GTK, GStreamer and WebKit Rust bindings move to the `glib` 0.20 generation, fixing RUSTSEC-2024-0429 (see 0.25.3 below). Nothing changes in the app.

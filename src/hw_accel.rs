@@ -175,6 +175,21 @@ pub(crate) struct Selection {
     pub(crate) changes: Vec<(String, i32, i32)>,
 }
 
+/// Applies the user's decoder ranking once, when it is first needed: a few seconds after the
+/// main window first shows, or before the first media file opens. Asking for the GPU needs a
+/// GL context, which loads the GL driver (tens of MB resident), and GStreamer's registry; a
+/// start in the background that never shows a window or plays media pays for neither.
+/// Main thread.
+pub(crate) fn ensure_applied() {
+    if !RANKING_TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        apply(setting_enabled());
+    }
+}
+
+/// Set once `ensure_applied` has ranked the decoders, or the hardware probe took the ranking
+/// over (it plays samples at stock ranks first and applies the user's ranks itself).
+static RANKING_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Ranks decoders for GTK's GPU (software only when `enabled` is false).
 /// Main thread after GTK init; applies to media opened afterwards.
 pub(crate) fn apply(enabled: bool) -> Selection {
@@ -530,6 +545,9 @@ pub(crate) fn run_probe() -> i32 {
     }
 
     let enabled = setting_enabled();
+    // The first pass measures GStreamer's stock ranks: opening its samples must not rank the
+    // decoders (`ensure_applied`); the second pass applies the user's ranks itself.
+    RANKING_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut results = Vec::new();
     for pass in ["default", "messenger"] {
         if pass == "messenger" {

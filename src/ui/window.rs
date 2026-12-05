@@ -65,6 +65,18 @@ fn auto_lock_due(idle_micros: i64, auto_lock_minutes: i64) -> bool {
         && idle_micros >= auto_lock_minutes.saturating_mul(60).saturating_mul(1_000_000)
 }
 
+/// How long the window stays hidden before freed memory is returned to the system.
+const HIDDEN_TRIM_DELAY_SECS: u32 = 30;
+
+/// Activity this soon after the previous one only refreshes the activity time.
+const ACTIVITY_COALESCE_MICROS: i64 = 1_000_000;
+
+/// Whether activity at `now` follows the previous activity (at `last`) closely enough to skip
+/// the lock and presence checks. A clock that went backwards does not count as close.
+fn activity_coalesced(now: i64, last: i64) -> bool {
+    (0..ACTIVITY_COALESCE_MICROS).contains(&now.saturating_sub(last))
+}
+
 thread_local! {
     /// Desktop notification ids of incoming calls that are ringing. The session model sends
     /// them, so the window cannot see them in `shown_notifications`; the lock replaces them.
@@ -107,6 +119,10 @@ mod imp {
         pub(super) shown_notifications: RefCell<HashSet<String>>,
         /// Windows hidden by the lock; shown again on unlock.
         pub(super) hidden_by_lock: RefCell<Vec<glib::WeakRef<gtk::Window>>>,
+        /// Pending return of freed memory once the window has stayed hidden (`trim_when_hidden`).
+        pub(super) trim_timer: RefCell<Option<glib::SourceId>>,
+        /// The unread count last sent to the launcher.
+        pub(super) last_badge: Cell<Option<i64>>,
         #[template_child]
         pub(super) toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
@@ -175,6 +191,7 @@ mod imp {
             } else {
                 obj.set_hide_on_close(true);
             }
+            obj.connect_visible_notify(|obj| obj.trim_when_hidden());
 
             let client_manager = obj.client_manager_view().client_manager();
             client_manager.connect_update_notification_group(
@@ -640,13 +657,50 @@ impl Window {
 
     fn note_user_activity(&self) {
         let imp = self.imp();
+        // Pointer motion arrives hundreds of times a second. Within a second of the last
+        // activity no deadline can have passed (auto-lock counts whole minutes, presence
+        // 30 seconds) and presence was settled by that activity, so only the time moves.
+        let now = glib::real_time();
+        if activity_coalesced(now, imp.last_activity.get()) {
+            imp.last_activity.set(now);
+            return;
+        }
         if self.lock_if_idle_too_long() {
             return;
         }
-        imp.last_activity.set(glib::real_time());
+        imp.last_activity.set(now);
         if self.any_window_active() && !self.is_locked() && !self.last_sent_online_is(true) {
             self.sync_online_presence();
         }
+    }
+
+    /// Once the window has stayed hidden for a while (running in the background), returns
+    /// the memory its chats and pictures freed to the system. The allocator keeps freed
+    /// pages for reuse; nothing in use is touched, and showing the window cancels it.
+    fn trim_when_hidden(&self) {
+        if let Some(source) = self.imp().trim_timer.take() {
+            source.remove();
+        }
+        if self.is_visible() {
+            return;
+        }
+        let source = glib::timeout_add_seconds_local_once(
+            HIDDEN_TRIM_DELAY_SECS,
+            clone!(#[weak(rename_to = obj)] self, move || {
+                obj.imp().trim_timer.take();
+                if obj.is_visible() {
+                    return;
+                }
+                // malloc_trim walks every arena under its lock: off the main thread.
+                let _ = std::thread::Builder::new()
+                    .name("messenger-trim".into())
+                    .spawn(|| {
+                        // SAFETY: malloc_trim only returns free heap pages to the kernel.
+                        unsafe { libc::malloc_trim(0) };
+                    });
+            }),
+        );
+        self.imp().trim_timer.replace(Some(source));
     }
 
     /// Seconds since the last activity; suspend time counts.
@@ -784,6 +838,11 @@ impl Window {
             .iter()
             .map(|s| i64::from(s.main_chat_list().unread_unmuted_message_count().max(0)))
             .sum();
+        // The count is notified for every unread update, also when the total stays the
+        // same; the dock only needs to hear about a change.
+        if self.imp().last_badge.replace(Some(total_unread)) == Some(total_unread) {
+            return;
+        }
 
         utils::spawn(async move {
             if let Ok(conn) = gio::bus_get_future(gio::BusType::Session).await {
@@ -879,7 +938,7 @@ impl Window {
                         && !avatar_file.local.path.is_empty()
                         && std::path::Path::new(&avatar_file.local.path).exists()
                     {
-                        if let Ok(texture) = gdk::Texture::from_filename(&avatar_file.local.path) {
+                        if let Ok(texture) = utils::texture_from_filename_shared(&avatar_file.local.path) {
                             notification.set_icon(&texture);
                         }
                         app.send_notification(Some(&key), &notification);
@@ -900,7 +959,7 @@ impl Window {
                                             return;
                                         }
                                         if let Ok(texture) =
-                                            gdk::Texture::from_filename(&file.local.path)
+                                            utils::texture_from_filename_shared(&file.local.path)
                                         {
                                             notification.set_icon(&texture);
 
@@ -1081,6 +1140,23 @@ mod tests {
         assert!(auto_lock_due(5 * minute, 5));
         assert!(auto_lock_due(i64::MAX, 5));
         assert!(!auto_lock_due(i64::MAX, 0));
+    }
+
+    #[test]
+    fn activity_coalescing_never_hides_a_deadline() {
+        let second = 1_000_000;
+        let t = 1_800_000_000 * second;
+        // A burst of pointer motion only moves the activity time.
+        assert!(activity_coalesced(t, t));
+        assert!(activity_coalesced(t + second - 1, t));
+        // A second or more after the last activity, the lock and presence checks run, so
+        // the shortest auto-lock (one minute) can never pass unchecked.
+        assert!(!activity_coalesced(t + second, t));
+        assert!(!activity_coalesced(t + 60 * second, t));
+        assert!(!auto_lock_due(second - 1, 1));
+        // A clock that went backwards (suspend, time change) is checked.
+        assert!(!activity_coalesced(t - 1, t));
+        assert!(!activity_coalesced(i64::MIN, i64::MAX));
     }
 
     #[test]
