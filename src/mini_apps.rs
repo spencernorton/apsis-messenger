@@ -21,6 +21,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gettextrs::gettext;
 use glib::clone;
+use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 use webkit6::prelude::*;
@@ -870,6 +871,14 @@ pub(crate) fn present_mini_app_window(
         settings.set_enable_javascript(true);
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
+        // Pinned rather than left to WebKit's defaults: WebRTC would let a page find the
+        // user's address around the proxy, and nothing here may open windows, modal
+        // dialogs or the inspector.
+        settings.set_enable_webrtc(false);
+        settings.set_enable_media_stream(false);
+        settings.set_javascript_can_open_windows_automatically(false);
+        settings.set_allow_modal_dialogs(false);
+        settings.set_enable_developer_extras(false);
     }
 
     // Header bar.
@@ -1116,6 +1125,20 @@ fn wire_mini_app_window(
     let initial_url = initial_url.to_string();
     let button_text_owned = button_text.to_string();
     let state: Rc<MiniAppState> = Rc::new(MiniAppState::default());
+    // Clicks, taps and key presses in the page, so links it opens right after one count as
+    // the user's (observed in the capture phase; nothing is consumed).
+    let input = gtk::EventControllerLegacy::new();
+    input.set_propagation_phase(gtk::PropagationPhase::Capture);
+    input.connect_event(clone!(#[weak] state, #[upgrade_or] glib::Propagation::Proceed, move |_, event| {
+        if matches!(
+            event.event_type(),
+            gdk::EventType::ButtonPress | gdk::EventType::KeyPress | gdk::EventType::TouchBegin
+        ) {
+            state.last_input.set(Some(std::time::Instant::now()));
+        }
+        glib::Propagation::Proceed
+    }));
+    web_view.add_controller(input);
     // The page's own origin: navigation is held to it and only its messages are accepted.
     let app_origin: Option<String> =
         crate::proxy_bridge::strict_http_url(&initial_url).map(|u| u.origin());
@@ -1143,8 +1166,12 @@ fn wire_mini_app_window(
                         NavVerdict::Allow => decision.use_(),
                         NavVerdict::OpenExternal => {
                             decision.ignore();
-                            if state.limiter.allow_at(std::time::Instant::now()) {
-                                open_external_link(&win, &uri);
+                            // Same rule as links the page asks to open: the browser bypasses
+                            // the app's proxy or Tor, so it is confirmed when that matters.
+                            if !state.link_prompt_open.get()
+                                && state.limiter.allow_at(std::time::Instant::now())
+                            {
+                                open_page_requested_link(&win, &state, &uri);
                             }
                         }
                         NavVerdict::Block => {
@@ -1336,6 +1363,46 @@ fn wire_mini_app_window(
 
 /// Opens an `http(s)` link in the user's browser through the launcher that cleans
 /// the environment. Anything that is not a plain web URL is refused.
+/// Opens a link the page asked for (`web_app_open_link`) in the user's browser, after a
+/// confirmation when [`page_link_needs_confirmation`] says so.
+fn open_page_requested_link(win: &adw::Window, state: &Rc<MiniAppState>, url: &str) {
+    let url = url.trim().to_string();
+    let Some(parsed) = crate::proxy_bridge::strict_http_url(&url) else {
+        log::warn!("Refused to open a non-HTTP external link from a Mini App");
+        return;
+    };
+    let route_is_direct = matches!(
+        crate::proxy_bridge::egress_decision_for_url(&url, false),
+        crate::proxy_bridge::EgressDecision::AllowDirect
+    );
+    if !page_link_needs_confirmation(state.last_input.get(), std::time::Instant::now(), route_is_direct) {
+        open_external_link(win, &url);
+        return;
+    }
+    let mut body = gettext_f(
+        "This Mini App wants to open {host} in your browser:\n{url}",
+        &[("host", &parsed.host), ("url", &url)],
+    );
+    if !route_is_direct {
+        body.push_str("\n\n");
+        body.push_str(&gettext(
+            "Your browser connects on its own, not through the proxy or Tor that Apsis Messenger uses, so the site will see your real address.",
+        ));
+    }
+    let dialog = adw::AlertDialog::new(Some(&gettext("Open Link?")), Some(&body));
+    dialog.add_responses(&[("cancel", &gettext("_Cancel")), ("open", &gettext("_Open"))]);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    state.link_prompt_open.set(true);
+    utils::spawn(clone!(#[weak] win, #[strong] state, async move {
+        let answer = dialog.choose_future(&win).await;
+        state.link_prompt_open.set(false);
+        if answer == "open" && !crate::ui::app_is_locked() {
+            open_external_link(&win, &url);
+        }
+    }));
+}
+
 fn open_external_link(win: &adw::Window, url: &str) {
     let url = url.trim();
     let allowed = crate::proxy_bridge::strict_http_url(url).is_some();
@@ -1373,6 +1440,28 @@ struct MiniAppState {
     close_prompt_open: Cell<bool>,
     popup_open: Cell<bool>,
     limiter: LinkLimiter,
+    /// When the user last clicked, tapped or typed in the page.
+    last_input: Cell<Option<std::time::Instant>>,
+    /// A link the page asked to open is waiting for the user's answer.
+    link_prompt_open: Cell<bool>,
+}
+
+/// How long after a click or key press in the page a link it opens still counts as the
+/// user's own: a click that starts a request and then opens its result fits in it.
+const LINK_GESTURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a link a Mini App asks to open needs the user's confirmation first: when no
+/// click or key press in the page came just before it (WebKit does not tell whether a
+/// script message came from a user gesture), and whenever the app's network route is not
+/// direct, because the browser connects on its own and would show the user's real address
+/// to whatever the page chose.
+fn page_link_needs_confirmation(
+    last_input: Option<std::time::Instant>,
+    now: std::time::Instant,
+    route_is_direct: bool,
+) -> bool {
+    let recent = last_input.is_some_and(|t| now.saturating_duration_since(t) <= LINK_GESTURE_WINDOW);
+    !recent || !route_is_direct
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1479,8 +1568,10 @@ fn handle_bridge_event(
             back_button.set_visible(is_visible);
         }
         WebAppBridgeEvent::OpenLink { url } => {
-            if state.limiter.allow_at(std::time::Instant::now()) {
-                open_external_link(win, &url);
+            if state.link_prompt_open.get() {
+                log::debug!("A Mini App link is already waiting for an answer");
+            } else if state.limiter.allow_at(std::time::Instant::now()) {
+                open_page_requested_link(win, state, &url);
             } else {
                 log::debug!("Rate-limited a Mini App link");
             }
@@ -2190,6 +2281,18 @@ mod tests {
         assert_eq!(parse_bridge_message(r#"{"eventType":""}"#), None);
         assert_eq!(parse_bridge_message(r#"{"eventType":5}"#), None);
         assert_eq!(parse_bridge_message(r#"[1,2,3]"#), None);
+    }
+
+    #[test]
+    fn page_links_need_a_recent_gesture_and_a_direct_route() {
+        let now = std::time::Instant::now();
+        let just_clicked = Some(now - std::time::Duration::from_millis(300));
+        let long_ago = Some(now - std::time::Duration::from_secs(60));
+        assert!(!page_link_needs_confirmation(just_clicked, now, true));
+        assert!(page_link_needs_confirmation(None, now, true));
+        assert!(page_link_needs_confirmation(long_ago, now, true));
+        // Behind a proxy or Tor the browser would bypass it: always asked.
+        assert!(page_link_needs_confirmation(just_clicked, now, false));
     }
 
     #[test]

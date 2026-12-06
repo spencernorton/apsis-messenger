@@ -456,31 +456,59 @@ pub(crate) fn message_sender(sender: &model::MessageSender, use_full_name: bool)
     }
 }
 
+/// The text of `text` with the parts marked as spoilers masked with `▒`, for places that
+/// show a message as plain text: notifications, the chat list, reply quotes.
+pub(crate) fn text_concealing_spoilers(text: &tdlib::types::FormattedText) -> String {
+    let ranges: Vec<(usize, usize)> = text
+        .entities
+        .iter()
+        .filter(|entity| matches!(entity.r#type, tdlib::enums::TextEntityType::Spoiler))
+        .filter_map(|entity| {
+            let start = usize::try_from(entity.offset).ok()?;
+            let length = usize::try_from(entity.length).ok()?;
+            Some((start, start.saturating_add(length)))
+        })
+        .collect();
+    if ranges.is_empty() {
+        return text.text.clone();
+    }
+    // Entity offsets count UTF-16 code units.
+    let mut out = String::with_capacity(text.text.len());
+    let mut at = 0usize;
+    for c in text.text.chars() {
+        let hidden = ranges.iter().any(|&(start, end)| at >= start && at < end);
+        out.push(if hidden && !c.is_whitespace() { '▒' } else { c });
+        at += c.len_utf16();
+    }
+    out
+}
+
 pub(crate) fn message_content(message: &model::Message) -> String {
     use tdlib::enums::MessageContent::*;
 
     let sender = message.sender();
     let chat = message.chat_();
+    let caption = |caption: &tdlib::types::FormattedText| text_concealing_spoilers(caption);
 
     match message.content().0 {
-        MessageText(data) => data.text.text,
+        MessageText(data) => text_concealing_spoilers(&data.text),
         MessageLocation(_) => gettext("Location"),
         MessageLiveLocation(_) => gettext("Live Location"),
-        MessageAnimation(data) => message_animation(&data.caption.text),
+        MessageAnimation(data) => message_animation(&caption(&data.caption)),
         MessageAudio(data) => message_audio(
             &data.audio.title,
             &data.audio.performer,
             &data.audio.file_name,
-            &data.caption.text,
+            &caption(&data.caption),
         ),
-        MessageDocument(data) => message_document(&data.document.file_name, &data.caption.text),
-        MessagePhoto(data) => message_photo(&data.caption.text),
+        MessageDocument(data) => message_document(&data.document.file_name, &caption(&data.caption)),
+        MessagePhoto(data) => message_photo(&caption(&data.caption)),
         MessageExpiredPhoto => gettext("Photo has expired"),
         MessageSticker(data) => message_sticker(&data.sticker.emoji),
-        MessageVideo(data) => message_video(&data.caption.text),
+        MessageVideo(data) => message_video(&caption(&data.caption)),
         MessageExpiredVideo => gettext("Video has expired"),
         MessageVideoNote(_) => gettext("Video Message"),
-        MessageVoiceNote(data) => message_voice_note(&data.caption.text),
+        MessageVoiceNote(data) => message_voice_note(&caption(&data.caption)),
         MessageAnimatedEmoji(data) => data.emoji,
         MessageDice(data) => data.emoji,
         MessageCall(data) => message_call(
@@ -1135,6 +1163,43 @@ fn message_auto_delete_time(seconds: i32, sender: &model::MessageSender) -> Stri
             "⏱ {sender} set the self-destruct timer to {duration}",
             &[("sender", &who), ("duration", &dur)],
         )
+    }
+}
+
+#[cfg(test)]
+mod spoiler_tests {
+    use super::text_concealing_spoilers;
+
+    fn entity(offset: i32, length: i32, kind: tdlib::enums::TextEntityType) -> tdlib::types::TextEntity {
+        tdlib::types::TextEntity { offset, length, r#type: kind }
+    }
+
+    #[test]
+    fn spoilers_are_masked_in_plain_text() {
+        let text = tdlib::types::FormattedText {
+            text: "the butler did it 🎉 really".to_string(),
+            entities: vec![
+                entity(4, 13, tdlib::enums::TextEntityType::Spoiler),
+                entity(0, 3, tdlib::enums::TextEntityType::Bold),
+                // Offsets count UTF-16 units: the emoji is two of them.
+                entity(18, 2, tdlib::enums::TextEntityType::Spoiler),
+            ],
+        };
+        assert_eq!(text_concealing_spoilers(&text), "the ▒▒▒▒▒▒ ▒▒▒ ▒▒ ▒ really");
+    }
+
+    #[test]
+    fn text_without_spoilers_and_bad_offsets_are_safe() {
+        let plain = tdlib::types::FormattedText { text: "hello".to_string(), entities: vec![] };
+        assert_eq!(text_concealing_spoilers(&plain), "hello");
+        let odd = tdlib::types::FormattedText {
+            text: "abc".to_string(),
+            entities: vec![
+                entity(-5, 2, tdlib::enums::TextEntityType::Spoiler),
+                entity(1, i32::MAX, tdlib::enums::TextEntityType::Spoiler),
+            ],
+        };
+        assert_eq!(text_concealing_spoilers(&odd), "a▒▒");
     }
 }
 

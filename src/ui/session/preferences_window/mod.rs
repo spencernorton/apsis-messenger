@@ -1354,6 +1354,9 @@ impl PreferencesWindow {
         let Ok(file) = dialog.open_future(Some(self)).await else {
             return;
         };
+        if crate::ui::app_is_locked() {
+            return;
+        }
         let Some(path) = file.path().and_then(|p| p.to_str().map(str::to_owned)) else {
             return;
         };
@@ -1381,6 +1384,9 @@ impl PreferencesWindow {
         let Ok(file) = dialog.save_future(Some(self)).await else {
             return;
         };
+        if crate::ui::app_is_locked() {
+            return;
+        }
         let Some(path) = file.path() else {
             return;
         };
@@ -1415,6 +1421,9 @@ impl PreferencesWindow {
         let Ok(file) = dialog.open_future(Some(self)).await else {
             return;
         };
+        if crate::ui::app_is_locked() {
+            return;
+        }
         let Some(path) = file.path() else {
             return;
         };

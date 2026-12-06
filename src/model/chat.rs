@@ -152,6 +152,9 @@ mod imp {
         pub(super) last_read_outbox_message_id: Cell<MessageId>,
         #[property(get)]
         pub(super) is_marked_as_unread: Cell<bool>,
+        /// The chat restricts saving content: nothing may be saved, copied or forwarded.
+        #[property(get)]
+        pub(super) has_protected_content: Cell<bool>,
         #[property(get)]
         pub(super) last_message: RefCell<Option<model::Message>>,
         #[property(get)]
@@ -245,6 +248,7 @@ impl Chat {
         imp.last_read_outbox_message_id
             .set(td_chat.last_read_outbox_message_id);
         imp.is_marked_as_unread.set(td_chat.is_marked_as_unread);
+        imp.has_protected_content.set(td_chat.has_protected_content);
         imp.last_message.replace(
             td_chat
                 .last_message
@@ -283,6 +287,9 @@ impl Chat {
                 self.set_block_list(update.block_list.map(model::BoxedBlockList))
             }
             ChatIsMarkedAsUnread(update) => self.set_marked_as_unread(update.is_marked_as_unread),
+            ChatHasProtectedContent(update) => {
+                self.set_has_protected_content(update.has_protected_content)
+            }
             ChatLastMessage(update) => {
                 self.set_last_message(update.last_message.map(|m| model::Message::new(self, m)));
             }
@@ -480,6 +487,14 @@ impl Chat {
         }
         self.imp().last_read_outbox_message_id.set(id);
         self.notify_last_read_outbox_message_id();
+    }
+
+    fn set_has_protected_content(&self, has_protected_content: bool) {
+        if self.has_protected_content() == has_protected_content {
+            return;
+        }
+        self.imp().has_protected_content.set(has_protected_content);
+        self.notify_has_protected_content();
     }
 
     fn set_marked_as_unread(&self, is_marked_as_unread: bool) {

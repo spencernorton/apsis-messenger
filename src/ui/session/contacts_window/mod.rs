@@ -374,6 +374,9 @@ impl ContactsWindow {
                         let Ok(file) = file_dialog.open_future(Some(&dialog)).await else {
                             return;
                         };
+                        if crate::ui::app_is_locked() {
+                            return;
+                        }
                         let Some(path) = file.path() else {
                             return;
                         };

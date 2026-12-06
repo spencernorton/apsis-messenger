@@ -1015,7 +1015,7 @@ pub(super) fn summarize_shared_item(content: &tdlib::enums::MessageContent, ts: 
         MessageVideo(v) => {
             let cap = v.caption.text.lines().next().unwrap_or("").trim();
             let title = if !v.video.file_name.is_empty() {
-                v.video.file_name.clone()
+                crate::utils::sanitize_file_name_for_display(&v.video.file_name)
             } else if !cap.is_empty() {
                 cap.to_string()
             } else {
@@ -1028,7 +1028,7 @@ pub(super) fn summarize_shared_item(content: &tdlib::enums::MessageContent, ts: 
             let name = if d.document.file_name.is_empty() {
                 gettext("Document")
             } else {
-                d.document.file_name.clone()
+                crate::utils::sanitize_file_name_for_display(&d.document.file_name)
             };
             let size = glib::format_size(
                 d.document.document.size.max(d.document.document.expected_size).max(0) as u64,

@@ -514,6 +514,7 @@ impl ClientStateSession {
             ChatUnreadMentionCount(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             ChatBlockList(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             ChatIsMarkedAsUnread(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
+            ChatHasProtectedContent(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             DeleteMessages(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             ChatAction(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             MessageContent(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),

@@ -95,6 +95,13 @@ mod imp {
             self.parent_constructed();
             let obj = self.obj();
 
+            // The explanation is the poll author's formatted text: its links go through the
+            // app's checks, never GTK's default handler.
+            self.explanation_label.connect_activate_link(clone!(#[weak] obj, #[upgrade_or] glib::Propagation::Stop, move |_, uri| {
+                utils::open_external_uri(&obj, uri);
+                glib::Propagation::Stop
+            }));
+
             self.vote_button
                 .connect_clicked(clone!(#[weak] obj, move |_| {
                     let chosen: Vec<i32> =

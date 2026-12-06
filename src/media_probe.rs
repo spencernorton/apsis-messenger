@@ -213,13 +213,23 @@ const PROBE_DEADLINE: Duration = Duration::from_secs(20);
 const THUMBNAIL_DEADLINE: Duration = Duration::from_secs(30);
 const REMUX_DEADLINE: Duration = Duration::from_secs(60);
 
-fn probe_via_ffprobe(path: &str) -> Option<(i32, i32, i32)> {
+/// Demuxers a downloaded GIF-repository clip (mp4/webm/gif) can legitimately need.
+/// Anything else, such as HLS or concat playlists that read further local files,
+/// is refused.
+pub(crate) const REMOTE_MEDIA_DEMUXERS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,gif";
+
+/// `-format_whitelist <demuxers>` input options, empty when `formats` is `None`.
+fn format_whitelist_args(formats: Option<&str>) -> Vec<String> {
+    formats
+        .map(|f| vec!["-format_whitelist".to_string(), f.to_string()])
+        .unwrap_or_default()
+}
+
+fn probe_via_ffprobe(path: &str, formats: Option<&str>) -> Option<(i32, i32, i32)> {
     let mut cmd = Command::new("ffprobe");
-    cmd.args([
-        "-v",
-        "quiet",
-        "-protocol_whitelist",
-        "file",
+    cmd.args(["-v", "quiet", "-protocol_whitelist", "file"])
+        .args(format_whitelist_args(formats))
+        .args([
         "-print_format",
         "json",
         "-show_streams",
@@ -275,14 +285,20 @@ fn probe_via_ffprobe(path: &str) -> Option<(i32, i32, i32)> {
     Some((duration.max(0), width, height))
 }
 
-fn generate_thumbnail(path: &str, max_width: i32) -> Option<(String, i32, i32)> {
+fn generate_thumbnail(
+    path: &str,
+    max_width: i32,
+    formats: Option<&str>,
+) -> Option<(String, i32, i32)> {
     let thumb_path = temp_file_path("video_thumb", "jpg")?;
     let thumb_str = thumb_path.to_str()?.to_owned();
     let scale = format!("scale='min({max_width},iw)':-2");
 
     let run = |seek: &str| -> bool {
         let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-y", "-protocol_whitelist", "file", "-ss", seek, "-i"])
+        cmd.args(["-y", "-protocol_whitelist", "file"])
+            .args(format_whitelist_args(formats))
+            .args(["-ss", seek, "-i"])
             .arg(ffmpeg_file_arg(path))
             .args(["-frames:v", "1", "-vf", &scale, "-q:v", "4"])
             .arg(ffmpeg_file_arg(&thumb_path));
@@ -301,9 +317,19 @@ fn generate_thumbnail(path: &str, max_width: i32) -> Option<(String, i32, i32)> 
 }
 
 pub(crate) fn probe_video_and_thumbnail(path: &str) -> VideoMetadata {
-    let (duration, width, height) = probe_via_ffprobe(path).unwrap_or((0, 1280, 720));
+    probe_video_and_thumbnail_with(path, None)
+}
+
+/// Like [`probe_video_and_thumbnail`] for a file downloaded from a remote GIF
+/// repository: ffmpeg may only use the demuxers in [`REMOTE_MEDIA_DEMUXERS`].
+pub(crate) fn probe_remote_video_and_thumbnail(path: &str) -> VideoMetadata {
+    probe_video_and_thumbnail_with(path, Some(REMOTE_MEDIA_DEMUXERS))
+}
+
+fn probe_video_and_thumbnail_with(path: &str, formats: Option<&str>) -> VideoMetadata {
+    let (duration, width, height) = probe_via_ffprobe(path, formats).unwrap_or((0, 1280, 720));
     let (thumbnail_path, thumbnail_width, thumbnail_height) =
-        match generate_thumbnail(path, 320) {
+        match generate_thumbnail(path, 320, formats) {
             Some((p, w, h)) => (Some(p), w, h),
             None => (None, 0, 0),
         };
@@ -554,7 +580,7 @@ impl VideoNoteRecorder {
         meta.height = 384;
         // Square 320x320-style thumbnail for video notes.
         if meta.thumbnail_path.is_none() {
-            if let Some((p, w, h)) = generate_thumbnail(&path_str, 320) {
+            if let Some((p, w, h)) = generate_thumbnail(&path_str, 320, None) {
                 meta.thumbnail_path = Some(p);
                 meta.thumbnail_width = w;
                 meta.thumbnail_height = h;
@@ -571,6 +597,18 @@ impl VideoNoteRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_media_gets_a_demuxer_whitelist() {
+        assert!(format_whitelist_args(None).is_empty());
+        assert_eq!(
+            format_whitelist_args(Some(REMOTE_MEDIA_DEMUXERS)),
+            ["-format_whitelist", REMOTE_MEDIA_DEMUXERS]
+        );
+        for refused in ["hls", "concat", "applehttp", "mpegts", "image2"] {
+            assert!(!REMOTE_MEDIA_DEMUXERS.split(',').any(|d| d == refused), "{refused}");
+        }
+    }
 
     fn sh(script: &str) -> Command {
         let mut cmd = Command::new("sh");

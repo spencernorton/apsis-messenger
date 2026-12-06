@@ -925,7 +925,7 @@ pub(super) fn build_saved_gif_tile(
     btn.set_tooltip_text(Some(&if anim.file_name.is_empty() {
         gettext("Send GIF")
     } else {
-        anim.file_name.clone()
+        crate::utils::sanitize_file_name_for_display(&anim.file_name)
     }));
 
     let pic = gtk::Picture::new();

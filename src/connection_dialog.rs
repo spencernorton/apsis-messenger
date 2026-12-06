@@ -637,6 +637,10 @@ fn friendly_bridge_error(kind: Kind, error: &str) -> String {
 
 /// Starts the bridge, asks Telegram through it, and stops it again.
 async fn check_bridge(uri: String, kind: Kind, client_id: i32) -> Result<u128, String> {
+    // The test bridge connects to its server from this computer.
+    if crate::connection::direct_probe_blocked() {
+        return Err(gettext("Not checked: Never connect directly or Tor forbids connecting from this computer"));
+    }
     let transport = proxy_bridge::parse_bridge_uri(&uri)?;
     let handle = gio::spawn_blocking(move || proxy_bridge::start_local_bridge(transport))
         .await
@@ -1113,6 +1117,15 @@ pub(crate) fn show(
                 );
                 return;
             };
+            // Both kinds of check dial a server from this computer (a bridge test starts its
+            // own transport): neither runs while the route forbids direct connections.
+            if crate::connection::direct_probe_blocked() {
+                d.set_result(
+                    Some(false),
+                    &gettext("Not checked: testing connects to the proxy directly from this computer, which Never connect directly or Tor forbids"),
+                );
+                return;
+            }
             button.set_sensitive(false);
             d.set_result(None, &gettext("Checking…"));
             let d = d.clone();

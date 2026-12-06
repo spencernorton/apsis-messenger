@@ -587,8 +587,18 @@ impl Row {
         (!text.trim().is_empty()).then_some(text)
     }
 
+    /// [`Self::copyable_text`] when it may leave the app: not in a chat that restricts
+    /// saving content and not of a self-destructing message.
+    fn exportable_text(&self) -> Option<String> {
+        let message = self.lead_message()?;
+        if !utils::message_text_may_leave_app(&message) {
+            return None;
+        }
+        self.copyable_text()
+    }
+
     fn copy_text(&self) {
-        if let Some(text) = self.copyable_text() {
+        if let Some(text) = self.exportable_text() {
             self.clipboard().set_text(&text);
             utils::show_toast(self, gettext("Copied to clipboard"));
         }
@@ -598,7 +608,7 @@ impl Row {
         let Ok(message) = self.message().downcast::<model::Message>() else {
             return;
         };
-        let Some(text) = self.copyable_text() else {
+        let Some(text) = self.exportable_text() else {
             return;
         };
         let sender = strings::message_sender(&message.sender(), true);
@@ -631,7 +641,9 @@ impl Row {
             );
             return;
         }
-        let Some(raw_text) = self.copyable_text() else {
+        // The translation window shows the original in a selectable view with a copy
+        // button: not for text that may not leave the app.
+        let Some(raw_text) = self.exportable_text() else {
             return;
         };
         let target_lang = utils::setting_string("translate-language", "en");
@@ -752,6 +764,10 @@ impl Row {
         let Ok(message) = self.message().downcast::<model::Message>() else {
             return;
         };
+        if !utils::message_text_may_leave_app(&message) {
+            utils::show_toast(&window, gettext("This chat does not allow saving its messages"));
+            return;
+        }
         let tdlib::enums::MessageContent::MessageContact(data) = message.content().0 else {
             return;
         };
@@ -776,6 +792,11 @@ impl Row {
             .initial_name(format!("{safe_stem}.vcf"))
             .build();
         if let Ok(dest) = dialog.save_future(Some(&window)).await {
+            // The portal dialog outlives the lock screen; don't act on its result. The chat
+            // may also have started restricting saving content meanwhile.
+            if crate::ui::app_is_locked() || !utils::message_text_may_leave_app(&message) {
+                return;
+            }
             if let Some(path) = dest.path() {
                 let bytes = vcard.into_bytes();
                 let res = gio::spawn_blocking(move || utils::write_private_file(&path, &bytes))
@@ -1166,7 +1187,7 @@ impl Row {
         let Some(window) = self.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        let Some(text) = self.copyable_text() else {
+        let Some(text) = self.exportable_text() else {
             return;
         };
 
@@ -1762,10 +1783,14 @@ impl Row {
         self.action_set_enabled("message-row.reply", self.can_reply_to_message());
         self.action_set_enabled("message-row.edit", self.can_edit_message());
         let has_copyable = self.copyable_text().is_some();
-        self.action_set_enabled("message-row.copy-text", has_copyable);
-        self.action_set_enabled("message-row.copy-markdown", has_copyable);
-        self.action_set_enabled("message-row.select-text", has_copyable);
-        self.action_set_enabled("message-row.translate", has_copyable);
+        // Text of a chat that restricts saving content, or of a self-destructing message,
+        // stays in the app (as in Telegram's own apps). The translation window can copy and
+        // select, so it follows the same rule; automatic translation in the bubble does not.
+        let may_copy = has_copyable && self.exportable_text().is_some();
+        self.action_set_enabled("message-row.copy-text", may_copy);
+        self.action_set_enabled("message-row.copy-markdown", may_copy);
+        self.action_set_enabled("message-row.select-text", may_copy);
+        self.action_set_enabled("message-row.translate", may_copy);
         // Protected (no-save) and self-destructing media can be viewed in the app but never
         // leave it: no Save As, no external app.
         let media = self.saveable_media();
@@ -1925,9 +1950,15 @@ impl Row {
                 }
             }
         };
-        // Protection may have been turned on while the file downloaded.
+        // Protection may have been turned on, or the app locked, while the file downloaded.
+        if crate::ui::app_is_locked() {
+            return;
+        }
         if !utils::media_may_leave_app_now(&message).await {
             utils::show_toast(self, gettext("This content is protected and cannot be opened outside the app"));
+            return;
+        }
+        if crate::ui::app_is_locked() {
             return;
         }
 
@@ -1958,6 +1989,9 @@ impl Row {
         let Ok(dest_file) = dialog.save_future(Some(&window)).await else {
             return;
         };
+        if crate::ui::app_is_locked() {
+            return;
+        }
         // Permissions may have changed while the destination dialog was open.
         if !utils::media_may_leave_app_now(&message).await {
             utils::show_toast(&window, gettext("This content is protected and cannot be saved"));
@@ -1981,9 +2015,15 @@ impl Row {
                 }
             }
         };
-        // Protection may have been turned on while the file downloaded.
+        // Protection may have been turned on, or the app locked, while the file downloaded.
+        if crate::ui::app_is_locked() {
+            return;
+        }
         if !utils::media_may_leave_app_now(&message).await {
             utils::show_toast(&window, gettext("This content is protected and cannot be saved"));
+            return;
+        }
+        if crate::ui::app_is_locked() {
             return;
         }
 
@@ -2110,10 +2150,12 @@ impl Row {
 }
 
 fn non_empty_name(raw: String, fallback: impl FnOnce() -> String) -> String {
-    if raw.trim().is_empty() {
+    // The name is only ever a suggestion for a save dialog.
+    let safe = utils::sanitize_file_name_for_save(&raw);
+    if raw.trim().is_empty() || safe == "file" {
         fallback()
     } else {
-        raw
+        safe
     }
 }
 

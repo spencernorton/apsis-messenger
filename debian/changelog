@@ -1,3 +1,39 @@
+apsis-messenger (0.27.0) resolute; urgency=high
+
+  * Security release.
+  * Calls: the other side's DTLS certificate must match the fingerprint in
+    the end-to-end encrypted signalling (or the group join answer) before any
+    media is sent; otherwise the call ends. GStreamer accepts any certificate
+    on its own, so a relay could otherwise have intercepted call media.
+  * Calls: remote candidates naming this computer in other spellings
+    (IPv4-mapped loopback, 0.0.0.0/8) are dropped; relay-only calls fail
+    closed; remote candidates are capped.
+  * Location maps are not loaded while a proxy, Tor or Never connect directly
+    is in use; proxy tests are refused in those modes and chat proxy links
+    to this computer are refused; Mini App links need a click in the page and
+    are always confirmed while the route is not direct.
+  * Chats that restrict saving content: no text copy, select, export or
+    transcription; notifications carry no secret-chat or self-destructing
+    text; spoilers are masked in previews; reply quotes do not reveal hidden
+    media.
+  * Links: only web, mail, phone and Telegram links are clickable in rich
+    text; bidi/zero-width characters are refused in addresses; hidden mail
+    links and web links behind bot buttons are confirmed.
+  * Lock: the passcode back-off survives a restart; windows opened while
+    locked (incoming calls) appear after unlock; file choosers left open
+    when the lock engages cannot write or send anything.
+  * Files: exports replace the destination with a fresh 0600 file; Markdown
+    transcripts are escaped; more executable and macro types are confirmed
+    before opening; file names lose bidi and invisible characters; image
+    headers are checked against size limits before decoding.
+  * Local bridge: a 5 s handshake deadline; Tor runs under the parent-death
+    supervisor; Tor log lines are parsed strictly; GIF repositories are
+    scoped by origin and their media limited to the expected demuxers.
+  * Secret chats: the non-standard 4-emoji fingerprint is gone; an unreadable
+    key hash shows nothing rather than a made-up fingerprint.
+
+ -- NorviTech <apt@globalentry.systems>  Sat, 05 Dec 2026 23:30:00 +0000
+
 apsis-messenger (0.26.0) resolute; urgency=medium
 
   * Efficiency release: less memory and CPU for the same result.

@@ -455,19 +455,34 @@ fn validate_payload_numbers(id: u32, clockrate: u32, channels: u32) -> Result<()
 fn ip_is_usable_remote(ip: &std::net::IpAddr) -> bool {
     use std::net::IpAddr;
     match ip {
-        IpAddr::V4(v4) => {
-            !(v4.is_loopback()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || v4.is_link_local()
-                || v4.is_broadcast())
-        }
+        IpAddr::V4(v4) => ipv4_is_usable_remote(v4),
         IpAddr::V6(v6) => {
+            // An IPv4 address written as IPv6 is judged as that address: the peer must
+            // not reach this computer's loopback as `::ffff:127.0.0.1`.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return ipv4_is_usable_remote(&v4);
+            }
             let seg = v6.segments();
+            // `::`, `::1` and the deprecated IPv4-compatible `::a.b.c.d` form.
+            if seg[..6] == [0; 6] {
+                return false;
+            }
             let link_local = (seg[0] & 0xffc0) == 0xfe80;
             !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || link_local)
         }
     }
+}
+
+fn ipv4_is_usable_remote(v4: &std::net::Ipv4Addr) -> bool {
+    let first = v4.octets()[0];
+    !(v4.is_loopback()
+        || v4.is_unspecified()
+        // "This network" (0.0.0.0/8) and the reserved class E range (broadcast included).
+        || first == 0
+        || first >= 240
+        || v4.is_multicast()
+        || v4.is_link_local()
+        || v4.is_broadcast())
 }
 
 /// Whether loopback, link-local and similar candidate addresses are kept. Real
@@ -772,6 +787,10 @@ impl SignalingMessage {
                         req_str(fp, "setup")?,
                         req_str(fp, "fingerprint")?,
                     )?);
+                }
+                // Media keys are bound to the peer only through these.
+                if fingerprints.is_empty() {
+                    return Err("signaling: InitialSetup without a DTLS fingerprint".to_string());
                 }
                 Ok(SignalingMessage::InitialSetup(InitialSetup {
                     ufrag: validate_ufrag(req_str(object, "ufrag")?)?,
@@ -2380,9 +2399,222 @@ pub(crate) fn self_test() -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// DTLS peer certificate check
+// ---------------------------------------------------------------------------
+
+/// A certificate fingerprint the far end announced (`a=fingerprint:` in the
+/// remote description), as raw digest bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SdpFingerprint {
+    pub(crate) hash: String,
+    pub(crate) digest: Vec<u8>,
+}
+
+/// Digest length of the fingerprint hashes a DTLS certificate is checked with.
+fn fingerprint_digest_len(hash: &str) -> Option<usize> {
+    match hash {
+        "sha-256" => Some(32),
+        "sha-384" => Some(48),
+        "sha-512" => Some(64),
+        _ => None,
+    }
+}
+
+/// `AB:CD:…` as bytes; `None` unless every group is exactly two hex digits.
+fn fingerprint_hex_bytes(hex: &str) -> Option<Vec<u8>> {
+    hex.trim()
+        .split(':')
+        .map(|pair| {
+            (pair.len() == 2 && pair.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| u8::from_str_radix(pair, 16).ok())
+                .flatten()
+        })
+        .collect()
+}
+
+/// The certificate fingerprints in an SDP (session or media level), with
+/// unsupported hashes and malformed values left out.
+pub(crate) fn sdp_fingerprints(sdp: &str) -> Vec<SdpFingerprint> {
+    let mut out: Vec<SdpFingerprint> = Vec::new();
+    for line in sdp.lines() {
+        let Some(value) = line.trim().strip_prefix("a=fingerprint:") else {
+            continue;
+        };
+        let Some((hash, hex)) = value.trim().split_once(char::is_whitespace) else {
+            continue;
+        };
+        let hash = hash.to_ascii_lowercase();
+        let Some(digest) = fingerprint_hex_bytes(hex) else {
+            continue;
+        };
+        if fingerprint_digest_len(&hash) != Some(digest.len()) {
+            continue;
+        }
+        let fingerprint = SdpFingerprint { hash, digest };
+        if !out.contains(&fingerprint) {
+            out.push(fingerprint);
+        }
+    }
+    out
+}
+
+/// The DER bytes of the first certificate in a PEM text.
+pub(crate) fn pem_certificate_der(pem: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let body = pem
+        .split("-----BEGIN CERTIFICATE-----")
+        .nth(1)?
+        .split("-----END CERTIFICATE-----")
+        .next()?;
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .ok()
+        .filter(|der| !der.is_empty())
+}
+
+fn certificate_digest(hash: &str, der: &[u8]) -> Option<Vec<u8>> {
+    use gtk::glib;
+    let kind = match hash {
+        "sha-256" => glib::ChecksumType::Sha256,
+        "sha-384" => glib::ChecksumType::Sha384,
+        "sha-512" => glib::ChecksumType::Sha512,
+        _ => return None,
+    };
+    let mut checksum = glib::Checksum::new(kind)?;
+    checksum.update(der);
+    Some(checksum.digest())
+}
+
+/// Whether every certificate the far end presented on the call's DTLS
+/// transports is one of the certificates it announced. GStreamer's DTLS
+/// accepts any certificate and `webrtcbin` only checks that a fingerprint is
+/// present, so this is what binds the media keys to the end-to-end encrypted
+/// signalling (1:1 calls) or to the join answer (group calls).
+pub(crate) fn verify_peer_certificates(
+    expected: &[SdpFingerprint],
+    presented_pems: &[String],
+) -> Result<(), String> {
+    if expected.is_empty() {
+        return Err("the other side announced no usable certificate fingerprint".to_string());
+    }
+    if presented_pems.is_empty() {
+        return Err("the other side presented no certificate".to_string());
+    }
+    for pem in presented_pems {
+        let der = pem_certificate_der(pem)
+            .ok_or_else(|| "the other side's certificate could not be read".to_string())?;
+        let matches = expected.iter().any(|fingerprint| {
+            certificate_digest(&fingerprint.hash, &der).is_some_and(|digest| digest == fingerprint.digest)
+        });
+        if !matches {
+            return Err(
+                "the other side's certificate does not match the fingerprint it announced".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pem_of(der: &[u8]) -> String {
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        let lines: Vec<&str> = b64
+            .as_bytes()
+            .chunks(64)
+            .map(|chunk| std::str::from_utf8(chunk).unwrap())
+            .collect();
+        format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", lines.join("\n"))
+    }
+
+    fn sha256_fingerprint_line(der: &[u8]) -> String {
+        let digest = crate::security::sha256(der);
+        let hex: Vec<String> = digest.iter().map(|b| format!("{b:02X}")).collect();
+        format!("a=fingerprint:sha-256 {}", hex.join(":"))
+    }
+
+    #[test]
+    fn remote_candidates_cannot_name_this_computer_in_other_spellings() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        // Built in code: addresses written out in sources read as real ones to scanners.
+        let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+        let mapped = |a, b, c, d| IpAddr::V6(Ipv4Addr::new(a, b, c, d).to_ipv6_mapped());
+        let v6 = |first: u16, last: u16| IpAddr::V6(Ipv6Addr::new(first, 0, 0, 0, 0, 0, 0, last));
+        let blocked = [
+            v4(127, 0, 0, 1), v4(127, 8, 9, 10), v4(0, 0, 0, 0), v4(0, 1, 2, 3), v4(169, 254, 1, 1),
+            v4(224, 0, 0, 1), v4(255, 255, 255, 255), v4(240, 0, 0, 1),
+            v6(0, 1), v6(0, 0), mapped(127, 0, 0, 1), mapped(0, 0, 0, 0), mapped(169, 254, 9, 9),
+            // The deprecated IPv4-compatible form of a loopback address.
+            IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0x7f00, 1)),
+            v6(0xfe80, 1), v6(0xff02, 1),
+        ];
+        for ip in blocked {
+            assert!(!ip_is_usable_remote(&ip), "{ip} must be dropped");
+        }
+        let allowed = [
+            v4(192, 0, 2, 8), v4(192, 168, 7, 20), v4(10, 9, 8, 7), v4(100, 100, 1, 1),
+            v6(0x2001, 1), v6(0xfd7a, 1), mapped(198, 51, 100, 7),
+        ];
+        for ip in allowed {
+            assert!(ip_is_usable_remote(&ip), "{ip} must be kept");
+        }
+    }
+
+    #[test]
+    fn initial_setup_without_fingerprints_is_refused() {
+        let message = br#"{"@type":"InitialSetup","ufrag":"abcd","pwd":"0123456789abcdefghijklmn","fingerprints":[]}"#;
+        assert!(SignalingMessage::parse(message).is_err());
+    }
+
+    #[test]
+    fn sdp_fingerprints_reads_supported_hashes_once() {
+        let der = b"certificate bytes".to_vec();
+        let line = sha256_fingerprint_line(&der);
+        let sdp = format!(
+            "v=0\r\n{line}\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n{}\r\n\
+             a=fingerprint:sha-1 AA:BB\r\na=fingerprint:sha-256 ZZ:00\r\n\
+             a=fingerprint:sha-256 AB:CD\r\n",
+            line.to_ascii_lowercase().replace("a=fingerprint:sha-256", "a=fingerprint:SHA-256"),
+        );
+        let found = sdp_fingerprints(&sdp);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].hash, "sha-256");
+        assert_eq!(found[0].digest, crate::security::sha256(&der).to_vec());
+    }
+
+    #[test]
+    fn peer_certificate_must_match_an_announced_fingerprint() {
+        let der = b"the real peer certificate".to_vec();
+        let expected = sdp_fingerprints(&sha256_fingerprint_line(&der));
+        assert!(verify_peer_certificates(&expected, &[pem_of(&der)]).is_ok());
+
+        let intruder = pem_of(b"someone else's certificate");
+        assert!(verify_peer_certificates(&expected, &[intruder.clone()]).is_err());
+        // Every transport's certificate has to match, not just one of them.
+        assert!(verify_peer_certificates(&expected, &[pem_of(&der), intruder]).is_err());
+        // Nothing announced or nothing presented is never a pass.
+        assert!(verify_peer_certificates(&[], &[pem_of(&der)]).is_err());
+        assert!(verify_peer_certificates(&expected, &[]).is_err());
+        assert!(verify_peer_certificates(&expected, &["not a pem".to_string()]).is_err());
+    }
+
+    #[test]
+    fn longer_fingerprint_hashes_are_checked_too() {
+        use gtk::glib;
+        let der = b"a certificate hashed with sha-512".to_vec();
+        let mut checksum = glib::Checksum::new(glib::ChecksumType::Sha512).unwrap();
+        checksum.update(&der);
+        let hex: Vec<String> = checksum.digest().iter().map(|b| format!("{b:02x}")).collect();
+        let expected = sdp_fingerprints(&format!("a=fingerprint:sha-512 {}", hex.join(":")));
+        assert_eq!(expected.len(), 1);
+        assert!(verify_peer_certificates(&expected, &[pem_of(&der)]).is_ok());
+        assert!(verify_peer_certificates(&expected, &[pem_of(b"other")]).is_err());
+    }
 
     #[test]
     fn json_roundtrips() {

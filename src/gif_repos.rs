@@ -526,7 +526,11 @@ fn curl_single_hop(
 ) -> Result<CurlHop, String> {
     validate_http_url(url)?;
     let (host, port) = url_host_port(url).ok_or_else(|| "URL is missing a host".to_string())?;
-    if scope == FetchScope::PublicOnly && crate::net_guard::is_non_public_literal_or_localhost(&host) {
+    let loopback_name = crate::net_guard::parse_ip_literal(&host).is_none()
+        && crate::proxy_bridge::is_loopback_host(&host);
+    if scope == FetchScope::PublicOnly
+        && (loopback_name || crate::net_guard::is_non_public_literal_or_localhost(&host))
+    {
         return Err("Refusing to contact a local or private address".to_string());
     }
     let proxy_stanza = crate::proxy_bridge::curl_proxy_config_stanza(url)?;
@@ -534,7 +538,14 @@ fn curl_single_hop(
     // so a second (rebinding) lookup cannot change the target. Through a proxy
     // the proxy resolves the name, so only literal addresses can be checked.
     let mut resolve_line = String::new();
-    if proxy_stanza.is_none() && crate::net_guard::parse_ip_literal(&host).is_none() && !crate::net_guard::is_localhost_name(&host) {
+    if proxy_stanza.is_none() && loopback_name {
+        // `*.localhost` counts as loopback for routing, so pin it without a DNS query
+        // (a resolver could answer it with a LAN or public address).
+        resolve_line = format!(
+            "resolve = \"{}:{port}:127.0.0.1\"\n",
+            utils::curl_config_escape(&crate::net_guard::canonical_host(&host)),
+        );
+    } else if proxy_stanza.is_none() && crate::net_guard::parse_ip_literal(&host).is_none() && !crate::net_guard::is_localhost_name(&host) {
         let addrs = if scope == FetchScope::PublicOnly {
             crate::net_guard::resolve_public(&host, port)?
         } else {
@@ -747,17 +758,26 @@ const MAX_GIF_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 /// Scope for a media/preview URL taken from a repository response: private
 /// hosts are only reachable when they are the configured repository's own host.
 fn scope_for_item_url(item: &GifItem, url: &str) -> FetchScope {
-    let item_host = url_host(url).map(|h| h.to_ascii_lowercase());
-    let same_host_as_repo = list_repos()
+    let same_origin_as_repo = list_repos()
         .iter()
         .find(|r| r.name == item.repo_name)
-        .and_then(|r| url_host(&r.endpoint_or_path))
-        .map(|h| h.to_ascii_lowercase())
-        .is_some_and(|h| Some(h) == item_host);
-    if same_host_as_repo {
+        .is_some_and(|r| same_origin(&r.endpoint_or_path, url));
+    if same_origin_as_repo {
         FetchScope::Configured
     } else {
         FetchScope::PublicOnly
+    }
+}
+
+/// Scheme, host and effective port all match (a repo on one port must not vouch
+/// for another service on the same private host).
+fn same_origin(a: &str, b: &str) -> bool {
+    let scheme = |u: &str| u.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    match (scheme(a), scheme(b), url_host_port(a), url_host_port(b)) {
+        (Some(sa), Some(sb), Some((ha, pa)), Some((hb, pb))) => {
+            sa == sb && pa == pb && ha.eq_ignore_ascii_case(&hb)
+        }
+        _ => false,
     }
 }
 
@@ -1255,7 +1275,9 @@ pub(crate) fn search_repo(
     }
 }
 
-fn probe_local_media(path: &Path, item: &GifItem) -> (i32, i32, i32, Option<String>) {
+/// `remote`: the file was downloaded from a repository, so ffmpeg is limited to
+/// the demuxers such clips need.
+fn probe_local_media(path: &Path, item: &GifItem, remote: bool) -> (i32, i32, i32, Option<String>) {
     if extension_lowercase(path) == "gif" {
         let (w, h) = image::image_dimensions(path)
             .map(|(w, h)| (w as i32, h as i32))
@@ -1263,7 +1285,11 @@ fn probe_local_media(path: &Path, item: &GifItem) -> (i32, i32, i32, Option<Stri
         return (w, h, 0, None);
     }
     let path_str = path.to_string_lossy().into_owned();
-    let meta = crate::media_probe::probe_video_and_thumbnail(&path_str);
+    let meta = if remote {
+        crate::media_probe::probe_remote_video_and_thumbnail(&path_str)
+    } else {
+        crate::media_probe::probe_video_and_thumbnail(&path_str)
+    };
     let width = if meta.width > 0 { meta.width } else { item.width };
     let height = if meta.height > 0 {
         meta.height
@@ -1293,7 +1319,7 @@ pub(crate) fn download_gif_to_temp(
         if !path.is_file() {
             return Err(format!("Local GIF file not found: {local}"));
         }
-        let (width, height, duration, thumb) = probe_local_media(&path, item);
+        let (width, height, duration, thumb) = probe_local_media(&path, item, false);
         return Ok((path, width, height, duration, thumb));
     }
 
@@ -1340,8 +1366,44 @@ pub(crate) fn download_gif_to_temp(
         set_mode(&dest, 0o600);
     }
 
-    let (width, height, duration, thumb) = probe_local_media(&dest, item);
+    let (width, height, duration, thumb) = probe_local_media(&dest, item, true);
     Ok((dest, width, height, duration, thumb))
+}
+
+/// A picker thumbnail never needs more; each one decoded at this size is 64 MiB.
+const MAX_PREVIEW_SIDE: u32 = 8192;
+const MAX_PREVIEW_PIXELS: u64 = 16 * 1024 * 1024;
+
+/// Reads the size an image declares in its header, without decoding, so a few-KB
+/// file that claims 60000x60000 never reaches the decoder. GIF is parsed by hand
+/// (logical screen descriptor); PNG/JPEG/WebP go through the `image` crate. Anything
+/// else (an SVG, which GTK would rasterise at whatever size it declares) is refused:
+/// previews are GIF, WebP, PNG or JPEG.
+fn declared_size_within_limits(bytes: &[u8]) -> bool {
+    let dims = if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        if bytes.len() < 10 {
+            return false;
+        }
+        Some((
+            u32::from(u16::from_le_bytes([bytes[6], bytes[7]])),
+            u32::from(u16::from_le_bytes([bytes[8], bytes[9]])),
+        ))
+    } else {
+        match image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() {
+            Ok(reader) if reader.format().is_some() => match reader.into_dimensions() {
+                Ok(d) => Some(d),
+                // A recognised format whose header will not parse is not worth decoding.
+                Err(_) => return false,
+            },
+            _ => None,
+        }
+    };
+    match dims {
+        Some((w, h)) => {
+            w <= MAX_PREVIEW_SIDE && h <= MAX_PREVIEW_SIDE && u64::from(w) * u64::from(h) <= MAX_PREVIEW_PIXELS
+        }
+        None => false,
+    }
 }
 
 pub(crate) fn load_gif_preview_into_picture(picture: &gtk::Picture, item: &GifItem) {
@@ -1359,7 +1421,10 @@ pub(crate) fn load_gif_preview_into_picture(picture: &gtk::Picture, item: &GifIt
                 let read_path = path.clone();
                 let bytes = gio::spawn_blocking(move || std::fs::read(&read_path)).await;
                 if let Ok(Ok(bytes)) = bytes {
-                    if !bytes.is_empty() && bytes.len() <= 20 * 1024 * 1024 {
+                    if !bytes.is_empty()
+                        && bytes.len() <= 20 * 1024 * 1024
+                        && declared_size_within_limits(&bytes)
+                    {
                         if let Ok(tex) =
                             gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
                         {
@@ -1402,6 +1467,10 @@ pub(crate) fn load_gif_preview_into_picture(picture: &gtk::Picture, item: &GifIt
         })
         .await;
         if let Ok(Ok(bytes)) = fetched {
+            if !declared_size_within_limits(&bytes) {
+                log::warn!("Skipping GIF preview: declared image size is too large");
+                return;
+            }
             if let Ok(tex) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)) {
                 picture.set_paintable(Some(&tex));
             }
@@ -1645,6 +1714,10 @@ pub(crate) fn show_manage_gif_repos_dialog(
                 .title(gettext("Select GIF Folder"))
                 .build();
             if let Ok(file) = file_dialog.select_folder_future(Some(&dialog)).await {
+                // The chooser is a separate window the lock cannot close.
+                if crate::ui::app_is_locked() {
+                    return;
+                }
                 if let Some(path) = file.path() {
                     endpoint_row.set_text(&path.to_string_lossy());
                 }
@@ -1701,12 +1774,16 @@ pub(crate) fn show_manage_gif_repos_dialog(
             let Ok(file) = file_dialog.save_future(Some(&dialog)).await else {
                 return;
             };
+            if crate::ui::app_is_locked() {
+                return;
+            }
             let Some(path) = file.path() else {
                 show_toast(gettext("Export needs a local file"));
                 return;
             };
             let payload = export_repos_json_redacted();
-            let result = gio::spawn_blocking(move || std::fs::write(&path, payload)).await;
+            let result =
+                gio::spawn_blocking(move || utils::write_private_file(&path, payload.as_bytes())).await;
             match result {
                 Ok(Ok(())) => show_toast(gettext("Exported GIF repositories (keys redacted)")),
                 _ => show_toast(gettext("Export failed")),
@@ -1722,6 +1799,9 @@ pub(crate) fn show_manage_gif_repos_dialog(
             let Ok(file) = file_dialog.open_future(Some(&dialog)).await else {
                 return;
             };
+            if crate::ui::app_is_locked() {
+                return;
+            }
             let Some(path) = file.path() else {
                 show_toast(gettext("Import needs a local file"));
                 return;
@@ -1967,6 +2047,76 @@ pub(crate) fn build_gif_browser_sandbox_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_scope_needs_the_same_origin() {
+        let repo = "http://nas.example:8080/gifs.json";
+        assert!(same_origin(repo, "http://nas.example:8080/a.gif"));
+        assert!(same_origin(repo, "HTTP://NAS.example:8080/b/c.mp4?x=1"));
+        assert!(!same_origin(repo, "http://nas.example:9090/a.gif"));
+        assert!(!same_origin(repo, "http://nas.example/a.gif"));
+        assert!(!same_origin(repo, "https://nas.example:8080/a.gif"));
+        assert!(!same_origin(repo, "http://other.example:8080/a.gif"));
+        assert!(same_origin("http://h.example/x", "http://h.example:80/y"));
+        assert!(same_origin("https://h.example/x", "https://h.example:443/y"));
+        assert!(!same_origin("https://h.example/x", "http://h.example/y"));
+        assert!(!same_origin("/srv/gifs", "http://h.example/y"));
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    fn png_header(w: u32, h: u32) -> Vec<u8> {
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        // The decoder reads header chunks up to the first IDAT.
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(b"IDAT");
+        out.extend_from_slice(&crc32(b"IDAT").to_be_bytes());
+        out
+    }
+
+    fn gif_header(w: u16, h: u16) -> Vec<u8> {
+        let mut out = b"GIF89a".to_vec();
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn declared_image_size_is_bounded() {
+        assert!(declared_size_within_limits(&gif_header(480, 270)));
+        assert!(declared_size_within_limits(&gif_header(4096, 4096)));
+        assert!(!declared_size_within_limits(&gif_header(8192, 8192)));
+        assert!(!declared_size_within_limits(&gif_header(8193, 2)));
+        assert!(!declared_size_within_limits(&gif_header(60000, 60000)));
+        assert!(!declared_size_within_limits(&gif_header(20000, 10)));
+        assert!(!declared_size_within_limits(b"GIF89a\x01"));
+        assert!(declared_size_within_limits(&png_header(640, 480)));
+        assert!(!declared_size_within_limits(&png_header(60000, 60000)));
+        assert!(!declared_size_within_limits(&png_header(16385, 1)));
+        // Under the side limit but over 16 megapixels.
+        assert!(!declared_size_within_limits(&png_header(8000, 4000)));
+        // Anything else, an SVG included, is not a preview.
+        assert!(!declared_size_within_limits(b"not an image at all"));
+        assert!(!declared_size_within_limits(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"/>"#
+        ));
+    }
 
     fn sample_repos() -> Vec<GifRepoConfig> {
         let lan_ip = std::net::Ipv4Addr::new(192, 168, 1, 20);

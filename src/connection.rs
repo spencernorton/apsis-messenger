@@ -1043,6 +1043,13 @@ fn ms_of(seconds: f64) -> i64 {
     (seconds * 1000.0).round().max(1.0) as i64
 }
 
+/// True when a test or probe that dials a server from this computer would
+/// leave the user's route: Never connect directly is on, or Messenger's own
+/// Tor is the route.
+pub(crate) fn direct_probe_blocked() -> bool {
+    kill_switch_enabled() || proxy_bridge::active_bridge_handle().is_some_and(|b| b.managed_tor)
+}
+
 async fn ping_td(proxy: Option<tdlib::types::Proxy>, client_id: i32) -> Ping {
     match glib::future_with_timeout(PING_TIMEOUT, tdlib::functions::ping_proxy(proxy, client_id))
         .await
@@ -1055,8 +1062,7 @@ async fn ping_td(proxy: Option<tdlib::types::Proxy>, client_id: i32) -> Ping {
 async fn probe_bridge(profile: &BridgeProfile) -> Ping {
     // A TCP probe is a direct connection to the bridge server: never make one while
     // Never connect directly is on, or while Messenger's own Tor is the route.
-    if kill_switch_enabled() || proxy_bridge::active_bridge_handle().is_some_and(|b| b.managed_tor)
-    {
+    if direct_probe_blocked() {
         return Ping::Blocked;
     }
     let Ok(transport) = proxy_bridge::parse_bridge_uri(&profile.uri) else {
@@ -1098,14 +1104,23 @@ pub(crate) async fn ping(
             .map(|p| p.proxy.clone())
     };
     match &entry.source {
+        // A direct ping reaches Telegram from this computer's own address: not under
+        // Never connect directly, and not while Tor is the route.
         EntrySource::Direct => {
-            if kill_switch_enabled() {
+            if direct_probe_blocked() {
                 Ping::Blocked
             } else {
                 ping_td(None, client_id).await
             }
         }
-        EntrySource::Proxy(added) => ping_td(Some(added.proxy.clone()), client_id).await,
+        // The ping dials the proxy from this computer, so it is a direct connection too.
+        EntrySource::Proxy(added) => {
+            if direct_probe_blocked() {
+                Ping::Blocked
+            } else {
+                ping_td(Some(added.proxy.clone()), client_id).await
+            }
+        }
         EntrySource::Tor => match running_entry(TOR_PROFILE_ID) {
             Some(proxy) if tor_running() => ping_td(Some(proxy), client_id).await,
             _ => Ping::NotRunning,

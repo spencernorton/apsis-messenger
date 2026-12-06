@@ -151,7 +151,8 @@ impl MessageDocument {
             let message_text = utils::parse_formatted_text(data.caption);
             imp.message_bubble.set_label(message_text);
 
-            imp.file_name_label.set_label(&data.document.file_name);
+            imp.file_name_label
+                .set_label(&utils::sanitize_file_name_for_display(&data.document.file_name));
 
             let session = message.chat_().session_();
 
@@ -235,7 +236,7 @@ impl MessageDocument {
                             Some(m) => utils::media_may_leave_app_now(&m).await,
                             None => false,
                         };
-                        if allowed {
+                        if allowed && !crate::ui::app_is_locked() {
                             utils::open_local_file(&obj, &path);
                         } else {
                             utils::show_toast(&obj, gettext("This content is protected and cannot be opened outside the app"));
@@ -314,8 +315,9 @@ impl MessageDocument {
                 .and_then(Result::ok);
             if let Some(texture) = decoded {
                 obj.imp().file_thumbnail_picture.set_paintable(Some(&texture));
-            } else {
-                obj.imp().file_thumbnail_picture.set_filename(Some(&path));
+            } else if obj.imp().file_thumbnail_picture.paintable().is_none() {
+                // No GTK fallback loader: it ignores the decode limits.
+                obj.imp().file_thumbnail_picture.set_visible(false);
             }
         }));
     }

@@ -17,6 +17,21 @@ template $ApsisMap : Widget {
     vexpand: true;
   }
 
+  Label no_tiles_label {
+    styles [
+      "dim-label",
+      "caption",
+      "osd",
+    ]
+
+    visible: false;
+    halign: center;
+    valign: center;
+    justify: center;
+    wrap: true;
+    label: _("Map not loaded: it would connect outside your proxy");
+  }
+
   Label license_label {
     styles [
       "license",

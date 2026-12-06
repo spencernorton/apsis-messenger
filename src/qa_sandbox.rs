@@ -1080,7 +1080,7 @@ async fn run_live_webrtc_loopback() -> WebRtcLoopbackOutcome {
                             *sample_remote_frame.borrow_mut() = Some(tex.upcast());
                         }
                     }
-                    EngineEvent::Error(e) => {
+                    EngineEvent::Error(e) | EngineEvent::EncryptionUnverified(e) => {
                         engine_errors.borrow_mut().push(format!("alice: {e}"));
                     }
                     _ => {}
@@ -1139,7 +1139,7 @@ async fn run_live_webrtc_loopback() -> WebRtcLoopbackOutcome {
                             *sample_remote_frame.borrow_mut() = Some(tex.upcast());
                         }
                     }
-                    EngineEvent::Error(e) => {
+                    EngineEvent::Error(e) | EngineEvent::EncryptionUnverified(e) => {
                         engine_errors.borrow_mut().push(format!("bob: {e}"));
                     }
                     _ => {}
@@ -1268,6 +1268,146 @@ async fn run_live_webrtc_loopback() -> WebRtcLoopbackOutcome {
 }
 
 
+/// A far end that announces one DTLS certificate in its encrypted signalling and
+/// presents another on the media path (what a relay or anyone in between doing
+/// the handshake in its place looks like) must get none of our media, and the
+/// call must be refused. GStreamer's DTLS accepts any certificate by itself.
+async fn run_dtls_fingerprint_mismatch_lab() -> Value {
+    signaling::keep_local_candidates_for_lab();
+    let key = [0x5Cu8; 256];
+    let alice_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, true)));
+    let bob_crypto = Rc::new(RefCell::new(crypto::SignalingEncryption::new(key, false)));
+    let (alice_tx, alice_rx) = async_channel::unbounded::<EngineEvent>();
+    let (bob_tx, bob_rx) = async_channel::unbounded::<EngineEvent>();
+    let config = |is_outgoing| P2pCallConfig {
+        servers: Vec::new(),
+        is_outgoing,
+        with_video: false,
+        audio_input_device: Some("audiotestsrc".to_string()),
+        audio_output_device: Some("fakesink".to_string()),
+        video_device: None,
+        dsp: crate::calls::engine::AudioDspConfig {
+            echo_cancel: false,
+            noise_suppression: false,
+            auto_gain: false,
+        },
+        prefer_hw_h264: false,
+        impairment: None,
+        route: Default::default(),
+        allow_p2p: true,
+    };
+    let alice = match CallEngine::start_p2p(config(true), alice_tx) {
+        Ok(engine) => Rc::new(engine),
+        Err(err) => return json!({ "passed": false, "error": format!("alice start_p2p failed: {err}") }),
+    };
+    let bob = match CallEngine::start_p2p(config(false), bob_tx) {
+        Ok(engine) => Rc::new(engine),
+        Err(err) => {
+            alice.stop();
+            return json!({ "passed": false, "error": format!("bob start_p2p failed: {err}") });
+        }
+    };
+
+    let alice_refused = Rc::new(RefCell::new(None::<String>));
+    let bob_refused = Rc::new(RefCell::new(None::<String>));
+    let bob_connected = Rc::new(Cell::new(false));
+    let tampered = Rc::new(Cell::new(0u32));
+    let errors = Rc::new(RefCell::new(Vec::<String>::new()));
+
+    {
+        let (alice_crypto, bob_crypto, bob) = (alice_crypto.clone(), bob_crypto.clone(), bob.clone());
+        let (alice_refused, errors) = (alice_refused.clone(), errors.clone());
+        utils::spawn(async move {
+            while let Ok(ev) = alice_rx.recv().await {
+                match ev {
+                    EngineEvent::LocalSignaling(plain) => {
+                        let enc = alice_crypto.borrow_mut().encrypt_raw(&plain);
+                        match bob_crypto.borrow_mut().decrypt_raw(&enc) {
+                            Ok(dec) => match signaling::SignalingMessage::parse(&dec) {
+                                Ok(msg) => bob.apply_remote_signaling(&msg),
+                                Err(e) => errors.borrow_mut().push(format!("bob parse: {e}")),
+                            },
+                            Err(e) => errors.borrow_mut().push(format!("bob decrypt: {e}")),
+                        }
+                    }
+                    EngineEvent::EncryptionUnverified(reason) => {
+                        *alice_refused.borrow_mut() = Some(reason);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+    {
+        let (alice_crypto, bob_crypto, alice) = (alice_crypto.clone(), bob_crypto.clone(), alice.clone());
+        let (bob_refused, bob_connected) = (bob_refused.clone(), bob_connected.clone());
+        let (tampered, errors) = (tampered.clone(), errors.clone());
+        utils::spawn(async move {
+            while let Ok(ev) = bob_rx.recv().await {
+                match ev {
+                    EngineEvent::LocalSignaling(plain) => {
+                        let enc = bob_crypto.borrow_mut().encrypt_raw(&plain);
+                        let msg = match alice_crypto.borrow_mut().decrypt_raw(&enc) {
+                            Ok(dec) => match signaling::SignalingMessage::parse(&dec) {
+                                Ok(msg) => msg,
+                                Err(e) => {
+                                    errors.borrow_mut().push(format!("alice parse: {e}"));
+                                    continue;
+                                }
+                            },
+                            Err(e) => {
+                                errors.borrow_mut().push(format!("alice decrypt: {e}"));
+                                continue;
+                            }
+                        };
+                        // Alice is told of a certificate Bob does not have.
+                        let msg = match msg {
+                            signaling::SignalingMessage::InitialSetup(mut setup) => {
+                                for fingerprint in &mut setup.fingerprints {
+                                    let first = if fingerprint.fingerprint.starts_with('0') { "1" } else { "0" };
+                                    fingerprint.fingerprint.replace_range(0..1, first);
+                                }
+                                tampered.set(tampered.get() + 1);
+                                signaling::SignalingMessage::InitialSetup(setup)
+                            }
+                            other => other,
+                        };
+                        alice.apply_remote_signaling(&msg);
+                    }
+                    EngineEvent::ConnectionState(s) if s.starts_with("Connected") => bob_connected.set(true),
+                    EngineEvent::EncryptionUnverified(reason) => {
+                        *bob_refused.borrow_mut() = Some(reason);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    for _ in 0..90 {
+        settle_ui(200).await;
+        if alice_refused.borrow().is_some() && bob_connected.get() {
+            break;
+        }
+    }
+    // Let anything that would wrongly follow a refusal surface.
+    settle_ui(600).await;
+    alice.stop();
+    bob.stop();
+
+    let alice_refused = alice_refused.borrow().clone();
+    let bob_refused = bob_refused.borrow().clone();
+    let passed = tampered.get() > 0 && alice_refused.is_some() && bob_refused.is_none() && bob_connected.get();
+    json!({
+        "passed": passed,
+        "tampered_setups": tampered.get(),
+        "alice_refused": alice_refused,
+        "bob_refused": bob_refused,
+        "bob_connected": bob_connected.get(),
+        "errors": errors.borrow().clone(),
+    })
+}
+
 /// Exercises a real DTLS-SRTP Audio+Video P2P loopback under GStreamer `netsim`
 /// degraded-network impairment (5% packet loss, 60ms delay, ±20ms jitter), full
 /// `webrtcdsp` AEC3/NS/AGC + `opusenc` FEC+DTX, hardware-first `vah264enc` -> `vp8enc`
@@ -1379,7 +1519,7 @@ async fn run_degraded_netsim_webrtc_loopback() -> Value {
                         alice_remote_frames.set(alice_remote_frames.get() + 1)
                     }
                     EngineEvent::StatsUpdate(_) => stats_events.set(stats_events.get() + 1),
-                    EngineEvent::Error(e) => errors.borrow_mut().push(format!("alice: {e}")),
+                    EngineEvent::Error(e) | EngineEvent::EncryptionUnverified(e) => errors.borrow_mut().push(format!("alice: {e}")),
                     _ => {}
                 }
             }
@@ -1418,7 +1558,7 @@ async fn run_degraded_netsim_webrtc_loopback() -> Value {
                     EngineEvent::RemoteVideoFrame(_) => {
                         bob_remote_frames.set(bob_remote_frames.get() + 1)
                     }
-                    EngineEvent::Error(e) => errors.borrow_mut().push(format!("bob: {e}")),
+                    EngineEvent::Error(e) | EngineEvent::EncryptionUnverified(e) => errors.borrow_mut().push(format!("bob: {e}")),
                     _ => {}
                 }
             }
@@ -1610,7 +1750,7 @@ fn spawn_probe_side(
                     "quality": stats.quality.label(),
                     "route": stats.ice_candidate_type,
                 })),
-                EngineEvent::Error(e) => errors.borrow_mut().push(format!("{label}: {e}")),
+                EngineEvent::Error(e) | EngineEvent::EncryptionUnverified(e) => errors.borrow_mut().push(format!("{label}: {e}")),
                 _ => {}
             }
         }
@@ -2504,6 +2644,7 @@ pub(crate) fn run_qa_sandbox(app: &Application, main_window: &ui::Window, out_di
         if only == "call-latency"
             || only == "call-loopback"
             || only == "call-degraded"
+            || only == "call-dtls-mismatch"
             || only == "media-leak"
             || only == "media-audio"
         {
@@ -2513,6 +2654,8 @@ pub(crate) fn run_qa_sandbox(app: &Application, main_window: &ui::Window, out_di
                 ("webrtc_loopback", run_live_webrtc_loopback().await.report)
             } else if only == "call-degraded" {
                 ("webrtc_degraded_netsim_loopback", run_degraded_netsim_webrtc_loopback().await)
+            } else if only == "call-dtls-mismatch" {
+                ("webrtc_dtls_fingerprint_mismatch", run_dtls_fingerprint_mismatch_lab().await)
             } else if only == "media-audio" {
                 ("media_audio_isolation", run_media_audio_isolation_probe(&out_dir.join("fixtures")).await)
             } else {
@@ -3603,11 +3746,10 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             failures.push("Failed to load help_overlay from gtk/help-overlay.ui".to_string());
         }
 
-        // 20: Secret Chat v0.9.0 E2EE Key Inspector (Layer 46+ 288-bit 12x12 Identicon + 4-Emoji + 32-Byte Hex + TTL + Close)
+        // 20: Secret Chat E2EE Key Inspector (12x12 identicon of the 36-byte key hash + 32-byte hex, as TDLib specifies + TTL + Close)
         {
             let key_bytes = secret_chat::compute_layer46_key_hash(b"norvi-messenger-v090-secret-chat-dh-key");
             let grid = secret_chat::identicon_grid_12x12(&key_bytes);
-            let emojis = secret_chat::derive_secret_chat_emojis(&key_bytes).join("  ");
             let hex_fp = secret_chat::format_key_fingerprint_hex(&key_bytes);
 
             let id_win = adw::Window::builder()
@@ -3638,7 +3780,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             heading.add_css_class("heading");
             vbox.append(&heading);
             let hint = gtk::Label::builder()
-                .label("Compare this Layer 46+ 12×12 identicon, 4-emoji code, and 288-bit key hex with your partner.")
+                .label("Compare this picture and the key below with what your partner's app shows, in person or over a channel you trust.")
                 .wrap(true)
                 .justify(gtk::Justification::Center)
                 .max_width_chars(44)
@@ -3667,12 +3809,6 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             id_frame.append(&identicon);
             vbox.append(&id_frame);
 
-            let emoji_lbl = gtk::Label::builder()
-                .label(&emojis)
-                .halign(gtk::Align::Center)
-                .build();
-            emoji_lbl.add_css_class("call-emoji-pill");
-            vbox.append(&emoji_lbl);
 
             let fp_lbl = gtk::Label::builder()
                 .label(&hex_fp)
@@ -3942,7 +4078,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
                 .build();
             let mut rich_c = sample_contact.clone();
             rich_c.vcard = vcard_str.clone();
-            let card = contacts::build_contact_card_widget(&rich_c, None, None);
+            let card = contacts::build_contact_card_widget(&rich_c, None, None, None);
             wrap.append(&card);
             tv.set_content(Some(&wrap));
             card_win.set_content(Some(&tv));
@@ -4024,6 +4160,14 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             failures.push(format!("Degraded-network netsim WebRTC loopback failed: {degraded_webrtc}"));
         }
 
+        // A far end whose DTLS certificate is not the one it announced is refused.
+        let dtls_mismatch = run_dtls_fingerprint_mismatch_lab().await;
+        let dtls_mismatch_ok = dtls_mismatch["passed"] == true;
+        interaction_checks.insert("webrtc_dtls_fingerprint_mismatch_refused".into(), json!(dtls_mismatch_ok));
+        if !dtls_mismatch_ok {
+            failures.push(format!("A call with a mismatched DTLS certificate was not refused: {dtls_mismatch}"));
+        }
+
         // v0.10.0: echo cancellation, real statistics and latency-tolerant adaptation
         let call_latency_probe = run_call_latency_probe().await;
         let call_probe_ok = call_latency_probe["passed"] == true;
@@ -4054,14 +4198,12 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         let secret_chat_qa = {
             let kh = secret_chat::compute_layer46_key_hash(&[0x5Cu8; 256]);
             let grid = secret_chat::identicon_grid_12x12(&kh);
-            let emojis = secret_chat::derive_secret_chat_emojis(&kh);
             let hex = secret_chat::format_key_fingerprint_hex(&kh);
             let secret_pol = secret_chat::policy_for_chat(true);
             let cloud_pol = secret_chat::policy_for_chat(false);
             let ok = kh.len() == 36
                 && grid.len() == 144
                 && grid.iter().all(|&c| c <= 3)
-                && emojis.len() == 4
                 && hex.lines().count() == 4
                 && !secret_pol.allow_forward_out
                 && !secret_pol.allow_cloud_translate
@@ -4078,7 +4220,6 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
                 "passed": ok,
                 "layer46_key_hash_bytes": kh.len(),
                 "identicon_cells": grid.len(),
-                "emoji_fingerprint": emojis.join(" "),
                 "forward_out_blocked": !secret_pol.allow_forward_out,
                 "cloud_translate_blocked": !secret_pol.allow_cloud_translate,
                 "cloud_drafts_blocked": !secret_pol.allow_cloud_draft_sync,
@@ -4638,6 +4779,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             "sticker_links_ok": sticker_ok,
             "webrtc_loopback": webrtc_outcome.report,
             "webrtc_degraded_netsim_loopback": degraded_webrtc,
+            "webrtc_dtls_fingerprint_mismatch": dtls_mismatch,
             "call_latency_probe": call_latency_probe,
             "media_audio_isolation": media_audio_probe,
             "media_player_leak_probe": media_leak_probe,
@@ -7769,7 +7911,6 @@ pub(crate) fn run_showcase_screenshots(app: &Application, main_window: &ui::Wind
         {
             let sample_key = secret_chat::compute_layer46_key_hash(b"apsis-messenger-showcase-secret-chat-dh-key");
             let grid = secret_chat::identicon_grid_12x12(&sample_key);
-            let emojis = secret_chat::derive_secret_chat_emojis(&sample_key).join("  ");
             let hex_fp = secret_chat::format_key_fingerprint_hex(&sample_key);
 
             let chat_col = gtk::Box::builder()
@@ -7820,7 +7961,7 @@ pub(crate) fn run_showcase_screenshots(app: &Application, main_window: &ui::Wind
             sm2.add_css_class("outgoing");
             sm2.add_css_class("group-solo");
             sm2.set_halign(gtk::Align::End);
-            sm2.set_label("Identicon and four-emoji fingerprint match on my side. Self-destruct timer is set to 30 seconds.".to_string());
+            sm2.set_label("Identicon and key match on my side. Self-destruct timer is set to 30 seconds.".to_string());
             chat_col.append(&sm2);
 
             let sm3: ui::MessageBubble = glib::Object::new();
@@ -7866,9 +8007,6 @@ pub(crate) fn run_showcase_screenshots(app: &Application, main_window: &ui::Wind
             id_frame.set_overflow(gtk::Overflow::Hidden);
             id_frame.append(&identicon);
             inspector.append(&id_frame);
-
-            let emoji_lbl = gtk::Label::builder().label(&emojis).halign(gtk::Align::Center).css_classes(["call-emoji-pill"]).build();
-            inspector.append(&emoji_lbl);
 
             let fp_lbl = gtk::Label::builder()
                 .label(&hex_fp)

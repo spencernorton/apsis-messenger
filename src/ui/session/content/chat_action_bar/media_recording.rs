@@ -651,7 +651,7 @@ impl ChatActionBar {
                 let name = if data.document.file_name.is_empty() {
                     gettext("File")
                 } else {
-                    data.document.file_name.clone()
+                    crate::utils::sanitize_file_name_for_display(&data.document.file_name)
                 };
                 (name, None)
             }

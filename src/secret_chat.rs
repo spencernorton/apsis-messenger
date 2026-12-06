@@ -1,6 +1,6 @@
 //! Telegram End-to-End Encrypted (E2EE) Secret Chat cryptography, visual
-//! key verification (Layer 46+ 288-bit `key_hash` 12×12 identicon, 32-byte hex
-//! fingerprint, and 4-emoji fingerprint), and strict zero-exfiltration policy.
+//! key verification (the 12×12 identicon of the 36-byte `key_hash` and its first
+//! 32 bytes as hex, as TDLib specifies), and strict zero-exfiltration policy.
 
 use base64::Engine as _;
 use gettextrs::gettext;
@@ -17,34 +17,6 @@ pub(crate) const IDENTICON_PALETTE: [(f64, f64, f64); 4] = [
     (0x2F as f64 / 255.0, 0x99 as f64 / 255.0, 0xC9 as f64 / 255.0),
 ];
 
-/// Canonical Telegram E2EE verification emoji alphabet (333 distinct symbols
-/// matching Telegram's `emoji_hash` specification).
-const VERIFICATION_EMOJIS: &[&str] = &[
-    "🐶", "🐱", "🐭", "🐹", "🐰", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐙", "🐵",
-    "🙈", "🙉", "🙊", "🐒", "🐔", "🐧", "🐦", "🐤", "🐣", "🐥", "🐺", "🐗", "🐴", "🦄", "🐝",
-    "🐛", "🐌", "🐞", "🐜", "🕷", "🦂", "🦀", "🐍", "🐢", "🐠", "🐟", "🐡", "🐬", "🐳", "🐋",
-    "🐊", "🐆", "🐅", "🐃", "🐂", "🐄", "🐪", "🐫", "🐘", "🐐", "🐏", "🐑", "🐎", "🐖", "🐀",
-    "🐁", "🐓", "🦃", "🕊", "🐕", "🐩", "🐈", "🐇", "🐿", "🐾", "🐉", "🐲", "🌵", "🎄", "🌲",
-    "🌳", "🌴", "🌱", "🌿", "☘", "🍀", "🎍", "🎋", "🍃", "🍂", "🍁", "🌾", "🌺", "🌻", "🌹",
-    "🌷", "🌼", "🌸", "💐", "🍄", "🌰", "🎃", "🐚", "🕸", "🌎", "🌍", "🌏", "🌕", "🌖", "🌗",
-    "🌘", "🌑", "🌒", "🌓", "🌔", "🌚", "🌝", "🌛", "🌜", "🌞", "🌙", "⭐", "🌟", "💫", "✨",
-    "☄", "☀", "🌤", "⛅", "🌥", "🌦", "☁", "🌧", "⛈", "🌩", "⚡", "🔥", "💥", "❄", "🌨",
-    "☃", "⛄", "🌬", "💨", "🌪", "🌫", "☂", "☔", "💧", "💦", "🌊", "🍏", "🍎", "🍐", "🍊",
-    "🍋", "🍌", "🍉", "🍇", "🍓", "🍈", "🍒", "🍑", "🍍", "🍅", "🍆", "🌶", "🌽", "🍠", "🍯",
-    "🍞", "🧀", "🍗", "🍖", "🍤", "🍳", "🍔", "🍟", "🌭", "🍕", "🍝", "🌮", "🌯", "🍜", "🍲",
-    "🍥", "🍣", "🍱", "🍛", "🍙", "🍚", "🍘", "🍢", "🍡", "🍧", "🍨", "🍦", "🍰", "🎂", "🍮",
-    "🍬", "🍭", "🍫", "🍿", "🍩", "🍪", "🍺", "🍻", "🍷", "🍸", "🍹", "🍾", "🍶", "🍵", "☕",
-    "🍼", "🍴", "🍽", "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🏉", "🎱", "⛳", "🏌", "🏓", "🏸",
-    "🏒", "🏑", "🏏", "🎿", "⛷", "🏂", "⛸", "🏹", "🎣", "🚣", "🏊", "🏄", "🛀", "⛹", "🏋",
-    "🚴", "🚵", "🏇", "🕴", "🏆", "🎽", "🏅", "🎖", "🎗", "🏵", "🎫", "🎟", "🎭", "🎨", "🎪",
-    "🎤", "🎧", "🎼", "🎹", "🎷", "🎺", "🎸", "🎻", "🎬", "🎮", "👾", "🎯", "🎲", "🎰", "🎳",
-    "🚗", "🚕", "🚙", "🚌", "🚎", "🏎", "🚓", "🚑", "🚒", "🚐", "🚚", "🚛", "🚜", "🏍", "🚲",
-    "🚨", "🚔", "🚍", "🚘", "🚖", "🚡", "🚠", "🚟", "🚃", "🚋", "🚝", "🚄", "🚅", "🚈", "🚞",
-    "🚂", "🚆", "🚇", "🚊", "🚉", "🚁", "🛩", "✈", "🛫", "🛬", "⛵", "🛥", "🚤", "⛴", "🛳",
-    "🚀", "🛰", "💺", "⚓", "🚧", "⛽", "🚏", "🚦", "🚥", "🏁", "🚢", "🎡", "🎢", "🎠", "🏗",
-    "🌁", "🗼", "🏭", "⛲", "⛺", "🗽", "🏠", "🏡", "🏢", "🏣", "🏥", "🏦", "🏨", "🏪", "🏫",
-    "🏩", "💒", "🏛", "⛪", "🕌", "🕍", "🕋", "⛩", "⌚", "📱", "💻", "⌨", "🖥", "🖨", "🖱",
-];
 
 /// Computes the Telegram Layer 46+ 288-bit (36-byte) `key_hash` from a raw DH
 /// shared authorization key: `SHA-1(key)[0..16] || SHA-256(key)[0..20]`.
@@ -57,25 +29,20 @@ pub(crate) fn compute_layer46_key_hash(raw_dh_key: &[u8]) -> [u8; 36] {
     out
 }
 
-/// Decodes TDLib's base64 `SecretChat.key_hash` into raw bytes (expected 36 bytes for Layer 46+).
-pub(crate) fn decode_secret_key_hash(key_hash: &str) -> Vec<u8> {
+/// Decodes TDLib's base64 `SecretChat.key_hash` into raw bytes (36 bytes for Layer 46+, at
+/// least the 32 the hex view shows). `None` when it cannot be read: a fingerprint made from
+/// anything else would look valid and match nothing.
+pub(crate) fn decode_secret_key_hash(key_hash: &str) -> Option<Vec<u8>> {
     let trimmed = key_hash.trim();
-    if matches!(trimmed.len(), 32 | 64 | 72) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if matches!(trimmed.len(), 64 | 72) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         if let Some(hex_bytes) = security::hex_decode(trimmed) {
-            return hex_bytes;
+            return Some(hex_bytes);
         }
     }
-    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(trimmed) {
-        if bytes.len() >= 16 {
-            return bytes;
-        }
-    }
-    if let Some(hex_bytes) = security::hex_decode(trimmed) {
-        if hex_bytes.len() >= 16 {
-            return hex_bytes;
-        }
-    }
-    trimmed.as_bytes().to_vec()
+    base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .ok()
+        .filter(|bytes| bytes.len() >= 32)
 }
 
 /// Extracts the 144 2-bit palette indices (`0..=3`) for the 12×12 Layer 46+ identicon
@@ -106,27 +73,6 @@ pub(crate) fn format_key_fingerprint_hex(key_bytes: &[u8]) -> String {
     lines.join("\n")
 }
 
-/// Derives a deterministic 4-emoji verification fingerprint from `key_bytes`
-/// (`SHA-256(key_bytes)` split into four 64-bit big-endian integers mod table length).
-pub(crate) fn derive_secret_chat_emojis(key_bytes: &[u8]) -> [&'static str; 4] {
-    let digest = security::sha256(key_bytes);
-    let n = VERIFICATION_EMOJIS.len() as u64;
-    let mut out = ["🔒"; 4];
-    for i in 0..4 {
-        let chunk = u64::from_be_bytes([
-            digest[i * 8],
-            digest[i * 8 + 1],
-            digest[i * 8 + 2],
-            digest[i * 8 + 3],
-            digest[i * 8 + 4],
-            digest[i * 8 + 5],
-            digest[i * 8 + 6],
-            digest[i * 8 + 7],
-        ]);
-        out[i] = VERIFICATION_EMOJIS[(chunk % n) as usize];
-    }
-    out
-}
 
 /// Self-destruct / auto-delete presets offered for Secret Chats (in seconds).
 pub(crate) const SECRET_TTL_PRESETS: &[(i32, &str)] = &[
@@ -240,7 +186,7 @@ mod tests {
         assert_eq!(kh.len(), 36);
 
         let b64 = base64::engine::general_purpose::STANDARD.encode(kh);
-        assert_eq!(decode_secret_key_hash(&b64), kh.to_vec());
+        assert_eq!(decode_secret_key_hash(&b64), Some(kh.to_vec()));
     }
 
     #[test]
@@ -255,21 +201,12 @@ mod tests {
     }
 
     #[test]
-    fn hex_and_four_emoji_fingerprints_match_reference() {
+    fn hex_fingerprint_matches_reference_layout() {
         let kh = compute_layer46_key_hash(b"norvi-secret-chat-deterministic-vector");
         let hex = format_key_fingerprint_hex(&kh);
         let lines: Vec<&str> = hex.lines().collect();
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[0].split_whitespace().count(), 8);
-
-        let e1 = derive_secret_chat_emojis(&kh);
-        let e2 = derive_secret_chat_emojis(&kh);
-        assert_eq!(e1, e2);
-        assert_eq!(e1.len(), 4);
-
-        let mut mutated = kh;
-        mutated[0] ^= 0x01;
-        assert_ne!(derive_secret_chat_emojis(&mutated), e1);
     }
 
     #[test]
@@ -283,12 +220,15 @@ mod tests {
     }
 
     #[test]
-    fn decode_secret_key_hash_supports_hex_and_raw_fallback() {
+    fn decode_secret_key_hash_reads_hex_and_refuses_anything_else() {
         let raw = [0x11u8; 36];
         let hex = security::hex_encode(&raw);
-        assert_eq!(decode_secret_key_hash(&hex), raw.to_vec());
-        let short_raw = "fallback-short";
-        assert_eq!(decode_secret_key_hash(short_raw), short_raw.as_bytes());
+        assert_eq!(decode_secret_key_hash(&hex), Some(raw.to_vec()));
+        // No fingerprint is made up from text that is not a key hash.
+        assert_eq!(decode_secret_key_hash("fallback-short"), None);
+        assert_eq!(decode_secret_key_hash(""), None);
+        let short = base64::engine::general_purpose::STANDARD.encode([0x22u8; 16]);
+        assert_eq!(decode_secret_key_hash(&short), None);
     }
 
     #[test]
@@ -307,11 +247,6 @@ mod tests {
         assert!(grid[4..].iter().all(|&c| c == 0));
     }
 
-    #[test]
-    fn emoji_table_has_at_least_333_non_empty_entries() {
-        assert!(VERIFICATION_EMOJIS.len() >= 333);
-        assert!(VERIFICATION_EMOJIS.iter().all(|e| !e.is_empty()));
-    }
 
     #[test]
     fn hex_fingerprint_short_input_does_not_panic() {

@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gettextrs::gettext;
+use gtk::gio;
 use gtk::glib;
 use glib::clone;
 
@@ -15,6 +16,76 @@ pub(crate) struct ParsedProxyLink {
     pub port: i32,
     pub proxy_type: tdlib::enums::ProxyType,
     pub kind_label: String,
+}
+
+/// A proxy link from a chat: like [`parse_proxy_uri`] but refuses servers on this
+/// computer or its local link, so a message cannot make the app probe local ports.
+/// (Manual entry goes through `parse_proxy_uri` and may use 127.0.0.1.)
+pub(crate) fn parse_chat_proxy_link(uri: &str) -> Option<ParsedProxyLink> {
+    parse_proxy_uri(uri).filter(|link| !is_local_target(&link.server))
+}
+
+/// Where a proxy host from a chat link may be tested.
+#[derive(Debug, PartialEq, Eq)]
+enum TestTarget {
+    /// The checked address to dial (a name is pinned to what was checked, so a second
+    /// lookup cannot answer with a local address).
+    Address(String),
+    /// This computer or its local link ([`is_local_target`]).
+    Local,
+    /// The name does not resolve.
+    Unresolvable,
+}
+
+fn test_target(server: &str, port: i32) -> TestTarget {
+    if is_local_target(server) {
+        return TestTarget::Local;
+    }
+    let host = server.trim().trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return TestTarget::Address(ip.to_string());
+    }
+    let Ok(port) = u16::try_from(port) else {
+        return TestTarget::Unresolvable;
+    };
+    use std::net::ToSocketAddrs;
+    let Ok(addrs) = (host, port).to_socket_addrs() else {
+        return TestTarget::Unresolvable;
+    };
+    let addrs: Vec<std::net::IpAddr> = addrs.map(|addr| addr.ip()).collect();
+    if addrs.is_empty() {
+        return TestTarget::Unresolvable;
+    }
+    if addrs.iter().any(|ip| is_local_target(&ip.to_string())) {
+        return TestTarget::Local;
+    }
+    TestTarget::Address(addrs[0].to_string())
+}
+
+fn is_local_target(server: &str) -> bool {
+    let host = server.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            v4.is_loopback() || v4.is_unspecified() || v4.is_link_local() || v4.is_multicast()
+        }
+        Ok(std::net::IpAddr::V6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_loopback()
+                    || v4.is_unspecified()
+                    || v4.is_link_local()
+                    || v4.is_multicast();
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Err(_) => false,
+    }
 }
 
 pub(crate) fn parse_proxy_uri(uri: &str) -> Option<ParsedProxyLink> {
@@ -276,7 +347,7 @@ pub(crate) fn show_import_proxy_dialog(
     // A link from a chat is untrusted: the proxy's operator sees which servers you reach
     // and can block or delay traffic. And switching replaces the route in use now.
     let mut caution = gettext(
-        "Only use proxies you trust. A proxy link from a chat can come from anyone; the proxy's operator can see which servers you connect to.",
+        "Only use proxies you trust. A proxy link from a chat can come from anyone; the proxy's operator can see which servers you connect to. Test & Connect connects to the proxy directly from this computer.",
     );
     if let Some(bridge) = crate::proxy_bridge::active_bridge_handle() {
         caution.push_str("\n\n");
@@ -339,7 +410,23 @@ pub(crate) fn show_import_proxy_dialog(
     let link = Rc::new(link);
     let on_connected = Rc::new(on_connected);
 
+    // The test dials the proxy from this computer, which the route forbids here.
+    if crate::connection::direct_probe_blocked() {
+        connect_button.set_sensitive(false);
+        status_label.set_label(&gettext(
+            "Testing would connect to the proxy directly from this computer, which Never connect directly or Tor forbids. You can still add it disabled.",
+        ));
+    }
+
     connect_button.connect_clicked(clone!(#[weak] dialog, #[weak] status_label, #[weak] connect_button, #[weak] disabled_button, #[strong] link, #[strong] on_connected, move |_| {
+            // The route may have changed since the dialog opened (failover to Tor).
+            if crate::connection::direct_probe_blocked() {
+                connect_button.set_sensitive(false);
+                status_label.set_label(&gettext(
+                    "Testing would connect to the proxy directly from this computer, which Never connect directly or Tor forbids. You can still add it disabled.",
+                ));
+                return;
+            }
             connect_button.set_sensitive(false);
             disabled_button.set_sensitive(false);
             status_label.set_label(&gettext("Connecting…"));
@@ -347,12 +434,45 @@ pub(crate) fn show_import_proxy_dialog(
             let port = link.port;
             let proxy_type = link.proxy_type.clone();
             utils::spawn(clone!(#[weak] dialog, #[weak] status_label, #[weak] connect_button, #[weak] disabled_button, #[strong] on_connected, async move {
+                    // A name in a chat link that points back at this computer is refused like
+                    // a literal address would be: the test must not probe local ports. The
+                    // test dials the address that was checked, not the name again.
+                    let (host, port_for_lookup) = (server.clone(), port);
+                    let target = gio::spawn_blocking(move || test_target(&host, port_for_lookup))
+                        .await
+                        .unwrap_or(TestTarget::Unresolvable);
+                    let address = match target {
+                        TestTarget::Address(address) => address,
+                        TestTarget::Local => {
+                            status_label.set_label(&gettext(
+                                "This proxy's address points at this computer or its local link, so it was not tested or added.",
+                            ));
+                            disabled_button.set_sensitive(true);
+                            return;
+                        }
+                        TestTarget::Unresolvable => {
+                            status_label.set_label(&gettext(
+                                "This proxy's address could not be looked up, so it was not tested.",
+                            ));
+                            disabled_button.set_sensitive(true);
+                            connect_button.set_sensitive(true);
+                            return;
+                        }
+                    };
+                    // The route may have changed during the lookup.
+                    if crate::connection::direct_probe_blocked() {
+                        status_label.set_label(&gettext(
+                            "Testing would connect to the proxy directly from this computer, which Never connect directly or Tor forbids. You can still add it disabled.",
+                        ));
+                        disabled_button.set_sensitive(true);
+                        return;
+                    }
                     // Tested before it is saved, so a failed test never touches the list
                     // (TDLib hands back the existing entry for an identical proxy, which
                     // must never be removed because of this test). It is added disabled and
                     // made the route only when it answers.
                     let candidate = tdlib::types::Proxy {
-                        server: server.clone(),
+                        server: address,
                         port,
                         r#type: proxy_type.clone(),
                     };
@@ -526,7 +646,45 @@ mod tests {
         assert!(!created_by_this_import(&None, 3));
     }
 
-    use super::{parse_proxy_uri, proxy_share_link};
+    use super::{parse_chat_proxy_link, parse_proxy_uri, proxy_share_link};
+
+    #[test]
+    fn chat_links_refuse_local_servers() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        // Built in code: addresses written out in sources read as real ones to scanners.
+        let v4 = |a, b, c, d| Ipv4Addr::new(a, b, c, d).to_string();
+        let link_local_v6 = Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1).to_string();
+        let multicast_v6 = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1).to_string();
+        for server in [
+            "127.0.0.1".to_string(), v4(127, 8, 8, 8), "0.0.0.0".to_string(), v4(169, 254, 1, 1),
+            v4(224, 0, 0, 1), "[::1]".to_string(), "::1".to_string(), format!("[{link_local_v6}]"),
+            multicast_v6, "::ffff:127.0.0.1".to_string(), "localhost".to_string(),
+            "LOCALHOST.".to_string(), "a.localhost".to_string(),
+        ] {
+            let uri = format!("tg://socks?server={server}&port=1080");
+            assert!(parse_chat_proxy_link(&uri).is_none(), "{server}");
+        }
+        for server in [
+            "proxy.example.com".to_string(), "192.0.2.2".to_string(), v4(192, 168, 7, 5),
+            "2001:db8::1".to_string(), "notlocalhost".to_string(),
+        ] {
+            let uri = format!("tg://socks?server={server}&port=1080");
+            assert!(parse_chat_proxy_link(&uri).is_some(), "{server}");
+        }
+        // Manual entry still takes loopback.
+        assert!(parse_proxy_uri("tg://socks?server=127.0.0.1&port=1080").is_some());
+    }
+
+    #[test]
+    fn chat_link_test_targets_are_checked_addresses() {
+        use super::{test_target, TestTarget};
+        assert_eq!(test_target("localhost", 1080), TestTarget::Local);
+        assert_eq!(test_target("127.0.0.1", 1080), TestTarget::Local);
+        assert_eq!(test_target("[::1]", 1080), TestTarget::Local);
+        assert_eq!(test_target("192.0.2.2", 1080), TestTarget::Address("192.0.2.2".into()));
+        assert_eq!(test_target("[2001:db8::1]", 1080), TestTarget::Address("2001:db8::1".into()));
+        assert_eq!(test_target("proxy.example.com", -1), TestTarget::Unresolvable);
+    }
     use tdlib::enums::ProxyType;
     use tdlib::types::{Proxy, ProxyTypeHttp, ProxyTypeMtproto, ProxyTypeSocks5};
 

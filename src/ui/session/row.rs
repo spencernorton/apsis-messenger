@@ -99,7 +99,7 @@ impl Row {
                     "Log out <i>{display_name}</i>",
                     &[(
                         "display_name",
-                        &strings::user_display_name(&session.me_(), true),
+                        &utils::escape(&strings::user_display_name(&session.me_(), true)),
                     )],
                 ))
                 .body(gettext("Are you sure you want to log out?"))
