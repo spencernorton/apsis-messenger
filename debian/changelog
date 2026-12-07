@@ -1,3 +1,13 @@
+apsis-messenger (0.28.2) resolute; urgency=low
+
+  * Ship official release builds with registered Apsis Messenger Telegram API
+    credentials compiled in via release CI (source builds keep zero embedded
+    credentials; CLI, environment, and api.env overrides remain unchanged).
+  * Clarify `apsis-messenger --doctor` wording when using built-in release
+    credentials versus user-supplied overrides.
+
+ -- Spencer Norton <apt@globalentry.systems>  Mon, 07 Dec 2026 10:00:00 -0700
+
 apsis-messenger (0.28.0) resolute; urgency=medium
 
   * Align with Telegram API Terms of Service: remove Ghost Mode and channel

@@ -91,6 +91,15 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.28.2" date="2026-12-07">
+      <description>
+        <p>Official release builds now include registered Apsis Messenger Telegram API credentials for immediate sign-in, while preserving local api.env overrides.</p>
+        <ul>
+          <li>Official release builds now ship with dedicated Apsis Messenger Telegram API credentials compiled in through release CI (source builds remain free of hardcoded credentials).</li>
+          <li>Clarified apsis-messenger --doctor output for built-in release credentials versus personal api.env overrides.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.28.0" date="2026-12-06">
       <description>
         <p>Telegram API Terms alignment, official channel sponsored messages, build-time registered API credential wiring, and GStreamer call camera teardown hardening.</p>

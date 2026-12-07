@@ -138,6 +138,9 @@ fn credentials_check(
     path: &str,
 ) -> Check {
     match (test_pair, user_env) {
+        (false, _) if source == "built into this binary" => ok(format!(
+            "Telegram API credentials: registered app credentials ({source})"
+        )),
         (false, _) => ok(format!("Telegram API credentials: your own, not the public test pair ({source})")),
         (true, Some(Some(problem))) => warn(
             format!("Telegram API credentials: public test pair; {path} is ignored because it {problem}"),
@@ -407,7 +410,9 @@ mod tests {
     fn credential_lines_never_contain_values() {
         let path = "/home/user/.config/apsis-messenger/api.env";
         let own = credentials_check(false, "from the environment", None, path);
-        assert!(own.status == Status::Ok && own.what.contains("(from the environment)"));
+        assert!(own.status == Status::Ok && own.what.contains("your own") && own.what.contains("(from the environment)"));
+        let builtin = credentials_check(false, "built into this binary", None, path);
+        assert!(builtin.status == Status::Ok && builtin.what.contains("registered app credentials") && builtin.what.contains("(built into this binary)"));
         let test_pair = credentials_check(true, "built into this binary", None, path);
         assert!(test_pair.status == Status::Warn && test_pair.fix.contains(path));
         let bad = credentials_check(
