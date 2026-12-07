@@ -1,6 +1,6 @@
 # Apsis Messenger — Project Scope & Design Boundaries
 
-Apsis Messenger is an unofficial native GTK4 / Libadwaita Telegram client for the Linux desktop, built in Rust on TDLib 1.8.71 and WebKitGTK 6. It is currently in **public beta (`v0.25.0`)** on Ubuntu 26.04 LTS (`resolute`) ahead of a `v1.0` release.
+Apsis Messenger is an unofficial native GTK4 / Libadwaita Telegram client for the Linux desktop, built in Rust on TDLib 1.8.71 and WebKitGTK 6. It is currently in **public beta (`v0.28.0`)** on Ubuntu 26.04 LTS (`resolute`) and Flatpak ahead of a `v1.0` release.
 
 ## In Scope
 
@@ -9,12 +9,12 @@ Apsis Messenger is an unofficial native GTK4 / Libadwaita Telegram client for th
 3. **Forum topics & inline reply threads.** Seamless full-height forum topic lists with cursor-anchored CRUD menus, alongside inline expandable reply threads with a vertical spine, stacked replier avatars, and a quick-reply pill.
 4. **In-app Telegram Mini Apps.** Native WebKitGTK 6 Web App host with unified proxy routing, theme synchronisation, and `TelegramWebviewProxy` IPC.
 5. **Multi-protocol privacy routing & censorship circumvention.** Managed Tor (`plain`, `obfs4`, `snowflake`), VLESS/Reality and Hysteria2 (via optional `sing-box`), Shadowsocks AEAD, SOCKS5-over-TLS, HTTPS CONNECT, SSH dynamic tunnels, and native Telegram proxies with a top-5 lowest-ping sidebar switcher, opt-in kill switch, and failover. Calls, Mini Apps and HTTP fetches follow the same route; what a route cannot carry is never sent directly without asking.
-6. **Zero-liability personal API key custody.** No embedded shared Telegram `api_id` or `api_hash`. Users configure their own free personal credentials from `my.telegram.org` during a guided first-run step, saved locally with `0600` permissions.
-7. **Zero telemetry & privacy-first defaults.** No NorviTech relay or analytics endpoint; channel sponsored messages suppressed by default; optional Ghost Mode (suppresses read receipts and typing indicators) and local PBKDF2 passcode lock.
+6. **Telegram API Terms compliance & flexible credential custody.** Official release builds may bundle Apsis Messenger's own registered Telegram `api_id`/`api_hash` via release-only CI secrets so users can sign in directly, while keeping zero credentials in source control, supporting local `0600` `~/.config/apsis-messenger/api.env` overrides, and falling back to the guided `my.telegram.org` first-run flow on unconfigured builds.
+7. **Zero third-party telemetry & official Telegram behavior.** No NorviTech relay or analytics endpoint; standard read receipts, typing indicators, story views, and official channel sponsored messages follow Telegram's API Terms of Service, paired with local PBKDF2 passcode lock and inactivity auto-offline.
 
 ## Out of Scope
 
-- **Shared or bundled Telegram API keys.** Apsis Messenger will never embed third-party or shared `api_id`/`api_hash` values in released binaries.
+- **Telegram API Terms violations.** Apsis Messenger will not ship Ghost Mode (read-receipt/typing/story-view tampering), channel sponsored-message suppression, or leaked/shared third-party API keys.
 - **Proprietary cloud relays or proxy networks.** All proxy and Tor routes are configured or hosted by the user (or use public Tor Project transports).
 - **Non-Linux desktop ports.** Development targets Linux (GNOME / Wayland and X11) only; macOS and Windows are out of scope.
 

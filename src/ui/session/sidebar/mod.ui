@@ -231,15 +231,6 @@
                           </object>
                         </child>
 
-                        <child type="end">
-                          <object class="GtkToggleButton" id="ghost_mode_button">
-                            <property name="icon-name">ghost-symbolic</property>
-                            <property name="tooltip-text" translatable="yes">Ghost Mode: hide read receipts, typing, story views &amp; online status (Ctrl+Shift+G)</property>
-                            <accessibility>
-                              <property name="label" translatable="yes">Toggle Ghost Privacy Mode</property>
-                            </accessibility>
-                          </object>
-                        </child>
 
                         <child type="end">
                           <object class="GtkButton">

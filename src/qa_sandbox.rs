@@ -8152,19 +8152,9 @@ pub(crate) fn run_showcase_screenshots(app: &Application, main_window: &ui::Wind
             right.append(&fail);
 
             let priv_grp = adw::PreferencesGroup::builder()
-                .title("Privacy &amp; Anti-Telemetry")
+                .title("Presence &amp; Local Privacy")
                 .description("Local controls with zero analytics or tracking")
                 .build();
-            priv_grp.add(&adw::SwitchRow::builder()
-                .title("Block Channel Sponsored Ads")
-                .subtitle("Hide injected sponsored posts in public channels")
-                .active(true)
-                .build());
-            priv_grp.add(&adw::SwitchRow::builder()
-                .title("Ghost Privacy Mode")
-                .subtitle("Suppress read receipts, typing, and online presence")
-                .active(true)
-                .build());
             priv_grp.add(&adw::SwitchRow::builder()
                 .title("Auto-Offline on Inactivity")
                 .subtitle("Appear offline after 30 seconds idle")

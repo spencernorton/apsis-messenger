@@ -1,3 +1,17 @@
+apsis-messenger (0.28.0) resolute; urgency=medium
+
+  * Align with Telegram API Terms of Service: remove Ghost Mode and channel
+    sponsored-message blocking; display official channel sponsored messages
+    with safe click-through action buttons.
+  * Support release-only compile-time Telegram API credentials via build
+    environment while preserving api.env/env/CLI overrides and first-run setup.
+  * Fix intermittent GStreamer dispose-in-PLAYING race on camera/screen-share
+    teardown by locking element states before NULL transition and serializing
+    sender toggles.
+  * Update install docs for APT, flatpak.norvitech.com, and Snap status.
+
+ -- Spencer Norton <apt@globalentry.systems>  Sun, 06 Dec 2026 18:20:00 -0700
+
 apsis-messenger (0.27.0) resolute; urgency=high
 
   * Security release.

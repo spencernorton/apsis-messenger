@@ -226,16 +226,6 @@ mod imp {
                     obj.imp().last_sent_online.borrow_mut().clear();
                     obj.sync_online_presence();
                 }));
-            // Apply ghost mode at once, not at the next tick.
-            if utils::has_setting_key(&self.settings, "ghost-mode") {
-                self.settings.connect_changed(
-                    Some("ghost-mode"),
-                    clone!(#[weak] obj, move |_, _| {
-                        obj.sync_online_presence();
-                    }),
-                );
-            }
-
             if config::PROFILE == "Devel" {
                 obj.add_css_class("devel");
             }
@@ -770,10 +760,8 @@ impl Window {
         let imp = self.imp();
         let idle_secs = self.idle_secs();
         let auto_offline = utils::setting_bool("auto-offline-idle", true);
-        let ghost = utils::setting_bool("ghost-mode", false);
         let desired_online = self.any_window_active()
             && !self.is_locked()
-            && !ghost
             && (!auto_offline || idle_secs < 30);
 
         let Some(client) = self.client_manager_view().active_client() else {

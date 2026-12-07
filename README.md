@@ -27,7 +27,7 @@
 
 *Demonstration state rendered in an isolated sandbox with synthetic messages and fixtures — nothing personal.*
 
-**Apsis Messenger** is an unofficial native **Telegram desktop client** for Linux (Ubuntu 26.04 LTS, GNOME, and Wayland), currently in **public beta** as it approaches a full `v1.0` release. It is built around TDLib 1.8.71 with end-to-end encrypted Secret Chats, WebRTC voice and video calls, forum topics, inline expandable reply threads, in-app WebKitGTK 6 Telegram Mini Apps, and a built-in multi-protocol censorship-circumvention proxy engine. All traffic goes directly to Telegram (or through a proxy/Tor route you configure) with zero telemetry and zero embedded shared API keys.
+**Apsis Messenger** is an unofficial native **Telegram desktop client** for Linux (Ubuntu 26.04 LTS, GNOME, and Wayland), currently in **public beta** as it approaches a full `v1.0` release. It is built around TDLib 1.8.71 with end-to-end encrypted Secret Chats, WebRTC voice and video calls, forum topics, inline expandable reply threads, official channel sponsored messages, in-app WebKitGTK 6 Telegram Mini Apps, and a built-in multi-protocol censorship-circumvention proxy engine. All traffic goes directly to Telegram (or through a proxy/Tor route you configure) with zero third-party telemetry.
 
 ## Feature tour
 
@@ -75,36 +75,31 @@
 
 **Built-in censorship circumvention & top-5 proxy switcher.** Orchestrate managed Tor (plain, `obfs4`, `snowflake`), VLESS/Reality and Hysteria2 (via optional `sing-box`), Shadowsocks AEAD, SOCKS5-over-TLS, HTTPS CONNECT, SSH dynamic tunnels, and native Telegram SOCKS5/HTTP/MTProto proxies — with a sidebar quick-switcher showing your 5 lowest-ping routes, an opt-in kill switch ("Never connect directly"), and automatic failover. MTProto and web proxies carry only Telegram's own traffic: Mini Apps, GIF search and calls ask before connecting directly while one is your route.
 
-**Personal Telegram API key onboarding (zero shared ban risk).** Apsis Messenger ships with zero embedded API keys. On first launch, a guided 60-second setup screen walks you through registering your own free personal `api_id` and `api_hash` at `my.telegram.org` and saves them privately (`0600`) on your machine only.
+**Telegram API credentials (ready to sign in + local override).** Source builds carry no hardcoded credentials and launch into a guided 60-second setup screen for your own `api_id` and `api_hash` from `my.telegram.org`. Official release builds support Apsis Messenger's own registered Telegram API ID when configured in release CI, while still allowing you to override credentials privately (`0600`) in `~/.config/apsis-messenger/api.env`.
 
 ## Install
 
-### Ubuntu App Store (Snap)
-
-```bash
-sudo snap install apsis-messenger --beta
-```
-
-*Strictly confined `core26` Snap with bundled patched GTK 4.22.4, TDLib 1.8.71, WebRTC plugins, and managed Tor. Connect optional microphone/camera plugs for calls via Ubuntu App Center or `sudo snap connect apsis-messenger:audio-record && sudo snap connect apsis-messenger:camera`.*
-
-### Ubuntu 26.04 — APT repository
+### Ubuntu 26.04 — APT repository (or `.deb`)
 
 ```bash
 curl -fsSL https://apt.norvitech.com/setup.sh | sudo sh
 sudo apt install apsis-messenger
 ```
 
-*You can also download the signed `.deb` (with `SHA256SUMS.txt`) directly from [GitHub Releases](https://github.com/spencernorton/apsis-messenger/releases).*
+*You can also download the `.deb` package and `SHA256SUMS.txt` directly from [GitHub Releases](https://github.com/spencernorton/apsis-messenger/releases).*
 
-### Flatpak (Flathub submission & local build)
+### Flatpak (Ubuntu 24.04, Fedora, Arch, and other Linux distros)
 
 ```bash
-flatpak-builder --user --install --force-clean builddir \
-    packaging/flatpak/com.norvitech.ApsisMessenger.yml
-flatpak run com.norvitech.ApsisMessenger
+flatpak remote-add --if-not-exists norvitech https://flatpak.norvitech.com/norvitech.flatpakrepo
+flatpak install norvitech com.norvitech.ApsisMessenger
 ```
 
-*Flathub submission for `com.norvitech.ApsisMessenger` is tracked in `packaging/flatpak/`.*
+*Signed OSTree repository with automatic `flatpak update` support (bundles patched GTK 4.22.4 and TDLib 1.8.71 against GNOME 50 from Flathub). You can also download a standalone `.flatpak` bundle from [norvitech.com/apsis-messenger](https://norvitech.com/apsis-messenger/#install) or build locally from `packaging/flatpak/com.norvitech.ApsisMessenger.yml`.*
+
+### Ubuntu App Store (Snap — pending Canonical review)
+
+*The strictly confined `core26` Snap is built in CI (`snap/snapcraft.yaml`) and currently awaiting Canonical's `dbus` slot declaration (`forum.snapcraft.io/t/54804`) before store publication.*
 
 ### From source (Ubuntu 26.04)
 

@@ -142,10 +142,6 @@ mod imp {
         #[template_child]
         pub(super) asr_lang_row: TemplateChild<adw::EntryRow>,
         #[template_child]
-        pub(super) block_ads_switch: TemplateChild<gtk::Switch>,
-        #[template_child]
-        pub(super) ghost_mode_switch: TemplateChild<gtk::Switch>,
-        #[template_child]
         pub(super) auto_offline_switch: TemplateChild<gtk::Switch>,
         #[template_child]
         pub(super) passcode_status_row: TemplateChild<adw::ActionRow>,
@@ -607,8 +603,6 @@ impl PreferencesWindow {
             ("run-in-background", &*imp.run_in_background_switch, true),
             ("norvi-glass", &*imp.norvi_glass_switch, true),
             ("wide-chat-layout", &*imp.wide_layout_switch, true),
-            ("block-sponsored-messages", &*imp.block_ads_switch, true),
-            ("ghost-mode", &*imp.ghost_mode_switch, false),
             ("auto-offline-idle", &*imp.auto_offline_switch, true),
             ("auto-download-enabled", &*imp.auto_download_switch, true),
         ] {

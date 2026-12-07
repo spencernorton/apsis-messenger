@@ -97,7 +97,7 @@ pub(crate) use self::message_forward_info::MessageForwardOrigin;
 pub(crate) use self::message_interaction_info::MessageInteractionInfo;
 pub(crate) use self::secret_chat::SecretChat;
 pub(crate) use self::secret_chat::SecretChatState;
-pub(crate) use self::sponsored_message::SponsoredMessage;
+pub(crate) use self::sponsored_message::{SponsoredMedia, SponsoredMediaKind, SponsoredMessage};
 pub(crate) use self::supergroup::Supergroup;
 pub(crate) use self::user::User;
 

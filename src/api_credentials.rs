@@ -133,32 +133,71 @@ pub(crate) fn load_api_env_file(path: &Path) -> Result<Option<(i32, String)>, St
     parse_api_env_str(&contents)
 }
 
+fn parse_compile_time_env_credentials(
+    raw_id: Option<&str>,
+    raw_hash: Option<&str>,
+) -> Result<Option<(i32, String)>, String> {
+    let raw_id = raw_id.map(str::trim).filter(|s| !s.is_empty());
+    let raw_hash = raw_hash.map(str::trim).filter(|s| !s.is_empty());
+    match (raw_id, raw_hash) {
+        (Some(id_s), Some(hash_s)) => validate_credentials(id_s, hash_s).map(Some),
+        (None, None) => Ok(None),
+        _ => Err(
+            "Build-time APSIS_BUILD_TG_API_ID and APSIS_BUILD_TG_API_HASH must be set together"
+                .to_string(),
+        ),
+    }
+}
+
 /// Resolves initial Telegram API credentials from:
 /// 1. CLI `--client-id` / `--client-secret`
 /// 2. Environment `TG_API_ID` / `TG_API_HASH`
 /// 3. User config `~/.config/apsis-messenger/api.env`
 /// 4. System config `/etc/apsis-messenger/api.env`
-/// 5. Compile-time `config::TG_API_ID` / `config::TG_API_HASH` (only when non-zero/non-empty)
+/// 5. Compile-time `config::TG_API_ID`/`TG_API_HASH` or `APSIS_BUILD_TG_API_ID`/`APSIS_BUILD_TG_API_HASH`
 /// 6. `Ok(None)` — app launches cleanly into the guided first-run API setup screen.
 pub(crate) fn resolve_initial(
     cli: (Option<i32>, Option<String>),
     env: (Option<String>, Option<String>),
 ) -> Result<Option<ApiCredentials>, String> {
-    resolve_initial_with_paths(
+    resolve_initial_with_sources(
         cli,
         env,
         &user_api_env_path(),
         &system_api_env_path(),
         (config::TG_API_ID, config::TG_API_HASH),
+        (
+            option_env!("APSIS_BUILD_TG_API_ID"),
+            option_env!("APSIS_BUILD_TG_API_HASH"),
+        ),
     )
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_initial_with_paths(
     cli: (Option<i32>, Option<String>),
     env: (Option<String>, Option<String>),
     user_env_path: &Path,
     system_env_path: &Path,
     builtin: (i32, &str),
+) -> Result<Option<ApiCredentials>, String> {
+    resolve_initial_with_sources(
+        cli,
+        env,
+        user_env_path,
+        system_env_path,
+        builtin,
+        (None, None),
+    )
+}
+
+fn resolve_initial_with_sources(
+    cli: (Option<i32>, Option<String>),
+    env: (Option<String>, Option<String>),
+    user_env_path: &Path,
+    system_env_path: &Path,
+    builtin: (i32, &str),
+    build_env: (Option<&str>, Option<&str>),
 ) -> Result<Option<ApiCredentials>, String> {
     match cli {
         (Some(id), Some(hash)) => {
@@ -203,9 +242,20 @@ pub(crate) fn resolve_initial_with_paths(
     }
 
     if builtin.0 > 0 && !builtin.1.is_empty() {
+        let (valid_id, valid_hash) = validate_credentials(&builtin.0.to_string(), builtin.1)?;
         return Ok(Some(ApiCredentials {
-            id: builtin.0,
-            hash: builtin.1.to_string(),
+            id: valid_id,
+            hash: valid_hash,
+            source: "built into this binary",
+        }));
+    }
+
+    if let Some((valid_id, valid_hash)) =
+        parse_compile_time_env_credentials(build_env.0, build_env.1)?
+    {
+        return Ok(Some(ApiCredentials {
+            id: valid_id,
+            hash: valid_hash,
             source: "built into this binary",
         }));
     }
@@ -333,6 +383,85 @@ mod tests {
         assert_eq!(from_cli.id, 777);
         assert_eq!(from_cli.hash, h_cli);
 
+        // Built-in credentials work when no overrides exist, and user api.env overrides them.
+        let missing = base.join("missing/api.env");
+        let h_builtin = "99aabbcc".repeat(4);
+        let from_builtin = resolve_initial_with_paths(
+            (None, None),
+            (None, None),
+            &missing,
+            &sys_env,
+            (999999, &h_builtin),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(from_builtin.id, 999999);
+        assert_eq!(from_builtin.hash, h_builtin);
+        assert_eq!(from_builtin.source, "built into this binary");
+
+        let user_overrides_builtin = resolve_initial_with_paths(
+            (None, None),
+            (None, None),
+            &user_env,
+            &sys_env,
+            (999999, &h_builtin),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(user_overrides_builtin.id, 424242);
+        assert_eq!(user_overrides_builtin.hash, h_user);
+
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn valid_overrides_succeed_despite_invalid_build_env_fallback() {
+        let missing = Path::new("/nonexistent-apsis-api-env-path");
+        let valid_hash = "0123456789abcdef0123456789abcdef";
+
+        let cli_res = resolve_initial_with_sources(
+            (Some(42), Some(valid_hash.to_string())),
+            (None, None),
+            missing,
+            missing,
+            (0, ""),
+            (Some("999"), None),
+        )
+        .expect("CLI override must succeed even when build-time fallback is partial");
+        assert_eq!(cli_res.expect("some").id, 42);
+
+        let env_res = resolve_initial_with_sources(
+            (None, None),
+            (Some("43".to_string()), Some(valid_hash.to_string())),
+            missing,
+            missing,
+            (0, ""),
+            (Some("not-an-int"), Some("bad")),
+        )
+        .expect("runtime env override must succeed even when build-time fallback is invalid");
+        assert_eq!(env_res.expect("some").id, 43);
+
+        let fallback_err = resolve_initial_with_sources(
+            (None, None),
+            (None, None),
+            missing,
+            missing,
+            (0, ""),
+            (Some("999"), None),
+        );
+        assert!(fallback_err.is_err());
+
+        let fallback_ok = resolve_initial_with_sources(
+            (None, None),
+            (None, None),
+            missing,
+            missing,
+            (0, ""),
+            (Some("999"), Some(valid_hash)),
+        )
+        .expect("valid build-time fallback must succeed")
+        .expect("expected Some");
+        assert_eq!(fallback_ok.id, 999);
+        assert_eq!(fallback_ok.source, "built into this binary");
     }
 }

@@ -1497,12 +1497,6 @@ window.chat-art .composer-bar-surface {
   outline-offset: -4px;
 }
 
-/* Ghost privacy mode active button */
-button.ghost-mode-active {
-  background-color: alpha(@accent_bg_color, 0.20);
-  color: @accent_color;
-}
-
 /* Consecutive message grouping avatar spacer (#251) */
 .grouped-avatar-spacer {
   min-width: 42px;

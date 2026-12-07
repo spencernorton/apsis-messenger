@@ -28,17 +28,21 @@ at upstream commit `ab48a3e` (June 2024).
 
 ## Telegram API Credentials
 
-Apsis Messenger ships with **zero embedded API credentials**. On first launch,
-the built-in setup screen guides you through registering your own free personal
-`api_id` and `api_hash` at `https://my.telegram.org/apps` and saves them locally
-with mode `0600` to `~/.config/apsis-messenger/api.env`.
+No API credentials are ever committed to source control. Official release builds
+may compile in Apsis Messenger's own registered Telegram `api_id`/`api_hash`
+through release-only CI build environment variables (`APSIS_BUILD_TG_API_ID` /
+`APSIS_BUILD_TG_API_HASH`), while local/source builds compile with zero embedded
+credentials and open a guided first-run screen for registering your own free key
+at `https://my.telegram.org/apps` (saved mode `0600` to
+`~/.config/apsis-messenger/api.env`).
 
 Resolution order:
 1. `--client-id` and `--client-secret` CLI flags
 2. `TG_API_ID` and `TG_API_HASH` environment variables (stripped from the process environment at startup so child processes never inherit them)
 3. `~/.config/apsis-messenger/api.env`
 4. `/etc/apsis-messenger/api.env`
-5. First-run setup prompt
+5. Optional build-time registered `api_id`/`api_hash`
+6. First-run setup prompt
 
 ## Building from Source
 

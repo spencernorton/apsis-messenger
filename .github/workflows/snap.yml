@@ -44,8 +44,26 @@ jobs:
           sudo usermod -a -G lxd "$USER"
           sudo snap install snapcraft --classic
           snapcraft --version
+      - name: Stage optional build-time Telegram API credentials (release tags only)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          APSIS_BUILD_TG_API_ID: ${{ secrets.APSIS_TG_API_ID }}
+          APSIS_BUILD_TG_API_HASH: ${{ secrets.APSIS_TG_API_HASH }}
+        run: |
+          if [ -n "${APSIS_BUILD_TG_API_ID:-}" ] || [ -n "${APSIS_BUILD_TG_API_HASH:-}" ]; then
+            if [ -z "${APSIS_BUILD_TG_API_ID:-}" ] || [ -z "${APSIS_BUILD_TG_API_HASH:-}" ]; then
+              echo "APSIS_TG_API_ID and APSIS_TG_API_HASH secrets must be set together" >&2
+              exit 1
+            fi
+            printf '%s' "$APSIS_BUILD_TG_API_ID" | grep -Eqx '[1-9][0-9]*'
+            printf '%s' "$APSIS_BUILD_TG_API_HASH" | grep -Eqx '[0-9a-fA-F]{32}'
+            umask 077
+            printf 'APSIS_BUILD_TG_API_ID=%s\nAPSIS_BUILD_TG_API_HASH=%s\n' \
+              "$APSIS_BUILD_TG_API_ID" "$APSIS_BUILD_TG_API_HASH" > .apsis-build-api.env
+          fi
       - name: Pack strictly confined core26 snap
         run: |
+          trap 'rm -f .apsis-build-api.env' EXIT
           sg lxd -c 'snapcraft pack --use-lxd --verbosity=brief' || {
             log="$(ls -t "$HOME"/.local/state/snapcraft/log/snapcraft-*.log 2>/dev/null | head -n 1 || true)"
             [ -n "$log" ] && tail -n 120 "$log"

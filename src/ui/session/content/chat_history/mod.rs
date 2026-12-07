@@ -594,17 +594,6 @@ mod imp {
                     }),
                 );
             }
-            if utils::has_setting_key(&settings, "ghost-mode") {
-                settings.connect_changed(
-                    Some("ghost-mode"),
-                    clone!(#[weak] obj, move |s, _| {
-                        if !s.boolean("ghost-mode") && !obj.imp().viewed_message_ids.borrow().is_empty() {
-                            obj.imp().viewed_message_ids_changed.set(true);
-                            obj.schedule_view_messages();
-                        }
-                    }),
-                );
-            }
             let _ = self.settings.set(settings);
 
             self.chat_toolbar_view
@@ -1395,9 +1384,10 @@ impl ChatHistory {
                 imp.is_loading_messages.set(true);
             }
 
-            // Request sponsored message only when ad-blocking is explicitly disabled
-            let list_view_model: gio::ListModel = if !utils::setting_bool("block-sponsored-messages", true)
-                && matches!(chat.chat_type(), model::ChatType::Supergroup(supergroup) if supergroup.is_channel())
+            let list_view_model: gio::ListModel = if matches!(
+                chat.chat_type(),
+                model::ChatType::Supergroup(supergroup) if supergroup.is_channel()
+            )
             {
                 let list = gio::ListStore::new::<gio::ListModel>();
 
@@ -2622,9 +2612,6 @@ impl ChatHistory {
     }
 
     pub(crate) fn view_messages(&self) {
-        if utils::setting_bool("ghost-mode", false) {
-            return;
-        }
         let imp = self.imp();
 
         if !imp.viewed_message_ids_changed.get() {

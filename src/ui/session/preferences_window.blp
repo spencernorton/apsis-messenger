@@ -723,27 +723,7 @@ template $ApsisPreferencesWindow : Adw.Window {
                 }
 
                 Adw.PreferencesGroup {
-                  title: _("Privacy and Anti-Telemetry");
-
-                  Adw.ActionRow {
-                    title: _("Block Channel Sponsored Ads");
-                    subtitle: _("Strip Telegram injected channel ads automatically");
-                    activatable-widget: block_ads_switch;
-
-                    Switch block_ads_switch {
-                      valign: center;
-                    }
-                  }
-
-                  Adw.ActionRow {
-                    title: _("Ghost Privacy Mode");
-                    subtitle: _("Hide automatic read receipts, typing, story views, and online status");
-                    activatable-widget: ghost_mode_switch;
-
-                    Switch ghost_mode_switch {
-                      valign: center;
-                    }
-                  }
+                  title: _("Presence and Local Privacy");
 
                   Adw.ActionRow {
                     title: _("Auto-Offline on Inactivity");

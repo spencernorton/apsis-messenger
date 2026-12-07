@@ -21,9 +21,9 @@ description: |
   - Built-in censorship circumvention: managed Tor (obfs4/Snowflake), VLESS/Reality, Shadowsocks, SSH, SOCKS5, and MTProto proxies with top-5 lowest-ping quick switcher and kill switch
   - Customisable dark and light bubble themes, chat folders, and multiple accounts
 
-  Zero embedded shared API keys: on first launch, Apsis Messenger guides you
-  through registering your own free personal Telegram api_id and api_hash at
-  my.telegram.org and saves them locally on your computer only.
+  Official builds connect with Apsis Messenger's registered Telegram API ID
+  out of the box, and still let you override credentials privately via
+  ~/.config/apsis-messenger/api.env or first-run setup on custom builds.
 license: GPL-3.0-or-later
 grade: stable
 confinement: strict
@@ -264,6 +264,15 @@ parts:
       export PKG_CONFIG_PATH="$CRAFT_STAGE/opt/apsis-tdlib/lib/pkgconfig:$CRAFT_STAGE/opt/apsis-gtk/lib/x86_64-linux-gnu/pkgconfig:${PKG_CONFIG_PATH:-}"
       export LD_LIBRARY_PATH="$CRAFT_STAGE/opt/apsis-gtk/lib/x86_64-linux-gnu:$CRAFT_STAGE/opt/apsis-tdlib/lib:${LD_LIBRARY_PATH:-}"
       export CARGO_NET_RETRY=5
+      if [ -f "$CRAFT_PART_SRC/.apsis-build-api.env" ]; then
+        _had_xtrace=0
+        case "$-" in *x*) _had_xtrace=1; { set +x; } 2>/dev/null ;; esac
+        set -a
+        # shellcheck disable=SC1091
+        . "$CRAFT_PART_SRC/.apsis-build-api.env"
+        set +a
+        [ "$_had_xtrace" = 1 ] && set -x
+      fi
       meson setup "$CRAFT_PART_BUILD/meson-build" "$CRAFT_PART_SRC" \
         --prefix=/usr \
         --buildtype=release \

@@ -224,14 +224,6 @@ mod imp {
                 widget.show_quick_switcher();
             });
             klass.add_binding_action(
-                gdk::Key::G,
-                gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
-                "session.toggle-ghost-mode",
-            );
-            klass.install_action("session.toggle-ghost-mode", None, move |widget, _, _| {
-                widget.toggle_ghost_mode();
-            });
-            klass.add_binding_action(
                 gdk::Key::F,
                 gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
                 "session.begin-chats-search",
@@ -351,20 +343,6 @@ impl Session {
         let min_w = clamped.min(280.0);
         self.imp().split_view.set_min_sidebar_width(min_w);
         self.imp().split_view.set_max_sidebar_width(clamped);
-    }
-
-    pub(crate) fn toggle_ghost_mode(&self) {
-        let settings = utils::ApsisSettings::default();
-        if utils::has_setting_key(&settings, "ghost-mode") {
-            let next = !settings.boolean("ghost-mode");
-            let _ = settings.set_boolean("ghost-mode", next);
-            let msg = if next {
-                gettext("Ghost Mode enabled — read receipts & typing hidden")
-            } else {
-                gettext("Ghost Mode disabled")
-            };
-            utils::show_toast(self, msg);
-        }
     }
 
     fn sync_call_banner(&self) {

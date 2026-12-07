@@ -2,10 +2,17 @@
 # version consistency, Rust unit tests, Meson desktop/schema/AppStream validation, native .deb
 # build bundling patched GTK 4.22.4 + TDLib 1.8.71 from SHA-256-pinned tarballs, Lintian, and a
 # headless smoke test of the installed package that must find its private libraries by RUNPATH.
-# No secrets, read-only token, GitHub-owned actions pinned by full commit.
+# Read-only token, GitHub-owned actions pinned by full commit.
+# Optional Telegram app credentials are accepted only through workflow_call
+# (from release.yml on tag pushes) and never exposed to pull_request builds.
 name: CI
 on:
   workflow_call:
+    secrets:
+      APSIS_TG_API_ID:
+        required: false
+      APSIS_TG_API_HASH:
+        required: false
   pull_request:
   push:
     branches: [main]
@@ -52,6 +59,9 @@ jobs:
       - name: Version consistency
         run: python3 scripts/check-version.py
       - name: Build upstream libraries, run unit tests, and build .deb
+        env:
+          APSIS_BUILD_TG_API_ID: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.APSIS_TG_API_ID || '' }}
+          APSIS_BUILD_TG_API_HASH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.APSIS_TG_API_HASH || '' }}
         run: |
           git config --system --add safe.directory "$GITHUB_WORKSPACE"
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
@@ -59,10 +69,26 @@ jobs:
           export WORK_DIR=/tmp/apsis-work
           export SRC_CACHE=/tmp/apsis-src-cache
           export TDLIB_JOBS=2
+          if [ -n "${APSIS_BUILD_TG_API_ID:-}" ] || [ -n "${APSIS_BUILD_TG_API_HASH:-}" ]; then
+            if [ -z "${APSIS_BUILD_TG_API_ID:-}" ] || [ -z "${APSIS_BUILD_TG_API_HASH:-}" ]; then
+              echo "APSIS_TG_API_ID and APSIS_TG_API_HASH secrets must be set together" >&2
+              exit 1
+            fi
+            printf '%s' "$APSIS_BUILD_TG_API_ID" | grep -Eqx '[1-9][0-9]*' || {
+              echo "APSIS_TG_API_ID secret must be a positive integer" >&2
+              exit 1
+            }
+            printf '%s' "$APSIS_BUILD_TG_API_HASH" | grep -Eqx '[0-9a-fA-F]{32}' || {
+              echo "APSIS_TG_API_HASH secret must be 32 hex characters" >&2
+              exit 1
+            }
+          fi
           scripts/build-deb.sh "$GITHUB_WORKSPACE/dist"
           PKG_CONFIG_PATH="$WORK_DIR/tdlib-prefix/lib/pkgconfig:$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu/pkgconfig" \
           LD_LIBRARY_PATH="$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu:$WORK_DIR/tdlib-prefix/lib" \
           RUST_MIN_STACK=8388608 \
+          APSIS_BUILD_TG_API_ID="" \
+          APSIS_BUILD_TG_API_HASH="" \
           cargo test --locked --quiet
       - name: Lintian
         run: lintian --fail-on error,warning dist/deb/*.deb

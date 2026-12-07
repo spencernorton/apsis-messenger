@@ -1558,9 +1558,6 @@ impl ChatActionBar {
     }
 
     pub(super) async fn send_chat_action(&self, action: tdlib::enums::ChatAction) {
-        if utils::setting_bool("ghost-mode", false) {
-            return;
-        }
         let imp = self.imp();
         if imp.chat_action_in_cooldown.get() {
             return;
