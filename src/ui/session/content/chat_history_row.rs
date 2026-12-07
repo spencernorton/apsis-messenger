@@ -340,7 +340,13 @@ impl ChatHistoryRow {
                 }
             } else if let Some(sponsored_message) = item.downcast_ref::<model::SponsoredMessage>() {
                 let content = &sponsored_message.content().0;
-                if !matches!(content, tdlib::enums::MessageContent::MessageText(_)) {
+                if !matches!(
+                    content,
+                    tdlib::enums::MessageContent::MessageText(_)
+                        | tdlib::enums::MessageContent::MessagePhoto(_)
+                        | tdlib::enums::MessageContent::MessageVideo(_)
+                        | tdlib::enums::MessageContent::MessageAnimation(_)
+                ) {
                     log::warn!("Unexpected sponsored message of type: {:?}", content);
                 }
 

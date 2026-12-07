@@ -191,8 +191,7 @@ impl ClientManagerView {
                     .as_ref()
                     .and_then(|w| w.downcast_ref::<ui::Window>())
                     .is_some_and(ui::Window::is_locked);
-                let ghost = utils::setting_bool("ghost-mode", false);
-                let is_active = win.is_some_and(|w| w.is_active()) && !locked && !ghost;
+                let is_active = win.is_some_and(|w| w.is_active()) && !locked;
                 client.set_online(is_active).await;
             }
         }));

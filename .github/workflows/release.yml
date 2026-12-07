@@ -10,6 +10,9 @@ concurrency:
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
+    secrets:
+      APSIS_TG_API_ID: ${{ secrets.APSIS_TG_API_ID }}
+      APSIS_TG_API_HASH: ${{ secrets.APSIS_TG_API_HASH }}
     permissions:
       contents: read
   publish:

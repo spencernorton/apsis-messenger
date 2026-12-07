@@ -23,8 +23,9 @@
       <li>Multiple accounts, customisable dark and light bubble themes, chat folders, and zero telemetry</li>
     </ul>
     <p>
-      To avoid shared API credential risk, Apsis Messenger guides you through entering
-      your own free personal Telegram api_id and api_hash on first launch.
+      Official release packages support Apsis Messenger's own registered Telegram API ID
+      out of the box while allowing optional local override via api.env, and source builds
+      guide you through registering a personal key on first launch.
     </p>
   </description>
   <branding>
@@ -90,6 +91,17 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.28.0" date="2026-12-06">
+      <description>
+        <p>Telegram API Terms alignment, official channel sponsored messages, build-time registered API credential wiring, and GStreamer call camera teardown hardening.</p>
+        <ul>
+          <li>Removed Ghost Mode (read-receipt, typing, online-status, and story-view suppression) and channel sponsored-message blocking to comply with Telegram API Terms of Service §§1.4 and 3.3.</li>
+          <li>Completed official channel SponsoredMessage display with recommended/sponsored indicators, media caption formatting, and safe click-through action buttons.</li>
+          <li>Added release-only compile-time Telegram API credential support (APSIS_BUILD_TG_API_ID/HASH) with zero secrets in source control and full local api.env override precedence.</li>
+          <li>Serialized camera and screen-share toggles in the WebRTC call engine and locked element states before NULL teardown to eliminate intermittent GStreamer dispose-in-PLAYING crashes under load.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.27.0" date="2026-12-05">
       <description translatable="no">
         <p>Security release. Calls now check that the other side's encryption certificate is the one announced in the end-to-end encrypted handshake before any audio or video is sent, and end the call if it is not. Location maps, proxy tests and links opened by Mini Apps no longer bypass a proxy, Tor or "Never connect directly". Chats that restrict saving content can no longer be copied or exported, notifications no longer show secret-chat text, and the passcode lock, file exports, link handling and file opening are hardened.</p>

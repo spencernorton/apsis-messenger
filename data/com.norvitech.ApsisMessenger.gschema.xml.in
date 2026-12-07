@@ -76,16 +76,6 @@
       <summary>Preferred sidebar width</summary>
       <description>Maximum sidebar width in pixels when split view is expanded</description>
     </key>
-    <key name="block-sponsored-messages" type="b">
-      <default>true</default>
-      <summary>Block channel sponsored messages</summary>
-      <description>Suppress Telegram sponsored advertisements in channels</description>
-    </key>
-    <key name="ghost-mode" type="b">
-      <default>false</default>
-      <summary>Ghost privacy mode</summary>
-      <description>Suppress automatic read receipts and outgoing typing indicators until explicitly marked read</description>
-    </key>
     <key name="translate-language" type="s">
       <default>'en'</default>
       <summary>Target translation language</summary>

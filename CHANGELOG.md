@@ -2,6 +2,20 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.28.0 — 2026-12-06
+
+Telegram API Terms of Service alignment, build-time app credential wiring, and call teardown hardening:
+
+- **Telegram API Terms compliance (§§1.4, 3.3):**
+  - Removed Ghost Mode (read-receipt, typing, story-view, and online-status suppression), its headerbar button, Preferences switch, `Ctrl+Shift+G` shortcut, and GSettings key.
+  - Removed channel sponsored-message blocking (`block-sponsored-messages`). Official Telegram channel sponsored messages now render in channels with `sponsored`/`recommended` labels, caption formatting for media ads, and a clickable action button routed through Apsis's link confirmation checks.
+- **Registered API credential support (zero secrets in source):**
+  - `api_credentials` now reads optional compile-time `APSIS_BUILD_TG_API_ID` and `APSIS_BUILD_TG_API_HASH` build environment variables when `-Dtg_api_id=0`, letting official release builds sign in out of the box once release CI secrets are configured while keeping zero credentials in source control or build logs.
+  - Priority remains CLI flags > runtime env > `~/.config/apsis-messenger/api.env` > `/etc/apsis-messenger/api.env` > built-in > guided first-run `my.telegram.org` prompt.
+- **WebRTC call teardown hardening:**
+  - Serialized `set_camera_enabled` and `set_screen_share_enabled` via dedicated per-sender mutexes, cleared `camera_encoder` before teardown, rolled back partially added branches on link failure, and locked element states before transitioning to `NULL` and awaiting completion in `teardown_elements` so the live `PLAYING` pipeline cannot re-promote tearing-down elements.
+- **Install documentation:** updated README install instructions to lead with APT / `.deb` and the signed `flatpak.norvitech.com` repository, and marked Ubuntu Snap Store availability accurately as pending Canonical review.
+
 ## 0.27.0 — 2026-12-05
 
 Security release from a review of the whole app, area by area. Each finding was checked against the code before it was fixed.

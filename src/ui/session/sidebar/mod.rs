@@ -72,8 +72,6 @@ mod imp {
         #[template_child]
         pub(super) proxy_badge_button: TemplateChild<gtk::MenuButton>,
         #[template_child]
-        pub(super) ghost_mode_button: TemplateChild<gtk::ToggleButton>,
-        #[template_child]
         pub(super) folder_bar: TemplateChild<ui::SidebarChatFolderBar>,
     }
 
@@ -191,22 +189,6 @@ mod imp {
                 Some(obj),
             );
 
-            let settings = utils::ApsisSettings::default();
-            if utils::has_setting_key(&settings, "ghost-mode") {
-                settings
-                    .bind("ghost-mode", &*self.ghost_mode_button, "active")
-                    .build();
-            }
-            self.ghost_mode_button.connect_active_notify(|btn| {
-                if btn.is_active() {
-                    btn.add_css_class("ghost-mode-active");
-                } else {
-                    btn.remove_css_class("ghost-mode-active");
-                }
-            });
-            if self.ghost_mode_button.is_active() {
-                self.ghost_mode_button.add_css_class("ghost-mode-active");
-            }
         }
 
         fn dispose(&self) {

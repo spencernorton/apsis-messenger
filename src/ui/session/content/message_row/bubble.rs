@@ -729,6 +729,7 @@ impl MessageBubble {
         imp.force_hide_sender.set(force_hide_sender);
 
         imp.indicators.set_message(message.upcast_ref());
+        imp.message_label.set_sponsored_message(None);
         imp.message_label.set_session(Some(message.chat_().session_()));
 
         let is_channel = if let model::ChatType::Supergroup(data) = message.chat_().chat_type() {
@@ -850,6 +851,8 @@ impl MessageBubble {
 
         self.disconnect_reactions_handler();
         self.disconnect_admin_handler();
+        imp.message_label.set_sponsored_message(Some(sponsored_message));
+        imp.message_label.set_session(Some(sponsored_message.chat().session_()));
         imp.message.set(None);
         self.clear_reactions();
         self.clear_inline_keyboard();
@@ -880,6 +883,44 @@ impl MessageBubble {
         imp.sender_label.set_visible(true);
         imp.sender_header_box.set_visible(true);
         self.add_css_class("with-sender");
+
+        let sponsor_url = sponsored_message.sponsor_url();
+        if !sponsor_url.is_empty() {
+            let button_text = sponsored_message.button_text();
+            let title = if button_text.trim().is_empty() {
+                gettext("Open")
+            } else {
+                button_text
+            };
+            let lbl = gtk::Label::new(Some(&format!("{title} ↗")));
+            lbl.set_ellipsize(pango::EllipsizeMode::End);
+            lbl.set_max_width_chars(32);
+
+            let btn = gtk::Button::builder().child(&lbl).hexpand(true).build();
+            btn.add_css_class("flat");
+            btn.add_css_class("inline-kb-button");
+            btn.set_tooltip_text(Some(&sponsor_url));
+
+            btn.connect_clicked(clone!(
+                #[weak(rename_to = obj)]
+                self,
+                #[weak]
+                sponsored_message,
+                move |_| {
+                    let sm = sponsored_message.clone();
+                    utils::spawn(async move {
+                        sm.click(false, false).await;
+                    });
+                    open_inline_url(&obj, &sponsor_url);
+                }
+            ));
+
+            let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            row_box.set_hexpand(true);
+            row_box.append(&btn);
+            imp.inline_keyboard_box.append(&row_box);
+            imp.inline_keyboard_box.set_visible(true);
+        }
     }
 
     fn clear_reactions(&self) {
@@ -2059,7 +2100,7 @@ fn hash_label(label: &str) -> i64 {
     hasher.finish() as i64
 }
 
-fn open_inline_url(widget: &ui::MessageBubble, url: &str) {
+pub(super) fn open_inline_url(widget: &ui::MessageBubble, url: &str) {
     utils::open_button_link(widget, url);
 }
 

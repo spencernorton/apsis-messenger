@@ -45,21 +45,11 @@ pub(crate) fn present_stories_viewer(
     let tv = adw::ToolbarView::new();
     let hb = adw::HeaderBar::new();
 
-    let ghost_active = utils::setting_bool("ghost-mode", false);
-    let stealth_badge = gtk::Label::builder()
-        .label(if ghost_active {
-            gettext("👻 Stealth Mode: story views hidden")
-        } else {
-            gettext("Active Stories")
-        })
+    let title_label = gtk::Label::builder()
+        .label(gettext("Active Stories"))
         .build();
-    if ghost_active {
-        stealth_badge.add_css_class("accent");
-        stealth_badge.add_css_class("caption-heading");
-    } else {
-        stealth_badge.add_css_class("title");
-    }
-    hb.set_title_widget(Some(&stealth_badge));
+    title_label.add_css_class("title");
+    hb.set_title_widget(Some(&title_label));
     tv.add_top_bar(&hb);
 
     let root_paned = gtk::Paned::builder()
@@ -267,14 +257,11 @@ pub(crate) fn present_stories_viewer(
             let seq = load_seq.get().wrapping_add(1);
             load_seq.set(seq);
 
-            // Only notify TDLib open_story when Ghost Mode is OFF (Stealth Story Viewing!)
-            if !utils::setting_bool("ghost-mode", false) {
-                last_opened.set(Some((bundle.chat_id, story_id)));
-                let cid = bundle.chat_id;
-                utils::spawn(async move {
-                    let _ = tdlib::functions::open_story(cid, story_id, client_id).await;
-                });
-            }
+            last_opened.set(Some((bundle.chat_id, story_id)));
+            let cid = bundle.chat_id;
+            utils::spawn(async move {
+                let _ = tdlib::functions::open_story(cid, story_id, client_id).await;
+            });
 
             let picture_c = picture.clone();
             let caption_c = caption_label.clone();

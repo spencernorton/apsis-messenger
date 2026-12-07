@@ -72,6 +72,7 @@ mod imp {
         pub(super) font_serial: Cell<u32>,
         pub(super) horiz_cache: Cell<Option<(i32, i32, i32, i32)>>,
         pub(super) vert_cache: Cell<Option<(i32, i32, i32, i32, i32)>>,
+        pub(super) sponsored_message: glib::WeakRef<model::SponsoredMessage>,
         #[template_child]
         pub(super) label: TemplateChild<gtk::Label>,
     }
@@ -133,6 +134,11 @@ mod imp {
             let obj = self.obj();
             self.label.connect_activate_link(glib::clone!(#[weak] obj, #[upgrade_or] glib::Propagation::Proceed,
                 move |_, uri| {
+                    if let Some(sm) = obj.imp().sponsored_message.upgrade() {
+                        utils::spawn(async move {
+                            sm.click(false, false).await;
+                        });
+                    }
                     utils::open_external_uri(&obj, uri);
                     glib::Propagation::Stop
                 }
@@ -295,6 +301,9 @@ glib::wrapper! {
 }
 
 impl MessageLabel {
+    pub(crate) fn set_sponsored_message(&self, sponsored_message: Option<&model::SponsoredMessage>) {
+        self.imp().sponsored_message.set(sponsored_message);
+    }
     fn invalidate_measure_cache(&self) {
         let imp = self.imp();
         imp.horiz_cache.set(None);

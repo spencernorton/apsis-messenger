@@ -1,4 +1,4 @@
-.TH APSIS-MESSENGER 1 "December 2026" "apsis-messenger 0.27.0" "User Commands"
+.TH APSIS-MESSENGER 1 "December 2026" "apsis-messenger 0.28.0" "User Commands"
 .SH NAME
 apsis-messenger \- native GTK4 Telegram client with secret chats, calls, topics, Mini Apps, and privacy routing
 .SH SYNOPSIS
@@ -9,10 +9,10 @@ apsis-messenger \- native GTK4 Telegram client with secret chats, calls, topics,
 is an unofficial native Telegram desktop client built in Rust with GTK4,
 Libadwaita, TDLib, and WebKitGTK 6 for Ubuntu 26.04 LTS.
 .PP
-On first launch, Apsis Messenger prompts you to enter your own personal
-Telegram \fIapi_id\fR and \fIapi_hash\fR (from \fBhttps://my.telegram.org/apps\fR)
-and stores them privately with mode \fB0600\fR in
-\fI~/.config/apsis-messenger/api.env\fR.
+Official builds can embed Apsis Messenger's registered Telegram \fIapi_id\fR
+and \fIapi_hash\fR at release time; unconfigured builds prompt you on first
+launch to enter your own key (from \fBhttps://my.telegram.org/apps\fR), and
+\fI~/.config/apsis-messenger/api.env\fR (mode \fB0600\fR) always takes precedence.
 .SH OPTIONS
 .TP
 .BR \-v ", " \-\-version

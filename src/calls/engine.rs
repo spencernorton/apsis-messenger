@@ -493,6 +493,8 @@ struct Inner {
     speaker_muted: AtomicBool,
     audio_output_device: Mutex<Option<String>>,
     video_device: Mutex<Option<String>>,
+    camera_op: Mutex<()>,
+    screen_op: Mutex<()>,
     camera_elements: Mutex<Vec<gst::Element>>,
     camera_encoder: Mutex<Option<(gst::Element, String, bool)>>,
     screen_elements: Mutex<Vec<gst::Element>>,
@@ -660,10 +662,18 @@ fn offer_when_flowing(inner: &Arc<Inner>, gate: &gst::Element) {
 }
 
 fn teardown_elements(pipeline: &gst::Pipeline, elements: Vec<gst::Element>) {
+    // Lock each element before stopping it so the live PLAYING parent pipeline
+    // cannot re-promote an element out of NULL between set_state and removal/drop.
+    for element in &elements {
+        element.set_locked_state(true);
+    }
     // From the source down: an encoder still being fed while what follows it
     // is gone reports a pipeline error (vah264enc: "Failed to push one frame").
     for element in &elements {
         let _ = element.set_state(gst::State::Null);
+    }
+    for element in &elements {
+        let _ = element.state(Some(gst::ClockTime::from_seconds(2)));
     }
     for element in elements.iter().rev() {
         let _ = pipeline.remove(element);
@@ -1540,14 +1550,21 @@ fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
     elements.extend(encode_branch.iter().cloned());
 
     let refs: Vec<&gst::Element> = elements.iter().collect();
-    add_all(&inner.pipeline, &refs)?;
-    link_all(&refs[0..5])?;
-    link_all(&[&elements[4], &elements[5], &elements[6], &elements[7], &elements[8]])?;
-    let mut enc_refs: Vec<&gst::Element> = vec![&tee];
-    enc_refs.extend(encode_branch.iter());
-    link_all(&enc_refs)?;
-    gate.link(&inner.webrtcbin)
-        .map_err(|_| "failed to link camera to webrtcbin".to_string())?;
+    let wire_result = (|| -> Result<(), String> {
+        add_all(&inner.pipeline, &refs)?;
+        link_all(&refs[0..5])?;
+        link_all(&[&elements[4], &elements[5], &elements[6], &elements[7], &elements[8]])?;
+        let mut enc_refs: Vec<&gst::Element> = vec![&tee];
+        enc_refs.extend(encode_branch.iter());
+        link_all(&enc_refs)?;
+        gate.link(&inner.webrtcbin)
+            .map_err(|_| "failed to link camera to webrtcbin".to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = wire_result {
+        teardown_elements(&inner.pipeline, elements);
+        return Err(error);
+    }
     offer_when_flowing(inner, &gate);
     sync_all(&refs);
     configure_webrtc_transceivers(&inner.webrtcbin);
@@ -1609,10 +1626,17 @@ fn build_screen_share(inner: &Arc<Inner>, origin: ScreenSource) -> Result<Vec<gs
     // rather than every pixel of the shared screen (a 4K monitor is nine times as many).
     let elements = vec![source, scale, convert, caps, encoder, payloader, queue, gate.clone()];
     let refs: Vec<&gst::Element> = elements.iter().collect();
-    add_all(&inner.pipeline, &refs)?;
-    link_all(&refs)?;
-    gate.link(&inner.webrtcbin)
-        .map_err(|_| "failed to link screen share to webrtcbin".to_string())?;
+    let wire_result = (|| -> Result<(), String> {
+        add_all(&inner.pipeline, &refs)?;
+        link_all(&refs)?;
+        gate.link(&inner.webrtcbin)
+            .map_err(|_| "failed to link screen share to webrtcbin".to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = wire_result {
+        teardown_elements(&inner.pipeline, elements);
+        return Err(error);
+    }
     offer_when_flowing(inner, &gate);
     sync_all(&refs);
     Ok(elements)
@@ -2740,6 +2764,8 @@ impl CallEngine {
             speaker_muted: AtomicBool::new(false),
             audio_output_device: Mutex::new(audio_output_device.clone()),
             video_device: Mutex::new(video_device.clone()),
+            camera_op: Mutex::new(()),
+            screen_op: Mutex::new(()),
             camera_elements: Mutex::new(Vec::new()),
             camera_encoder: Mutex::new(None),
             screen_elements: Mutex::new(Vec::new()),
@@ -3178,16 +3204,26 @@ impl CallEngine {
 
     pub(crate) fn set_camera_enabled(&self, enabled: bool) -> Result<(), String> {
         let inner = &self.inner;
+        let _op = inner
+            .camera_op
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if enabled {
             if inner.camera_enabled.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
             match build_camera(inner) {
                 Ok(elements) => {
-                    *inner
-                        .camera_elements
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = elements;
+                    let previous = std::mem::replace(
+                        &mut *inner
+                            .camera_elements
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                        elements,
+                    );
+                    if !previous.is_empty() {
+                        teardown_elements(&inner.pipeline, previous);
+                    }
                     Ok(())
                 }
                 Err(error) => {
@@ -3199,6 +3235,10 @@ impl CallEngine {
             if !inner.camera_enabled.swap(false, Ordering::SeqCst) {
                 return Ok(());
             }
+            *inner
+                .camera_encoder
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             let elements = std::mem::take(
                 &mut *inner
                     .camera_elements
@@ -3216,16 +3256,26 @@ impl CallEngine {
         origin: ScreenSource,
     ) -> Result<(), String> {
         let inner = &self.inner;
+        let _op = inner
+            .screen_op
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if enabled {
             if inner.screen_enabled.swap(true, Ordering::SeqCst) {
                 return Ok(());
             }
             match build_screen_share(inner, origin) {
                 Ok(elements) => {
-                    *inner
-                        .screen_elements
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = elements;
+                    let previous = std::mem::replace(
+                        &mut *inner
+                            .screen_elements
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                        elements,
+                    );
+                    if !previous.is_empty() {
+                        teardown_elements(&inner.pipeline, previous);
+                    }
                     Ok(())
                 }
                 Err(error) => {
@@ -4165,6 +4215,57 @@ mod v090_call_quality_tests {
         let classes: std::collections::HashSet<_> = tiers.iter().map(|q| q.css_class()).collect();
         assert_eq!(labels.len(), 4);
         assert_eq!(classes.len(), 4);
+    }
+
+    #[test]
+    fn teardown_elements_locks_and_reaches_null_on_playing_pipeline() {
+        gst::init().expect("gstreamer init");
+        let pipeline = gst::Pipeline::new();
+        let keepalive_src = gst::ElementFactory::make("audiotestsrc")
+            .property("is-live", true)
+            .build()
+            .expect("audiotestsrc");
+        let keepalive_sink = gst::ElementFactory::make("fakesink")
+            .property("sync", false)
+            .build()
+            .expect("fakesink");
+        pipeline.add_many([&keepalive_src, &keepalive_sink]).unwrap();
+        keepalive_src.link(&keepalive_sink).unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let _ = pipeline.state(Some(gst::ClockTime::from_seconds(2)));
+
+        // Rapidly attach, sync to PLAYING, and tear down dynamic branches.
+        for round in 0..8 {
+            let src = gst::ElementFactory::make("videotestsrc")
+                .name(format!("dyn-src-{round}"))
+                .property("is-live", true)
+                .build()
+                .expect("videotestsrc");
+            let q = gst::ElementFactory::make("queue")
+                .name(format!("dyn-q-{round}"))
+                .build()
+                .expect("queue");
+            let sink = gst::ElementFactory::make("fakesink")
+                .name(format!("dyn-sink-{round}"))
+                .property("sync", false)
+                .build()
+                .expect("fakesink");
+            let branch = vec![src.clone(), q.clone(), sink.clone()];
+            let refs: Vec<&gst::Element> = branch.iter().collect();
+            add_all(&pipeline, &refs).unwrap();
+            link_all(&refs).unwrap();
+            sync_all(&refs);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+
+            teardown_elements(&pipeline, branch);
+            for elem in [src, q, sink] {
+                assert!(elem.is_locked_state());
+                assert_eq!(elem.current_state(), gst::State::Null);
+                assert!(elem.parent().is_none());
+            }
+        }
+
+        let _ = pipeline.set_state(gst::State::Null);
     }
 
 }
