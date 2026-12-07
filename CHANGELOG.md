@@ -2,6 +2,13 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.28.2 — 2026-12-07
+
+Official release builds now include registered Apsis Messenger Telegram API credentials:
+
+- **Out-of-the-box sign-in on official release packages:** Release builds (`.deb`, Flatpak, and Snap) now compile in Apsis Messenger's dedicated registered Telegram API credentials through release CI so new installs can sign in immediately without manual `my.telegram.org` setup. Source checkouts remain free of hardcoded credentials, and user overrides (`~/.config/apsis-messenger/api.env`, `/etc/apsis-messenger/api.env`, `TG_API_ID`/`TG_API_HASH`, or `--client-id`/`--client-secret`) continue to take precedence.
+- **Diagnostics:** `apsis-messenger --doctor` now reports `registered app credentials (built into this binary)` distinctly from user-supplied `api.env`/environment overrides.
+
 ## 0.28.0 — 2026-12-06
 
 Telegram API Terms of Service alignment, build-time app credential wiring, and call teardown hardening:
