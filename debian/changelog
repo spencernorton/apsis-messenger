@@ -8,7 +8,7 @@ apsis-messenger (0.28.0) resolute; urgency=medium
   * Fix intermittent GStreamer dispose-in-PLAYING race on camera/screen-share
     teardown by locking element states before NULL transition and serializing
     sender toggles.
-  * Update install documentation for APT, flatpak.norvitech.com, and Snap status.
+  * Update install docs for APT, flatpak.norvitech.com, and Snap status.
 
  -- Spencer Norton <apt@globalentry.systems>  Sun, 06 Dec 2026 18:20:00 -0700
 
