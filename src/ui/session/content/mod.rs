@@ -18,6 +18,7 @@ use gtk::CompositeTemplate;
 
 pub(crate) use self::background::Background;
 pub(crate) use self::chat_action_bar::ChatActionBar;
+#[cfg(feature = "qa")]
 pub(crate) use self::chat_action_bar::MentionCandidate;
 pub(crate) use self::chat_history::ChatHistory;
 pub(crate) use self::chat_history_row::ChatHistoryRow;
@@ -26,13 +27,16 @@ pub(crate) use self::event_row::EventRow;
 pub(crate) use self::forward_window::can_forward_to_chat;
 pub(crate) use self::forward_window::ForwardWindow;
 pub(crate) use self::media_viewer_window::MediaViewerWindow;
+#[cfg(feature = "qa")]
 pub(crate) use self::message_row::MediaKind;
 pub(crate) use self::message_row::MediaPicture;
 pub(crate) use self::message_row::audio::format_duration as message_row_audio_format_duration;
+#[cfg(feature = "qa")]
 pub(crate) use self::message_row::InlineThread;
 pub(crate) use self::message_row::LinkPreview;
 pub(crate) use self::message_row::link_preview as message_row_link_preview;
 pub(crate) use self::message_row::MessageAlbum;
+#[cfg(feature = "qa")]
 pub(crate) use self::message_row::QaThreadReply;
 pub(crate) use self::message_row::MessageAudio;
 pub(crate) use self::message_row::MessageBase;

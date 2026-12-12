@@ -43,6 +43,7 @@ mod imp {
             let already_created = self.window.borrow().upgrade().is_some();
             let window = obj.ensure_main_window();
 
+            #[cfg(feature = "qa")]
             if let Some(showcase_dir) = APPLICATION_OPTS
                 .get()
                 .and_then(|opts| opts.showcase_dir.clone())
@@ -52,6 +53,7 @@ mod imp {
                 return;
             }
 
+            #[cfg(feature = "qa")]
             if let Some(qa_dir) = APPLICATION_OPTS
                 .get()
                 .and_then(|opts| opts.qa_sandbox_dir.clone())

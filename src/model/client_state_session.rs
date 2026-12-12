@@ -182,6 +182,7 @@ impl ClientStateSession {
 
     /// Returns the `model::Chat` of the specified id, if present.
     /// Messages cached by all of this account's chats (QA resource profile).
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_cached_message_count(&self) -> usize {
         self.imp().chats.borrow().values().map(|c| c.qa_cached_message_count()).sum()
     }
@@ -858,6 +859,7 @@ impl ClientStateSession {
     }
 
     /// How many users TDLib has described to this session (QA).
+    #[cfg(feature = "qa")]
     pub(crate) fn known_user_count(&self) -> usize {
         self.imp().users.borrow().len()
     }

@@ -46,6 +46,7 @@ pub(crate) use self::document::MessageDocument;
 pub(crate) use self::document::StatusIndicator as MessageDocumentStatusIndicator;
 pub(crate) use self::indicators::MessageIndicators;
 pub(crate) use self::inline_thread::InlineThread;
+#[cfg(feature = "qa")]
 pub(crate) use self::inline_thread::QaThreadReply;
 pub(crate) use self::label::MessageLabel;
 pub(crate) use self::link_preview::LinkPreview;

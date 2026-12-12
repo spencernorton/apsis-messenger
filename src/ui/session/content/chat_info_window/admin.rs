@@ -2531,6 +2531,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "qa")]
 pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>) -> adw::Window {
     let window = adw::Window::builder()
         .title(gettext("Group Management — QA Sandbox"))
@@ -2793,6 +2794,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
 }
 
 impl ChatInfoWindow {
+    #[cfg(feature = "qa")]
     pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>) -> adw::Window {
         build_group_management_sandbox_window(parent)
     }

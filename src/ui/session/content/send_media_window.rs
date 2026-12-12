@@ -382,6 +382,7 @@ impl SendMediaWindow {
     }
 
 
+    #[cfg(feature = "qa")]
     pub(crate) fn new_sandbox_preview(
         parent: Option<&gtk::Window>,
         paths: Vec<String>,
@@ -398,6 +399,7 @@ impl SendMediaWindow {
         obj
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_click_rotate_crop_spoiler(&self) {
         let imp = self.imp();
         imp.rotate_right_button.emit_clicked();
@@ -406,18 +408,22 @@ impl SendMediaWindow {
         imp.self_destruct_combo.set_selected(1); // View Once
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_badge_text(&self) -> String {
         self.imp().video_badge_label.label().to_string()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_has_edited_photo(&self) -> bool {
         self.imp().edited_photo_path.borrow().is_some()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_click_reset_edits(&self) {
         self.imp().reset_edits_button.emit_clicked();
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_toggle_video_preview(&self, active: bool) {
         self.imp().preview_video_button.set_active(active);
     }
@@ -697,6 +703,7 @@ impl SendMediaWindow {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_video_quality_options(&self) -> Vec<String> {
         let imp = self.imp();
         let Some(model) = imp.video_quality_combo.model().and_downcast::<gtk::StringList>() else {
@@ -708,6 +715,7 @@ impl SendMediaWindow {
             .collect()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_select_video_quality(&self, preset: video_transcode::Preset) -> bool {
         let imp = self.imp();
         let index = imp.video_presets.borrow().iter().position(|p| *p == preset);
@@ -717,6 +725,7 @@ impl SendMediaWindow {
         })
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_compress_state(&self) -> &'static str {
         match self.imp().compress_state.get() {
             CompressState::Idle => "idle",
@@ -726,18 +735,22 @@ impl SendMediaWindow {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_compressed_path(&self) -> Option<String> {
         self.imp().compressed_path.borrow().clone()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_progress_visible(&self) -> bool {
         self.imp().video_progress_box.is_visible()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_quality_combo_visible(&self) -> bool {
         self.imp().video_quality_combo.is_visible()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_quality_status(&self) -> String {
         self.imp().video_quality_status_label.label().to_string()
     }

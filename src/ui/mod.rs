@@ -17,6 +17,7 @@ pub(crate) use self::components::AvatarMapMarker;
 pub(crate) use self::components::AvatarWithSelection;
 pub(crate) use self::components::CircularProgressBar;
 pub(crate) use self::components::IconMapMarker;
+#[cfg(feature = "qa")]
 pub(crate) use self::components::LottieAnimation;
 pub(crate) use self::components::Map;
 pub(crate) use self::components::MapMarker;
@@ -42,6 +43,7 @@ pub(crate) use self::session::FrostBin;
 pub(crate) use self::session::can_forward_to_chat;
 pub(crate) use self::session::Background;
 pub(crate) use self::session::ChatActionBar;
+#[cfg(feature = "qa")]
 pub(crate) use self::session::MentionCandidate;
 pub(crate) use self::session::ChatHistory;
 pub(crate) use self::session::ChatHistoryRow;
@@ -52,13 +54,16 @@ pub(crate) use self::session::ContactsWindow;
 pub(crate) use self::session::Content;
 pub(crate) use self::session::EventRow;
 pub(crate) use self::session::ForwardWindow;
+#[cfg(feature = "qa")]
 pub(crate) use self::session::MediaKind;
 pub(crate) use self::session::MediaPicture;
 pub(crate) use self::session::MediaViewerWindow;
 pub(crate) use self::session::message_row_audio_format_duration;
+#[cfg(feature = "qa")]
 pub(crate) use self::session::InlineThread;
 pub(crate) use self::session::LinkPreview;
 pub(crate) use self::session::MessageAlbum;
+#[cfg(feature = "qa")]
 pub(crate) use self::session::QaThreadReply;
 pub(crate) use self::session::MessageAudio;
 pub(crate) use self::session::MessageBase;

@@ -495,6 +495,7 @@ impl PreferencesWindow {
         self.imp().navigation_view.pop()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn set_appearance_subtab(&self, name: &str) {
         let imp = self.imp();
         let target_btn = match name {
@@ -959,7 +960,7 @@ impl PreferencesWindow {
         self.setup_switch_row(&imp.call_ns_row, "call-noise-suppression", true);
         self.setup_switch_row(&imp.call_agc_row, "call-auto-gain", true);
         self.setup_switch_row(&imp.autoplay_videos_row, "autoplay-videos", true);
-        self.setup_switch_row(&imp.hw_video_decode_row, crate::hw_accel::SETTING_KEY, true);
+        self.setup_switch_row(&imp.hw_video_decode_row, crate::hw_accel::SETTING_KEY, false);
         imp.hw_video_decode_row.connect_active_notify(|row| {
             crate::hw_accel::apply(row.is_active());
         });
@@ -1309,6 +1310,7 @@ impl PreferencesWindow {
         imp.incoming_color_row.set_visible(is_custom);
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_click_accent_swatch(&self, index: usize) -> bool {
         let mut child = self.imp().accent_swatches_box.first_child();
         let mut i = 0usize;
@@ -1325,6 +1327,7 @@ impl PreferencesWindow {
         false
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_selected_accent_index(&self) -> u32 {
         self.imp().accent_preset_row.selected()
     }

@@ -185,6 +185,7 @@ impl ContactsWindow {
     }
 
     /// The contacts the picker shows, once `getContacts` answered (QA).
+    #[cfg(feature = "qa")]
     pub(crate) fn loaded_contacts(&self) -> Option<gio::ListStore> {
         self.imp().contacts.borrow().clone()
     }

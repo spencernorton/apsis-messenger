@@ -460,6 +460,7 @@ impl ChatHistoryRow {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_swipe_offset(&self) -> f64 {
         self.imp().swipe.get()
     }

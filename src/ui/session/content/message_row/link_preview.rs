@@ -280,6 +280,7 @@ impl LinkPreview {
     }
 
     /// Headless QA / preview constructor with a local `gdk::Texture` cover image.
+    #[cfg(feature = "qa")]
     pub(crate) fn new_qa_preview(
         url: &str,
         site_name: &str,

@@ -1,9 +1,12 @@
 use std::cell::Cell;
 use std::cell::RefCell;
+#[cfg(feature = "qa")]
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::collections::HashSet;
+#[cfg(feature = "qa")]
 use std::hash::Hash;
+#[cfg(feature = "qa")]
 use std::hash::Hasher;
 
 use adw::prelude::*;
@@ -36,6 +39,7 @@ fn sender_color_class(key: u64) -> &'static str {
     SENDER_COLOR_CLASSES[(key as usize) % SENDER_COLOR_CLASSES.len()]
 }
 
+#[cfg(feature = "qa")]
 fn hash_str(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
@@ -110,6 +114,7 @@ struct ThreadTarget {
 }
 
 #[derive(Clone, Debug)]
+#[cfg(feature = "qa")]
 pub(crate) struct QaThreadReply {
     pub(crate) sender_name: String,
     pub(crate) body: String,
@@ -214,6 +219,7 @@ impl InlineThread {
     }
 
     /// Builds a self-contained QA preview widget (collapsed or expanded) without a live TDLib session.
+    #[cfg(feature = "qa")]
     pub(crate) fn new_qa_preview(
         replier_initials: &[&str],
         replies: &[QaThreadReply],
@@ -1124,6 +1130,7 @@ fn populate_model_avatars(box_: &gtk::Box, items: &[glib::Object]) {
     box_.set_visible(!items.is_empty());
 }
 
+#[cfg(feature = "qa")]
 fn populate_qa_avatars(box_: &gtk::Box, names: &[&str]) {
     clear_box(box_);
     for (idx, name) in names.iter().take(3).enumerate() {

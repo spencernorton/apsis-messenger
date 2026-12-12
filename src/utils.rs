@@ -42,6 +42,7 @@ pub(crate) fn qa_ignore_window_focus() -> bool {
     QA_IGNORE_WINDOW_FOCUS.load(Ordering::Relaxed)
 }
 
+#[cfg(feature = "qa")]
 pub(crate) fn set_qa_ignore_window_focus(ignore: bool) {
     QA_IGNORE_WINDOW_FOCUS.store(ignore, Ordering::Relaxed);
 }
@@ -2118,6 +2119,7 @@ pub(crate) fn new_audible_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
 
 /// QA seam: returns the `playbin` captured by the most recent `new_silent_media_file`
 /// or `new_audible_media_file` call.
+#[cfg(feature = "qa")]
 pub(crate) fn qa_last_media_playbin() -> Option<gst::Element> {
     MEDIA_CREATE_STATE
         .lock()

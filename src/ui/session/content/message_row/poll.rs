@@ -1026,6 +1026,7 @@ pub(crate) fn build_poll_voters_sandbox_window(parent: Option<&gtk::Window>) -> 
 }
 
 impl MessagePoll {
+    #[cfg(feature = "qa")]
     pub(crate) fn build_poll_voters_sandbox_window(parent: Option<&gtk::Window>) -> adw::Window {
         build_poll_voters_sandbox_window(parent)
     }

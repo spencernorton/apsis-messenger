@@ -91,6 +91,17 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.29.0" date="2026-12-11">
+      <description>
+        <p>Efficiency release: less memory and GPU memory, and a smaller release binary.</p>
+        <ul>
+          <li>Hardware video decoding is off by default; turn it on in Preferences for long, high-resolution videos.</li>
+          <li>Animated stickers keep fewer rendered frames, and none while they are off screen.</li>
+          <li>Freed memory goes back to the system, also while the window is hidden.</li>
+          <li>Less work per Telegram update and fewer proxy wake-ups.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.28.2" date="2026-12-07">
       <description>
         <p>Official release builds now include registered Apsis Messenger Telegram API credentials for immediate sign-in, while preserving local api.env overrides.</p>

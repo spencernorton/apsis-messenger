@@ -113,6 +113,7 @@ pub(crate) struct NetworkImpairment {
 }
 
 impl NetworkImpairment {
+    #[cfg(any(test, feature = "qa"))]
     pub(crate) fn degraded_mobile() -> Self {
         Self {
             drop_probability: 0.05,
@@ -130,7 +131,9 @@ pub(crate) struct CallStatsSnapshot {
     pub(crate) bitrate_kbps: Option<u32>,
     /// Depth of the receive (jitter) buffer currently applied.
     pub(crate) playout_ms: u32,
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     pub(crate) audio_target_kbps: u32,
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     pub(crate) video_target_kbps: u32,
     pub(crate) audio_codec: String,
     pub(crate) video_codec: String,
@@ -3194,6 +3197,7 @@ impl CallEngine {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = video_device;
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn active_video_codec_info(&self) -> (String, bool) {
         self.inner
             .active_video_codec
@@ -3470,6 +3474,7 @@ impl CallEngine {
     /// The delay this engine adds between receiving media and playing it
     /// (receive buffer, decoder and speaker buffering), as the pipeline
     /// configured it.
+    #[cfg(feature = "qa")]
     pub(crate) fn playout_latency_ms(&self) -> Option<u64> {
         let mut query = gst::query::Latency::new();
         self.inner
@@ -3482,6 +3487,7 @@ impl CallEngine {
     /// 80 ms (`SPEAKER_BUFFER_US`), which leaves the echo reference 40 ms more
     /// time than it has on hardware; a lead 40 ms longer takes that back. Without
     /// it a mix that waits for a silent speaker is still in time in the lab.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_copy_hardware_margin(&self) {
         self.inner.aec_ref_lead_ms.fetch_add(40, Ordering::Relaxed);
     }
@@ -3489,6 +3495,7 @@ impl CallEngine {
     /// QA only: the video streams this end really sends that the answer `peer`
     /// last gave its `webrtcbin` does not name. An official receiver reads
     /// video by SSRC alone, so it would show none of them.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_video_unknown_to(&self, peer: &CallEngine) -> Vec<u32> {
         let told = peer
             .inner
@@ -3516,6 +3523,7 @@ impl CallEngine {
     /// QA only: a second speaker that talks for a moment and then stays connected
     /// and silent, as most members of a group call are most of the time. Its
     /// stream joins the echo reference mix and then delivers nothing.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_add_idle_speaker(&self) -> Result<(), String> {
         let source = gst::ElementFactory::make("audiotestsrc")
             .name("call-qa-idle-src")
@@ -3540,6 +3548,7 @@ impl CallEngine {
     }
 
     /// For leak checks: a stopped and dropped engine must free its pipeline.
+    #[cfg(feature = "qa")]
     pub(crate) fn pipeline_weak(&self) -> glib::WeakRef<gst::Pipeline> {
         self.inner.pipeline.downgrade()
     }

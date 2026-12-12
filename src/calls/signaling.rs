@@ -491,6 +491,7 @@ fn ipv4_is_usable_remote(v4: &std::net::Ipv4Addr) -> bool {
 static KEEP_LOCAL_CANDIDATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Keeps candidates on loopback and link-local addresses (lab and demo calls only).
+#[cfg(feature = "qa")]
 pub(crate) fn keep_local_candidates_for_lab() {
     KEEP_LOCAL_CANDIDATES.store(true, std::sync::atomic::Ordering::Relaxed);
 }

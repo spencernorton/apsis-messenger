@@ -1,6 +1,6 @@
 [package]
 name = "apsis-messenger"
-version = "0.28.2"
+version = "0.29.0"
 license = "GPL-3.0-or-later"
 authors = ["Spencer Norton", "Marco Melorio", "Marcus Behrendt"]
 edition = "2021"
@@ -38,6 +38,11 @@ shumate = { version = "0.6", package = "libshumate" }
 tdlib = { package = "tdlib-rs", path = "vendor/tdlib-rs", features = ["pkg-config"] }
 thiserror = "1"
 webkit6 = "0.4"
+
+[features]
+# QA sandbox, showcase screenshots and their test hooks. Off in release packages;
+# build with `meson -Dqa=true` or `cargo build --features qa` to run scripts/qa-*.sh.
+qa = []
 
 [profile.release]
 opt-level = "z"

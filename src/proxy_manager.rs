@@ -3,18 +3,30 @@
 //!
 //! Passwords and MTProto secrets are never logged here.
 
+#[cfg(any(test, feature = "qa"))]
 use std::io::Read;
+#[cfg(any(test, feature = "qa"))]
 use std::io::Write;
+#[cfg(any(test, feature = "qa"))]
 use std::net::Shutdown;
+#[cfg(any(test, feature = "qa"))]
 use std::net::SocketAddr;
+#[cfg(any(test, feature = "qa"))]
 use std::net::TcpListener;
+#[cfg(any(test, feature = "qa"))]
 use std::net::TcpStream;
+#[cfg(any(test, feature = "qa"))]
 use std::net::ToSocketAddrs;
+#[cfg(any(test, feature = "qa"))]
 use std::sync::atomic::AtomicBool;
+#[cfg(any(test, feature = "qa"))]
 use std::sync::atomic::Ordering;
+#[cfg(any(test, feature = "qa"))]
 use std::sync::Arc;
+#[cfg(any(test, feature = "qa"))]
 use std::time::Duration;
 
+#[cfg(any(test, feature = "qa"))]
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::engine::general_purpose::URL_SAFE as BASE64_URL_SAFE;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD;
@@ -166,6 +178,7 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 /// Environment variables inspected by [`detect_system_env_proxy`], in order.
+#[cfg(any(test, feature = "qa"))]
 const ENV_PROXY_VARS: &[&str] = &[
     "ALL_PROXY",
     "all_proxy",
@@ -179,6 +192,7 @@ const ENV_PROXY_VARS: &[&str] = &[
 ///
 /// Returns the variable name together with the parsed proxy. The raw value
 /// (which may embed a password) is never logged.
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn detect_system_env_proxy() -> Option<(String, ParsedProxyLink)> {
     for name in ENV_PROXY_VARS {
         let Ok(value) = std::env::var(name) else {
@@ -286,9 +300,13 @@ pub(crate) async fn add_proxy(
 // Embedded live loopback proxy verification harness
 // ---------------------------------------------------------------------------
 
+#[cfg(any(test, feature = "qa"))]
 const SELF_TEST_USER: &str = "qa_user";
+#[cfg(any(test, feature = "qa"))]
 const SELF_TEST_PASS: &str = "qa_pass";
+#[cfg(any(test, feature = "qa"))]
 const SELF_TEST_PAYLOAD: &[u8] = b"messenger-proxy-self-test-payload";
+#[cfg(any(test, feature = "qa"))]
 const SELF_TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Run a live, fully loopback proxy protocol verification.
@@ -298,6 +316,7 @@ const SELF_TEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// handshakes through them. Also exercises the env/URL proxy parser and the
 /// MTProto secret validator. Every server thread is shut down and joined
 /// before this returns.
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn run_local_proxy_self_test() -> serde_json::Value {
     let env_proxy_parser_ok = self_test_env_parser_ok();
     let mtproto_validator_ok = self_test_mtproto_validator_ok();
@@ -374,6 +393,7 @@ pub(crate) fn run_local_proxy_self_test() -> serde_json::Value {
     })
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn self_test_env_parser_ok() -> bool {
     // Never mutate the real process environment here (cargo tests run in
     // parallel); validate the parser detect_system_env_proxy feeds on.
@@ -418,6 +438,7 @@ fn self_test_env_parser_ok() -> bool {
     socks_auth_ok && http_ok && ipv6_ok && percent_ok && telegram_ok
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn self_test_mtproto_validator_ok() -> bool {
     let hex32 = "0123456789abcdef".repeat(2);
     let dd = format!("dd{hex32}");
@@ -436,6 +457,7 @@ fn self_test_mtproto_validator_ok() -> bool {
         && validate_mtproto_secret(&"ab".repeat(17)).is_err()
 }
 
+#[cfg(any(test, feature = "qa"))]
 type LoopbackServer = (
     SocketAddr,
     Arc<AtomicBool>,
@@ -444,6 +466,7 @@ type LoopbackServer = (
 
 /// Bind an ephemeral loopback listener and serve connections sequentially
 /// on a background thread until `stop` is set (polled every few ms).
+#[cfg(any(test, feature = "qa"))]
 fn spawn_loopback_server(
     handler: fn(TcpStream),
 ) -> Option<LoopbackServer> {
@@ -466,6 +489,7 @@ fn spawn_loopback_server(
     Some((addr, stop, handle))
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn configure_self_test_stream(stream: &TcpStream) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(SELF_TEST_TIMEOUT));
@@ -473,6 +497,7 @@ fn configure_self_test_stream(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn connect_self_test_target(host: &str, port: u16) -> Option<TcpStream> {
     let addr = (host, port).to_socket_addrs().ok()?.next()?;
     let stream = TcpStream::connect_timeout(&addr, SELF_TEST_TIMEOUT).ok()?;
@@ -482,6 +507,7 @@ fn connect_self_test_target(host: &str, port: u16) -> Option<TcpStream> {
 
 /// Relay in request/response steps (enough for the echo roundtrips and
 /// deadlock-free for the small fixed payload used here).
+#[cfg(any(test, feature = "qa"))]
 fn relay_self_test_streams(client: &mut TcpStream, target: &mut TcpStream, initial: &[u8]) {
     if !initial.is_empty() && target.write_all(initial).is_err() {
         return;
@@ -509,6 +535,7 @@ fn relay_self_test_streams(client: &mut TcpStream, target: &mut TcpStream, initi
     let _ = target.shutdown(Shutdown::Both);
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn handle_echo_conn(mut stream: TcpStream) {
     configure_self_test_stream(&stream);
     let mut buffer = [0_u8; 4096];
@@ -528,6 +555,7 @@ fn handle_echo_conn(mut stream: TcpStream) {
 /// Minimal but real RFC 1928 SOCKS5 + RFC 1929 username/password server.
 /// Username/password is preferred when offered; No-Auth is honored when it
 /// is the only method offered. CONNECT relays to the requested target.
+#[cfg(any(test, feature = "qa"))]
 fn handle_socks5_conn(mut stream: TcpStream) {
     configure_self_test_stream(&stream);
 
@@ -636,6 +664,7 @@ fn handle_socks5_conn(mut stream: TcpStream) {
     }
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn socks5_connect(
     proxy: SocketAddr,
     target: SocketAddr,
@@ -720,6 +749,7 @@ fn socks5_connect(
     Ok(stream)
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn socks5_roundtrip(
     proxy: SocketAddr,
     target: SocketAddr,
@@ -737,6 +767,7 @@ fn socks5_roundtrip(
     Ok(echoed == SELF_TEST_PAYLOAD)
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
@@ -747,6 +778,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Minimal but real HTTP CONNECT proxy with Basic proxy authentication.
+#[cfg(any(test, feature = "qa"))]
 fn handle_http_conn(mut stream: TcpStream) {
     configure_self_test_stream(&stream);
 
@@ -816,6 +848,7 @@ fn handle_http_conn(mut stream: TcpStream) {
     relay_self_test_streams(&mut stream, &mut target, &initial);
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn parse_connect_destination(destination: &str) -> Option<(String, u16)> {
     if let Some(after_bracket) = destination.strip_prefix('[') {
         let (host, suffix) = after_bracket.split_once(']')?;
@@ -826,6 +859,7 @@ fn parse_connect_destination(destination: &str) -> Option<(String, u16)> {
     Some((host.to_string(), port.parse().ok()?))
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn http_connect(
     proxy: SocketAddr,
     target: SocketAddr,
@@ -877,6 +911,7 @@ fn http_connect(
     Ok(stream)
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn http_roundtrip(
     proxy: SocketAddr,
     target: SocketAddr,

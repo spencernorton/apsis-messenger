@@ -61,6 +61,7 @@ pub(crate) use self::chat_history_item::ChatHistoryItem;
 pub(crate) use self::chat_history_item::ChatHistoryItemType;
 pub(crate) use self::chat_history_model::ChatHistoryError;
 pub(crate) use self::chat_history_model::ChatHistoryModel;
+#[cfg(feature = "qa")]
 pub(crate) use self::chat_history_model::HISTORY_PAGE_REQUESTS;
 pub(crate) use self::chat_history_model::LocalReplySummary;
 pub(crate) use self::chat_history_model::message_in_thread;
