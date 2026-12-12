@@ -1800,8 +1800,9 @@ fn connect_status_is_ok(status_line: &str) -> bool {
     (version == "HTTP/1.1" || version == "HTTP/1.0") && code == "200"
 }
 
-/// How often a blocked relay wakes up to look at the stop flag and the idle clock.
-const RELAY_TICK_MS: i32 = 1000;
+/// How often a blocked relay wakes up to look at the idle clock. Stopping does not wait for
+/// it: `ProxyBridge::stop` shuts every client socket, which wakes `poll` at once.
+const RELAY_TICK_MS: i32 = 10_000;
 /// A relayed connection with no bytes in either direction for this long is dropped.
 const RELAY_IDLE_LIMIT: Duration = Duration::from_secs(600);
 /// Once one side has closed, the other side gets this long to finish.
@@ -1880,7 +1881,7 @@ impl RelayClock {
     }
 }
 
-/// Blocks (in one-second ticks) until `sock` has data to read. `false` when the bridge
+/// Blocks (in `RELAY_TICK_MS` ticks) until `sock` has data to read. `false` when the bridge
 /// stopped or the connection has been idle for too long.
 fn wait_for_data(sock: &TcpStream, clock: &RelayClock, stop: &AtomicBool) -> bool {
     loop {
@@ -2148,6 +2149,7 @@ pub(crate) fn is_kill_switch_enabled() -> bool {
 }
 
 /// Test/sandbox helper to override Kill-Switch state without touching user GSettings.
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn set_kill_switch_override(val: Option<bool>) {
     if let Ok(mut guard) = global_state().write() {
         guard.kill_switch_override = val;
@@ -2243,6 +2245,7 @@ pub(crate) fn sync_active_tdlib_proxy(proxy: Option<&tdlib::types::AddedProxy>) 
 }
 
 /// Activates an encrypted local bridge as the unified egress proxy for TDLib, Mini Apps, and GIFs.
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn activate_bridge_transport(
     transport: BridgeTransport,
 ) -> Result<Arc<LocalBridgeHandle>, String> {
@@ -2560,6 +2563,7 @@ pub(crate) struct PoolCandidate {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PoolProbeResult {
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     pub id: String,
     pub rtt_ms: Option<u32>,
 }
@@ -2596,9 +2600,11 @@ pub(crate) fn probe_pool_candidates(
 /// A loopback port nothing listens on, for the failover checks. Binding port 1
 /// needs root, so no other test can take it; a port that was bound and dropped
 /// was now and then handed to a parallel test, which made the "dead" proxy answer.
+#[cfg(any(test, feature = "qa"))]
 const DEAD_TEST_PORT: u16 = 1;
 
 /// Selects the lowest-latency healthy candidate, failing over automatically if `current_id` is down.
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn select_failover_candidate(
     candidates: &[PoolCandidate],
     current_id: Option<&str>,
@@ -2618,6 +2624,7 @@ pub(crate) fn select_failover_candidate(
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
+#[cfg(any(test, feature = "qa"))]
 pub(crate) struct SidecarStatus {
     pub tor_binary: bool,
     pub tor_socks_port: Option<u16>,
@@ -2629,7 +2636,9 @@ pub(crate) struct SidecarStatus {
     pub tailscale_summary: String,
 }
 
+#[cfg(any(test, feature = "qa"))]
 impl SidecarStatus {
+    #[cfg(any(test, feature = "qa"))]
     pub(crate) fn summary_line(&self) -> String {
         let ssh = if self.ssh_binary { "ssh:OK" } else { "ssh:absent" };
         let tor = match (self.tor_binary, self.tor_socks_port) {
@@ -2653,10 +2662,12 @@ impl SidecarStatus {
     }
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn binary_exists(name: &str) -> bool {
     crate::tor_sidecar::find_executable(name).is_some()
 }
 
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn probe_optional_sidecars() -> SidecarStatus {
     let tor_binary = crate::tor_sidecar::find_tor_binary().is_some();
     let tor_transports = [
@@ -2843,6 +2854,7 @@ pub(crate) fn delete_bridge_profile(id: &str) -> Result<Vec<BridgeProfile>, Stri
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
+#[cfg(any(test, feature = "qa"))]
 pub(crate) struct AdvancedProxyTestReport {
     pub socks5_tls_pinned_ok: bool,
     pub socks5_tls_pin_mismatch_rejected: bool,
@@ -2854,11 +2866,15 @@ pub(crate) struct AdvancedProxyTestReport {
     pub failover_switched_ok: bool,
     pub kill_switch_blocked_direct: bool,
     pub curl_stanza_proxied_ok: bool,
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     pub tls_roundtrip_ms: f64,
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     pub ss_roundtrip_ms: f64,
 }
 
+#[cfg(any(test, feature = "qa"))]
 impl AdvancedProxyTestReport {
+    #[cfg(any(test, feature = "qa"))]
     pub(crate) fn all_passed(&self) -> bool {
         self.socks5_tls_pinned_ok
             && self.socks5_tls_pin_mismatch_rejected
@@ -2873,6 +2889,7 @@ impl AdvancedProxyTestReport {
     }
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn generate_ephemeral_tls_identity() -> Result<(Vec<u8>, Vec<u8>, [u8; 32]), String> {
     let tmp = utils::PrivateTempDir::with_prefix("pp-tls-qa")?;
     let cert_der_path = tmp.path().join("cert.der");
@@ -2932,6 +2949,7 @@ fn generate_ephemeral_tls_identity() -> Result<(Vec<u8>, Vec<u8>, [u8; 32]), Str
     Ok((cert_der, key_der, spki_pin))
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn spawn_echo_server() -> Result<(SocketAddr, Arc<AtomicBool>), String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
@@ -2961,6 +2979,7 @@ fn spawn_echo_server() -> Result<(SocketAddr, Arc<AtomicBool>), String> {
     Ok((addr, stop))
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn spawn_tls_upstream_proxy(
     cert_der: Vec<u8>,
     key_der: Vec<u8>,
@@ -3102,6 +3121,7 @@ fn spawn_tls_upstream_proxy(
     Ok((addr, stop))
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn pump_tls_server(
     mut tls: StreamOwned<rustls::ServerConnection, TcpStream>,
     target: &mut TcpStream,
@@ -3154,6 +3174,7 @@ fn pump_tls_server(
     Ok(())
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn spawn_shadowsocks_loopback_server(
     cipher: ShadowsocksCipher,
     password: &str,
@@ -3255,6 +3276,7 @@ fn spawn_shadowsocks_loopback_server(
     Ok((addr, stop))
 }
 
+#[cfg(any(test, feature = "qa"))]
 fn roundtrip_through_local_bridge(
     bridge: &LocalBridgeHandle,
     user: &str,
@@ -3282,6 +3304,7 @@ fn roundtrip_through_local_bridge(
 }
 
 /// Executes the full live loopback encrypted proxy verification suite (safe, zero external network).
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn run_advanced_proxy_self_test() -> Result<AdvancedProxyTestReport, String> {
     let (echo_addr, echo_stop) = spawn_echo_server()?;
     let (cert_der, key_der, spki_pin) = generate_ephemeral_tls_identity()?;
@@ -3706,8 +3729,10 @@ mod tests {
         let relay_addr = relay_listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_relay = stop.clone();
+        let (client_tx, client_rx) = std::sync::mpsc::channel();
         let relay = thread::spawn(move || {
             let (client, _) = relay_listener.accept().unwrap();
+            client_tx.send(client.try_clone().unwrap()).unwrap();
             let upstream = TcpStream::connect(echo_addr).unwrap();
             relay_two_tcp(client, upstream, &stop_relay).unwrap();
         });
@@ -3717,9 +3742,11 @@ mod tests {
         let mut got = [0u8; 4];
         app.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"ping");
-        // Idle but open: the relay must keep waiting, then end when the bridge stops.
+        // Idle but open: the relay must keep waiting, then end when the bridge stops
+        // (as `ProxyBridge::stop` does: the flag, then the registered client socket).
         thread::sleep(Duration::from_millis(1200));
         stop.store(true, Ordering::SeqCst);
+        let _ = client_rx.recv().unwrap().shutdown(Shutdown::Both);
         let t0 = Instant::now();
         relay.join().unwrap();
         assert!(t0.elapsed() < Duration::from_secs(4));

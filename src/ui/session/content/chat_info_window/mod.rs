@@ -1190,6 +1190,7 @@ pub(super) fn append_join_request_row(
     list.append(&row);
 }
 
+#[cfg(feature = "qa")]
 pub(super) fn show_demo_qr_dialog(parent: &gtk::Window, url: &str, _toast_overlay: &adw::ToastOverlay) {
     ui::helpers::show_qr_modal(Some(parent), &gettext("Invite Link QR Code"), url, "invite_qr.png");
 }

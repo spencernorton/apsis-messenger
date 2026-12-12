@@ -21,12 +21,9 @@ use std::time::Instant;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::glib::translate::IntoGlib;
 use gtk::prelude::*;
-
-use crate::config;
 
 /// GSettings key behind Preferences → Hardware-Accelerated Video Decoding.
 pub(crate) const SETTING_KEY: &str = "hw-video-decode";
@@ -123,12 +120,9 @@ pub(crate) fn autoplug_order(a: (i32, &str), b: (i32, &str)) -> std::cmp::Orderi
     b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
 }
 
-/// The user's switch; on when the key (or the whole schema) is not installed.
+/// The user's switch; off when the key (or the whole schema) is not installed, like its default.
 pub(crate) fn setting_enabled() -> bool {
-    let schema_installed = gio::SettingsSchemaSource::default()
-        .and_then(|source| source.lookup(config::APP_ID, true))
-        .is_some();
-    !schema_installed || crate::utils::setting_bool(SETTING_KEY, true)
+    crate::utils::setting_bool(SETTING_KEY, false)
 }
 
 #[link(name = "epoxy")]

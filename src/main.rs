@@ -28,8 +28,11 @@ mod proxy_links;
 mod proxy_bridge;
 mod proxy_manager;
 mod secret_chat;
+#[cfg(feature = "qa")]
 mod qa_chat;
+#[cfg(feature = "qa")]
 mod qa_profile;
+#[cfg(feature = "qa")]
 mod qa_sandbox;
 mod sticker_sets;
 mod snippets;
@@ -63,6 +66,10 @@ pub(crate) static APPLICATION_OPTS: OnceLock<ApplicationOptions> = OnceLock::new
 pub(crate) static TEMP_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 fn main() -> ! {
+    // Two malloc arenas instead of up to eight per core: the app's 60-odd mostly idle threads
+    // otherwise each keep freed memory in an arena of their own. Before any thread starts.
+    // SAFETY: mallopt only changes allocator tuning; no other thread exists yet.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
     // First, while no other thread exists: remove_var races with getenv elsewhere.
     let env_api = (take_env("TG_API_ID"), take_env("TG_API_HASH"));
     // Still single-threaded: setlocale reads the environment unsynchronized.
@@ -171,6 +178,7 @@ fn main() -> ! {
                 }
             }
 
+            #[cfg(feature = "qa")]
             if let Ok(Some(qa_dir)) = dict.lookup::<String>("qa-sandbox") {
                 application_opts.qa_sandbox_dir = Some(PathBuf::from(qa_dir));
                 app.set_flags(app.flags() | gio::ApplicationFlags::NON_UNIQUE);
@@ -191,6 +199,7 @@ fn main() -> ! {
                 }
             }
 
+            #[cfg(feature = "qa")]
             if let Ok(Some(showcase_dir)) = dict.lookup::<String>("showcase-screenshots") {
                 application_opts.showcase_dir = Some(PathBuf::from(showcase_dir));
                 app.set_flags(app.flags() | gio::ApplicationFlags::NON_UNIQUE);
@@ -366,6 +375,7 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         None,
     );
 
+    #[cfg(feature = "qa")]
     app.add_main_option(
         "qa-sandbox",
         glib::Char::from(0),
@@ -375,6 +385,7 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         Some("DIR"),
     );
 
+    #[cfg(feature = "qa")]
     app.add_main_option(
         "showcase-screenshots",
         glib::Char::from(0),
@@ -517,6 +528,7 @@ mod tests {
 /// marker the probe script writes, and not the live data directory under any spelling
 /// (`..`, symlinks): compared by canonical path against the live directory of both the
 /// current `HOME` and the account's home in the password database.
+#[cfg(feature = "qa")]
 fn qa_snapshot_dir(snapshot: &std::path::Path) -> Result<PathBuf, String> {
     let mut live_dirs = vec![
         glib::user_data_dir().join("apsis-messenger"),
@@ -528,6 +540,7 @@ fn qa_snapshot_dir(snapshot: &std::path::Path) -> Result<PathBuf, String> {
     check_qa_snapshot(snapshot, &live_dirs)
 }
 
+#[cfg(feature = "qa")]
 fn check_qa_snapshot(snapshot: &std::path::Path, live_dirs: &[PathBuf]) -> Result<PathBuf, String> {
     let canonical = std::fs::canonicalize(snapshot).map_err(|e| format!("{}: {e}", snapshot.display()))?;
     if !canonical.join("APSIS_QA_SNAPSHOT").is_file() {
@@ -553,6 +566,7 @@ fn check_qa_snapshot(snapshot: &std::path::Path, live_dirs: &[PathBuf]) -> Resul
 
 /// The first symbolic link under `dir`, or an error for anything that cannot be read
 /// (an unreadable directory could hide a link to live data).
+#[cfg(feature = "qa")]
 fn first_symlink(dir: &std::path::Path, depth: u32) -> std::io::Result<Option<PathBuf>> {
     if depth > 8 {
         return Err(std::io::Error::other(format!("{} is nested too deeply", dir.display())));
@@ -573,6 +587,7 @@ fn first_symlink(dir: &std::path::Path, depth: u32) -> std::io::Result<Option<Pa
 }
 
 /// The account's home directory from the password database (HOME may be a sandbox's).
+#[cfg(feature = "qa")]
 fn passwd_home() -> Option<PathBuf> {
     let uid = std::fs::metadata("/proc/self").ok().map(|m| std::os::unix::fs::MetadataExt::uid(&m))?;
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
@@ -582,7 +597,7 @@ fn passwd_home() -> Option<PathBuf> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "qa"))]
 mod qa_snapshot_tests {
     use super::check_qa_snapshot;
     use std::path::PathBuf;

@@ -808,31 +808,37 @@ impl MessageVideo {
     /// software decoding (+240 with NVDEC), so four.
     pub(crate) const MAX_LIVE_INLINE: usize = 4;
 
+    #[cfg(feature = "qa")]
     pub(crate) fn live_inline_players() -> usize {
         LIVE_INLINE.with(Cell::get)
     }
 
     /// QA seam: shows `video`, whose file is already local, as if its download had just
     /// finished; it then plays under the normal in-view rules.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_play_local(&self, video: &tdlib::types::Video) {
         self.show_video(video);
         self.check_view();
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_media(&self) -> Option<gtk::MediaFile> {
         self.imp().media_file.borrow().clone()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_picture(&self) -> Option<gdk::Paintable> {
         self.imp().picture.paintable()
     }
 
     /// Whether the row still has a file to play.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_will_play(&self) -> bool {
         self.imp().inline_file.borrow().is_some()
     }
 
     /// QA seam: a new player at once, as when the start delay ends.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_restart(&self) {
         self.clear_media();
         self.start_inline();

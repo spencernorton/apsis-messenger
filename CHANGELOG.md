@@ -2,6 +2,17 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.29.0 — 2026-12-11
+
+Efficiency release: less memory and GPU memory, and less code in release builds.
+
+- **Hardware video decoding is off by default.** A GPU decoder holds GPU memory for as long as any video, GIF or video sticker plays: about 200 MiB of NVIDIA memory and 40 MB of RAM for one 326 px GIF, against none for software decoding. Chat media is small enough to decode cheaply on the CPU. Turn it on in Preferences › Hardware-Accelerated Video Decoding for long, high-resolution videos; `--doctor` now reports software decoding as OK.
+- **Animated stickers use less memory.** Rendered Lottie frames are cached only when at least half the animation fits in the 8 MiB per-sticker budget (a large sticker held the whole budget to skip a few frames per loop), and a sticker that leaves the screen (scrolled away, picker closed, window hidden) drops its cache.
+- **Freed memory goes back to the system.** The allocator keeps two arenas instead of up to eight per CPU core, and while the window is hidden the app returns freed memory every five minutes instead of once (a `--background` start that never showed the window did not return it at all).
+- **Less work per Telegram update.** Updates are parsed straight into their types, without an intermediate JSON tree.
+- **Fewer proxy wake-ups.** A relayed proxy connection checks its idle limits every 10 s instead of every second; stopping the proxy still closes its connections at once.
+- **Less code in release builds.** The QA sandbox, showcase screenshots, proxy self-tests and their test hooks build only with the `qa` feature (`meson -Dqa=true` or `cargo build --features qa`), so `--qa-sandbox` and `--showcase-screenshots` are no longer in release packages.
+
 ## 0.28.2 — 2026-12-07
 
 Official release builds now include registered Apsis Messenger Telegram API credentials:

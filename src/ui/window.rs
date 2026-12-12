@@ -67,6 +67,8 @@ fn auto_lock_due(idle_micros: i64, auto_lock_minutes: i64) -> bool {
 
 /// How long the window stays hidden before freed memory is returned to the system.
 const HIDDEN_TRIM_DELAY_SECS: u32 = 30;
+/// Interval of further trims while the window stays hidden.
+const HIDDEN_TRIM_REPEAT_SECS: u32 = 300;
 
 /// Activity this soon after the previous one only refreshes the activity time.
 const ACTIVITY_COALESCE_MICROS: i64 = 1_000_000;
@@ -191,7 +193,9 @@ mod imp {
             } else {
                 obj.set_hide_on_close(true);
             }
-            obj.connect_visible_notify(|obj| obj.trim_when_hidden());
+            obj.connect_visible_notify(|obj| obj.trim_when_hidden(HIDDEN_TRIM_DELAY_SECS));
+            // A `--background` start never shows the window, so no visibility change starts it.
+            obj.trim_when_hidden(HIDDEN_TRIM_DELAY_SECS);
 
             let client_manager = obj.client_manager_view().client_manager();
             client_manager.connect_update_notification_group(
@@ -602,6 +606,7 @@ impl Window {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_try_unlock_with(&self, passcode: &str) {
         self.imp().lock_entry_row.set_text(passcode);
         self.attempt_unlock();
@@ -707,7 +712,8 @@ impl Window {
     /// Once the window has stayed hidden for a while (running in the background), returns
     /// the memory its chats and pictures freed to the system. The allocator keeps freed
     /// pages for reuse; nothing in use is touched, and showing the window cancels it.
-    fn trim_when_hidden(&self) {
+    /// Repeats while hidden: TDLib and the network threads keep allocating in the background.
+    fn trim_when_hidden(&self, delay_secs: u32) {
         if let Some(source) = self.imp().trim_timer.take() {
             source.remove();
         }
@@ -715,7 +721,7 @@ impl Window {
             return;
         }
         let source = glib::timeout_add_seconds_local_once(
-            HIDDEN_TRIM_DELAY_SECS,
+            delay_secs,
             clone!(#[weak(rename_to = obj)] self, move || {
                 obj.imp().trim_timer.take();
                 if obj.is_visible() {
@@ -728,6 +734,7 @@ impl Window {
                         // SAFETY: malloc_trim only returns free heap pages to the kernel.
                         unsafe { libc::malloc_trim(0) };
                     });
+                obj.trim_when_hidden(HIDDEN_TRIM_REPEAT_SECS);
             }),
         );
         self.imp().trim_timer.replace(Some(source));
@@ -846,6 +853,7 @@ impl Window {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_held_uri(&self) -> Option<String> {
         self.imp().held_uri.borrow().clone()
     }
@@ -1117,6 +1125,7 @@ impl Window {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_show_api_setup(&self, show: bool) {
         self.imp()
             .main_stack

@@ -130,7 +130,9 @@ struct Widgets {
     fingerprint_label: gtk::Label,
     quality_label: gtk::Label,
     stats_detail_label: gtk::Label,
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     stats_popover: gtk::Popover,
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     devices_popover: gtk::Popover,
     remote_picture: gtk::Picture,
     local_picture: gtk::Picture,
@@ -1297,6 +1299,7 @@ impl CallWindow {
     }
 
 
+    #[cfg(feature = "qa")]
     pub(crate) fn new_sandbox_demo(
         parent: Option<&gtk::Window>,
         group_mode: bool,
@@ -1383,6 +1386,7 @@ impl CallWindow {
         obj
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_exercise_popovers(&self) {
         let w = self.widgets();
         w.stats_popover.popup();
@@ -1391,6 +1395,7 @@ impl CallWindow {
         w.devices_popover.popdown();
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn build_diagnostics_dsp_sandbox_window(
         parent: Option<&gtk::Window>,
         degraded_summary: &str,
@@ -1523,6 +1528,7 @@ impl CallWindow {
         win
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_exercise_controls(&self) -> (bool, bool, bool) {
         let w = self.widgets();
         w.mic_button.set_active(true);
@@ -1858,6 +1864,7 @@ impl CallWindow {
     }
 
     /// Starts the camera preview of an outgoing video call without TDLib, for the QA sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_ringing_video_call(parent: Option<&gtk::Window>) -> Self {
         let mut builder = glib::Object::builder::<Self>();
         if let Some(parent) = parent {
@@ -1887,6 +1894,7 @@ impl CallWindow {
     }
 
     /// What the QA sandbox reads of the self-view: (preview running, corner shown, frame size).
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_self_view(&self) -> (bool, bool, Option<(i32, i32)>) {
         let widgets = self.widgets();
         let size = widgets
@@ -1898,12 +1906,14 @@ impl CallWindow {
 
     /// Switches the camera button as the user would, for the QA sandbox; returns whether the
     /// call would now connect with the camera on.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_set_camera(&self, on: bool) -> bool {
         self.widgets().camera_button.set_active(on);
         self.imp().state.borrow().want_video
     }
 
     /// Ends the preview as connecting a call does, for the QA sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_hand_camera_over(&self) {
         self.imp().state.borrow_mut().engine_started = true;
         self.stop_camera_preview();

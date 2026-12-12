@@ -31,6 +31,7 @@ pub(crate) use self::contacts_window::Row as ContactRow;
 pub(crate) use self::content::can_forward_to_chat;
 pub(crate) use self::content::Background;
 pub(crate) use self::content::ChatActionBar;
+#[cfg(feature = "qa")]
 pub(crate) use self::content::MentionCandidate;
 pub(crate) use self::content::ChatHistory;
 pub(crate) use self::content::ChatHistoryRow;
@@ -38,13 +39,16 @@ pub(crate) use self::content::ChatInfoWindow;
 pub(crate) use self::content::Content;
 pub(crate) use self::content::EventRow;
 pub(crate) use self::content::ForwardWindow;
+#[cfg(feature = "qa")]
 pub(crate) use self::content::MediaKind;
 pub(crate) use self::content::MediaPicture;
 pub(crate) use self::content::MediaViewerWindow;
 pub(crate) use self::content::message_row_audio_format_duration;
+#[cfg(feature = "qa")]
 pub(crate) use self::content::InlineThread;
 pub(crate) use self::content::LinkPreview;
 pub(crate) use self::content::MessageAlbum;
+#[cfg(feature = "qa")]
 pub(crate) use self::content::QaThreadReply;
 pub(crate) use self::content::MessageAudio;
 pub(crate) use self::content::MessageBase;

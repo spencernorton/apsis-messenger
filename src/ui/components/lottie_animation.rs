@@ -29,7 +29,8 @@ const MAX_FRAME_RATE: f64 = 240.0;
 const MAX_FRAMES: f64 = 10_000.0;
 /// Largest rendered frame edge in device pixels.
 const MAX_RENDER_EDGE: i32 = 1024;
-/// Per-widget budget for cached frame textures.
+/// Per-widget budget for cached frame textures. An animation of which less than half fits is
+/// not cached: the full budget would save rendering only a few of its frames per loop.
 const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -373,6 +374,10 @@ mod imp {
                 id.remove();
             }
             self.last_tick_us.set(None);
+            // Hidden widgets (scrolled away, closed picker, window in the background) keep only
+            // the frame on screen; the cache refills on the next loop after mapping again.
+            self.cache.borrow_mut().clear();
+            self.cache_bytes.set(0);
             self.parent_unmap();
         }
 
@@ -570,6 +575,10 @@ impl LottieAnimation {
             imp.cache_size.set((width, height));
         }
         let bytes = width as usize * height as usize * 4;
+        let frames = imp.meta.get().map_or(usize::MAX, |m| m.frames);
+        if frames.saturating_mul(bytes) > 2 * MAX_CACHE_BYTES {
+            return;
+        }
         if imp.cache_bytes.get() + bytes <= MAX_CACHE_BYTES {
             if imp.cache.borrow_mut().insert(frame, texture.clone()).is_none() {
                 imp.cache_bytes.set(imp.cache_bytes.get() + bytes);

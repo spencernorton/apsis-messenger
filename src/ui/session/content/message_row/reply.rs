@@ -262,6 +262,7 @@ impl MessageReply {
 
     /// QA seam: builds a static preview reply card without TDLib to verify tinted quote
     /// styling, sender accent bar, and 32x32 thumbnail layout in the sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_preview(
         sender: &str,
         text: &str,
@@ -281,15 +282,18 @@ impl MessageReply {
         obj
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_has_thumbnail(&self) -> bool {
         self.imp().reply_thumb.is_visible() && self.imp().reply_thumb.paintable().is_some()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_thumb_size(&self) -> (i32, i32) {
         let thumb = &*self.imp().reply_thumb;
         (thumb.width(), thumb.height())
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_sender_color_class(&self) -> Option<String> {
         self.imp().sender_color_class.borrow().clone()
     }

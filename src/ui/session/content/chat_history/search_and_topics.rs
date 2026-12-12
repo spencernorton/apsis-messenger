@@ -556,11 +556,13 @@ impl ChatHistory {
     }
 
     /// The composer, for the QA sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_chat_action_bar(&self) -> ui::ChatActionBar {
         self.imp().chat_action_bar.get()
     }
 
     /// Shows the pinned-message bar with `text`, as a chat with a pinned message has it.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_show_pinned_banner(&self, text: &str) {
         let imp = self.imp();
         imp.pinned_message_label.set_label(text);
@@ -568,6 +570,7 @@ impl ChatHistory {
     }
 
     /// The topic list as the QA sandbox sees it.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_forum_topics_state(&self) -> serde_json::Value {
         let imp = self.imp();
         let mut listed = Vec::new();

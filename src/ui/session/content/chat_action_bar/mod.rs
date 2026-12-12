@@ -4,6 +4,7 @@ pub(crate) use self::bot_and_dialogs::build_create_poll_sandbox_window;
 mod expressions_picker;
 mod media_recording;
 mod mentions;
+#[cfg(feature = "qa")]
 pub(crate) use self::mentions::MentionCandidate;
 
 use std::cell::Cell;
@@ -1753,6 +1754,7 @@ impl ChatActionBar {
     }
 
     /// The message being replied to (0 when not replying).
+    #[cfg(feature = "qa")]
     pub(crate) fn replying_to(&self) -> MessageId {
         self.imp().state.get().replying()
     }

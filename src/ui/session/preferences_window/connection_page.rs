@@ -1037,6 +1037,7 @@ impl ConnectionPage {
     }
 
     /// QA: draws a fixed snapshot instead of asking TDLib.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_show(
         self: &Rc<Self>,
         snap: Snapshot,
@@ -1136,6 +1137,7 @@ impl PreferencesWindow {
 // QA sandbox fixtures
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "qa")]
 fn qa_proxy(
     id: i32,
     port: i32,
@@ -1160,6 +1162,7 @@ impl PreferencesWindow {
     /// QA: shows Privacy → Connection drawn from a fixed state: `list`,
     /// `tor-connecting`, `tor-missing`, `tor-installing` or `never-direct`.
     /// The saved rows are the two test proxies from the 25 Nov Tor proof.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_show_connection_fixture(&self, which: &str) -> bool {
         let open = self.imp().connection_page.borrow().clone();
         let page = match open {
@@ -1247,6 +1250,7 @@ impl PreferencesWindow {
     }
 
     /// QA: rows in the Built in and Your connections lists.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_connection_row_counts(&self) -> (u32, u32) {
         let page = self.imp().connection_page.borrow().clone();
         let Some(page) = page else {
@@ -1265,6 +1269,7 @@ impl PreferencesWindow {
     }
 
     /// QA: the entries whose radio is on (exactly one is expected).
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_connection_marked(&self) -> Vec<EntryId> {
         let page = self.imp().connection_page.borrow().clone();
         let Some(page) = page else {
@@ -1282,6 +1287,7 @@ impl PreferencesWindow {
 
     /// QA: with Tor connecting, a new percentage updates Tor's row in place
     /// (same row widget, new text) instead of rebuilding the lists.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_connection_progress_in_place(&self) -> bool {
         let page = self.imp().connection_page.borrow().clone();
         let Some(page) = page else {

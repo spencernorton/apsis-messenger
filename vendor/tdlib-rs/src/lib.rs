@@ -56,30 +56,66 @@ impl Response {
 /// received before it. Note that to start receiving updates for a client you need
 /// to send at least a request with it first.
 pub fn receive_in_order() -> Option<Received> {
-    let response_str = tdjson::receive(2.0)?;
-    let response: Value = match serde_json::from_str(&response_str) {
-        Ok(response) => response,
+    parse_received(&tdjson::receive(2.0)?)
+}
+
+/// Top-level fields that tell an answer from an update. Reading them skips the rest
+/// without building a tree (`@extra`, on answers only, is a small number).
+#[derive(serde::Deserialize)]
+struct Head<'a> {
+    #[serde(rename = "@extra")]
+    extra: Option<Value>,
+    #[serde(rename = "@client_id")]
+    client_id: Option<i32>,
+    #[serde(rename = "@type", borrow)]
+    kind: Option<std::borrow::Cow<'a, str>>,
+}
+
+/// An answer stays JSON for its request; an update is parsed straight into its type,
+/// without a `serde_json::Value` tree in between (most of what TDLib sends is updates).
+fn parse_received(json: &str) -> Option<Received> {
+    let head: Head = match serde_json::from_str(json) {
+        Ok(head) => head,
         Err(e) => {
             log::warn!("Received malformed JSON from TDLib: {e}");
             return None;
         }
     };
-
-    if response.get("@extra").is_some() {
+    if head.extra.is_some() {
+        let response: Value = serde_json::from_str(json).ok()?;
         return Some(Received::Response(Response(response)));
     }
-    let Some(client_id) = response["@client_id"].as_i64().map(|id| id as i32) else {
+    let Some(client_id) = head.client_id else {
         log::warn!("Received an update without a client id");
         return None;
     };
     // Never log the update itself: it can carry message text and other private data.
-    let update_type = response["@type"].as_str().unwrap_or("?").to_owned();
-    match serde_json::from_value(response) {
+    match serde_json::from_str(json) {
         Ok(update) => Some(Received::Update(update, client_id)),
         Err(e) => {
-            log::warn!("Received an unknown update `{update_type}`; reason: {e}");
+            let kind = head.kind.as_deref().unwrap_or("?");
+            log::warn!("Received an unknown update `{kind}`; reason: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    #[test]
+    fn answers_and_updates() {
+        let answer = r#"{"@type":"ok","@extra":7,"@client_id":1}"#;
+        assert!(matches!(parse_received(answer), Some(Received::Response(_))));
+        let update = r#"{"@type":"updateOption","name":"version","value":{"@type":"optionValueString","value":"1.8.71"},"@client_id":3}"#;
+        assert!(matches!(
+            parse_received(update),
+            Some(Received::Update(Update::Option(_), 3))
+        ));
+        assert!(parse_received(r#"{"@type":"updateOption","@client_id":3}"#).is_none());
+        assert!(parse_received(r#"{"@type":"ok"}"#).is_none());
+        assert!(parse_received("not json").is_none());
     }
 }
 

@@ -29,3 +29,10 @@ option(
   value: '',
   description: 'Optional private library directory embedded as ELF RUNPATH (e.g. /usr/lib/x86_64-linux-gnu/apsis-messenger).'
 )
+
+option(
+  'qa',
+  type: 'boolean',
+  value: false,
+  description: 'Build the QA sandbox and showcase-screenshot modes used by scripts/qa-*.sh (never in release packages).'
+)

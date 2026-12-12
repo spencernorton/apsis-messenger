@@ -426,14 +426,17 @@ impl Sticker {
     }
 
     /// Whether an inline sticker holds the place it needs to animate.
+    #[cfg(feature = "qa")]
     pub(crate) fn has_place(&self) -> bool {
         self.imp().place.get() != Place::None
     }
 
     /// Video players that inline stickers may share at one time, and how many they do
     /// (for the QA sandbox).
+    #[cfg(feature = "qa")]
     pub(crate) const MAX_INLINE_PLAYERS: usize = MAX_LIVE_INLINE_VIDEO_EMOJI;
 
+    #[cfg(feature = "qa")]
     pub(crate) fn inline_players() -> usize {
         INLINE.with_borrow(|places| {
             let live = places
@@ -445,17 +448,20 @@ impl Sticker {
     }
 
     /// Decoders that inline stickers hold on their own (for the QA sandbox).
+    #[cfg(feature = "qa")]
     pub(crate) fn inline_own() -> usize {
         INLINE.with_borrow(|places| places.own)
     }
 
     /// How often the waiting stickers were woken (for the QA sandbox: it stands still
     /// while no place is given back).
+    #[cfg(feature = "qa")]
     pub(crate) fn inline_wakes() -> usize {
         INLINE.with_borrow(|places| places.wakes)
     }
 
     /// Whether a wake of the waiting stickers is due (for the QA sandbox).
+    #[cfg(feature = "qa")]
     pub(crate) fn inline_wake_queued() -> bool {
         INLINE.with_borrow(|places| places.wake_queued)
     }
@@ -828,15 +834,18 @@ impl Sticker {
     }
 
     /// QA seam: total active viewer credits across all shared inline video players.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_shared_active_viewers() -> usize {
         INLINE.with_borrow(|places| places.active_viewers.values().sum())
     }
 
     /// QA seam: whether the sticker's child animation or video is currently playing.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_is_finished(&self) -> bool {
         self.imp().finished.get()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_is_animating(&self) -> bool {
         self.imp().child.borrow().as_ref().is_some_and(|child| {
             if let Some(animation) = child.downcast_ref::<LottieAnimation>() {
@@ -1050,6 +1059,7 @@ impl EffectHandle {
         self.closed.get()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn is_mapped(&self) -> bool {
         match &self.target {
             EffectTarget::Overlay { widget, .. } => {
@@ -1059,6 +1069,7 @@ impl EffectHandle {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn has_parent(&self) -> bool {
         match &self.target {
             EffectTarget::Overlay { widget, .. } => {
@@ -1068,6 +1079,7 @@ impl EffectHandle {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn can_target(&self) -> bool {
         match &self.target {
             EffectTarget::Overlay { widget, .. } => {
@@ -1077,6 +1089,7 @@ impl EffectHandle {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn child(&self) -> Option<gtk::Widget> {
         match &self.target {
             EffectTarget::Overlay { widget, .. } => widget.upgrade(),
@@ -1084,6 +1097,7 @@ impl EffectHandle {
         }
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn as_popover(&self) -> Option<&gtk::Popover> {
         match &self.target {
             EffectTarget::Popover(p) => Some(p),
@@ -1309,6 +1323,7 @@ impl Sticker {
         handle.close();
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn active_effects() -> u32 {
         ACTIVE_EFFECTS.get()
     }

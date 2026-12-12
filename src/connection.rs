@@ -558,6 +558,7 @@ pub(crate) fn is_gated(client_id: i32) -> bool {
 }
 
 /// QA: each known account and whether its network is closed.
+#[cfg(feature = "qa")]
 pub(crate) fn qa_gate_states() -> Vec<(i32, Option<bool>)> {
     CLIENTS.with(|c| c.borrow().iter().map(|(id, s)| (*id, s.gated)).collect())
 }

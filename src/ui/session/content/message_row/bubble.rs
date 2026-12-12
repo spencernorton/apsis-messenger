@@ -1068,6 +1068,7 @@ impl MessageBubble {
     }
 
     /// QA seam: plays local Lottie reaction burst fixtures centered on the first chip.
+    #[cfg(feature = "qa")]
     pub(crate) fn play_local_reaction_burst(
         &self,
         center: Option<tdlib::types::Sticker>,

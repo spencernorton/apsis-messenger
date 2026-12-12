@@ -125,6 +125,7 @@ impl Kind {
 #[derive(Clone)]
 pub(crate) struct ConnectionDialog {
     pub window: adw::Window,
+    #[cfg_attr(not(feature = "qa"), allow(dead_code))] // read by the QA sandbox only
     pub link_row: adw::EntryRow,
     pub detected_label: gtk::Label,
     pub type_row: adw::ComboRow,

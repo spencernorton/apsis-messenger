@@ -20,6 +20,7 @@ pub(crate) const IDENTICON_PALETTE: [(f64, f64, f64); 4] = [
 
 /// Computes the Telegram Layer 46+ 288-bit (36-byte) `key_hash` from a raw DH
 /// shared authorization key: `SHA-1(key)[0..16] || SHA-256(key)[0..20]`.
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn compute_layer46_key_hash(raw_dh_key: &[u8]) -> [u8; 36] {
     let sha1_part = security::sha1(raw_dh_key);
     let sha256_part = security::sha256(raw_dh_key);
@@ -136,6 +137,7 @@ pub(crate) fn allow_cloud_draft_sync(chat: &model::Chat) -> bool {
 
 /// Structured zero-exfiltration policy evaluated for Secret Chats vs cloud chats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(test, feature = "qa"))]
 pub(crate) struct SecretChatPolicy {
     pub(crate) allow_forward_out: bool,
     pub(crate) allow_cloud_translate: bool,
@@ -145,6 +147,7 @@ pub(crate) struct SecretChatPolicy {
     pub(crate) require_export_consent: bool,
 }
 
+#[cfg(any(test, feature = "qa"))]
 pub(crate) fn policy_for_chat(is_secret: bool) -> SecretChatPolicy {
     SecretChatPolicy {
         allow_forward_out: !is_secret,

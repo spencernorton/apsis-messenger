@@ -99,10 +99,10 @@ fn decode_check(
         "software"
     };
     match wanted {
-        _ if !enabled => warn(
-            format!("{codec} video: {kind} decode ({name}); hardware decoding is turned off"),
-            "Turn on Preferences > Hardware-Accelerated Video Decoding",
-        ),
+        // Off is the default: software decode of chat media is cheaper than a GPU decoder.
+        _ if !enabled => ok(format!(
+            "{codec} video: {kind} decode ({name}); hardware decoding is turned off"
+        )),
         None => warn(
             format!("{codec} video: {kind} decode ({name}); GTK is not rendering on a supported GPU ({gpu})"),
             "Install the OpenGL driver for your NVIDIA, Intel or AMD GPU and run this from your desktop session",
@@ -367,7 +367,7 @@ mod tests {
         );
         let off = decode_check("H.264", Some(("avdec_h264", None)), None, false, gpu);
         assert!(
-            off.status == Status::Warn && off.what.contains("turned off"),
+            off.status == Status::Ok && off.what.contains("turned off"),
             "{}",
             off.what
         );

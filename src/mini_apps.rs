@@ -1979,6 +1979,7 @@ pub(crate) fn open_mini_app_deep_link(
 
 /// Opens an isolated Mini App window with no TDLib bot binding, forwarding
 /// every bridge event to `on_event` for QA sandbox verification.
+#[cfg(feature = "qa")]
 pub(crate) fn open_sandbox_mini_app(
     parent: Option<&gtk::Window>,
     title: &str,

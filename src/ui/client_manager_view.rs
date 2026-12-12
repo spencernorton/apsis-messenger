@@ -220,6 +220,7 @@ impl ClientManagerView {
         self.imp().pending_uris.borrow_mut().push(uri.to_string());
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_take_pending_uris(&self) -> Vec<String> {
         self.imp().pending_uris.take()
     }

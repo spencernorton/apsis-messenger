@@ -19,6 +19,7 @@ pub(crate) struct RingtonePlayer {
 }
 
 impl RingtonePlayer {
+    #[cfg(feature = "qa")]
     pub(crate) fn start(kind: RingtoneKind) -> Self {
         Self::start_on(kind, None)
     }

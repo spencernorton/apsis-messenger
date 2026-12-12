@@ -2269,6 +2269,7 @@ impl ChatHistory {
         imp.chat_action_bar.set_compact(compact);
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_compact(&self) -> bool {
         self.imp().compact.get()
     }
@@ -2401,6 +2402,7 @@ impl ChatHistory {
 
     /// QA: a touchpad gesture through the same arbitration, starting at `(x, y)` in
     /// the chat overlay and travelling `dx` sideways and `dy` down in `steps` events.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_touchpad_gesture(&self, x: f64, y: f64, dx: f64, dy: f64, steps: u32, release: bool) -> Vec<bool> {
         self.imp().swipe_pointer.set((x, y));
         self.swipe_gesture_begin();
@@ -2420,14 +2422,17 @@ impl ChatHistory {
         stopped
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_touchpad_release(&self) {
         self.swipe_gesture_end();
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_swipe_pointer(&self) -> (f64, f64) {
         self.imp().swipe_pointer.get()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_chat_overlay(&self) -> gtk::Overlay {
         self.imp().chat_overlay.get()
     }

@@ -401,6 +401,7 @@ pub(crate) fn progress_fraction(out_time_us: u64, duration: f64) -> f64 {
 static ENCODES_STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// Number of transcode processes started so far (QA checks that none ran).
+#[cfg(feature = "qa")]
 pub(crate) fn encodes_started() -> u64 {
     ENCODES_STARTED.load(Ordering::Relaxed)
 }

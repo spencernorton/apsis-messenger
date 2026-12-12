@@ -244,11 +244,13 @@ impl ChatActionBar {
     }
 
     /// Lets the chatless QA composer behave as in a group (no search is made).
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_mentions_as_group(&self) {
         self.imp().mention_qa_group.set(true);
     }
 
     /// The message entry and the suggestion list, for the QA sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_mention_widgets(&self) -> (ui::MessageEntry, Option<gtk::Popover>) {
         let imp = self.imp();
         (
@@ -258,6 +260,7 @@ impl ChatActionBar {
     }
 
     /// The suggestion list as the QA sandbox sees it.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_mention_state(&self) -> serde_json::Value {
         let imp = self.imp();
         let entry = imp.message_entry.get();

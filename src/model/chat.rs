@@ -834,6 +834,7 @@ impl Chat {
     }
 
     /// How many messages this chat keeps cached (QA resource profile).
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_cached_message_count(&self) -> usize {
         self.imp().messages.borrow().len()
     }

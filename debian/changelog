@@ -1,3 +1,16 @@
+apsis-messenger (0.29.0) resolute; urgency=low
+
+  * Turn hardware video decoding off by default: a GPU decoder holds GPU
+    memory while any video, GIF or video sticker plays.
+  * Cache Lottie sticker frames only when at least half the animation fits,
+    and drop the cache when a sticker leaves the screen.
+  * Limit malloc arenas and return freed memory while the window is hidden.
+  * Parse TDLib updates without an intermediate JSON tree, and wake proxy
+    relays every 10 s instead of every second.
+  * Build the QA sandbox only with the qa feature (meson -Dqa=true).
+
+ -- Spencer Norton <apt@globalentry.systems>  Fri, 11 Dec 2026 18:00:00 -0700
+
 apsis-messenger (0.28.2) resolute; urgency=low
 
   * Ship official release builds with registered Apsis Messenger Telegram API

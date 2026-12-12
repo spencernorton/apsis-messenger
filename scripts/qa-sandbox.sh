@@ -9,6 +9,8 @@
 # Usage:
 #   scripts/qa-sandbox.sh [--bin PATH] [--ui-resources PATH] [--resources PATH] [--out-dir DIR]
 # GTK_PREFIX selects the private patched GTK (default /opt/messenger).
+# The binary must be a qa build (meson -Dqa=true or cargo build --features qa): release
+# packages leave the sandbox out.
 set -eu
 
 BIN="${BIN:-/usr/bin/apsis-messenger}"
@@ -35,6 +37,10 @@ for tool in Xvfb dbus-run-session ffmpeg ffprobe python3; do
 done
 
 [ -x "$BIN" ] || { echo "binary not executable: $BIN" >&2; exit 1; }
+"$BIN" --help-all 2>/dev/null | grep -q -- --qa-sandbox || {
+    echo "$BIN has no --qa-sandbox: build it with meson -Dqa=true or cargo build --features qa" >&2
+    exit 1
+}
 
 SANDBOX_TMP="$(mktemp -d "${TMPDIR:-/tmp}/messenger-qa-sandbox.XXXXXX")"
 if [ -z "$OUT_DIR" ]; then

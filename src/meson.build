@@ -61,7 +61,7 @@ custom_target(
     cargo.full_path(),
     meson.project_source_root() / 'Cargo.toml',
     meson.project_build_root() / 'src',
-    rust_target == 'release' ? '--release' : '',
+    ' '.join([rust_target == 'release' ? '--release' : '', get_option('qa') ? '--features=qa' : '']),
     'src' / rust_target / meson.project_name(),
     '@OUTPUT@',
   ]

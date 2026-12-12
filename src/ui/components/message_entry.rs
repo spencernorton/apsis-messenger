@@ -594,6 +594,7 @@ impl MessageEntry {
     }
 
     /// Undoes or redoes the last change, for the QA sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_undo_redo(&self, redo: bool) {
         let buffer = self.imp().text_view.buffer();
         if redo {
@@ -636,6 +637,7 @@ impl MessageEntry {
 
     /// Copies chars `start..end`, marks included, to char `at` or the end (as a paste does),
     /// for the QA sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_copy(&self, start: i32, end: i32, at: Option<i32>) {
         let buffer = self.imp().text_view.buffer();
         let mut to = at.map_or_else(|| buffer.end_iter(), |at| buffer.iter_at_offset(at));
@@ -643,6 +645,7 @@ impl MessageEntry {
     }
 
     /// Puts the cursor at char `offset`, for the QA sandbox.
+    #[cfg(feature = "qa")]
     pub(crate) fn qa_place_cursor(&self, offset: i32) {
         let buffer = self.imp().text_view.buffer();
         buffer.place_cursor(&buffer.iter_at_offset(offset));

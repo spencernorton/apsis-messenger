@@ -61,9 +61,9 @@
       <description>Use full chat pane width with responsive message bubble expansion for desktop monitors</description>
     </key>
     <key name="hw-video-decode" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Hardware-accelerated video decoding</summary>
-      <description>Decode video on the GPU that renders the app (NVDEC on NVIDIA, VA-API on Intel/AMD), with software decoding as the fallback</description>
+      <description>Decode video on the GPU that renders the app (NVDEC on NVIDIA, VA-API on Intel/AMD), with software decoding as the fallback. Off by default: a GPU decoder holds GPU memory while any video, GIF or video sticker plays (about 200 MiB on NVIDIA), and chat media is small enough to decode on the CPU</description>
     </key>
     <key name="autoplay-videos" type="b">
       <default>true</default>

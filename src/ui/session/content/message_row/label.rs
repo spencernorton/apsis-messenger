@@ -449,16 +449,19 @@ impl MessageLabel {
         }));
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn emoji_px(&self) -> i32 {
         self.imp().emoji_px.get()
     }
 
+    #[cfg(feature = "qa")]
     pub(crate) fn set_emoji_play_once(&self, play_once: bool) {
         self.imp().emoji_play_once.set(play_once);
     }
 
     /// Bounds of the inline emoji widgets in this label's coordinates, and whether each
     /// has a place to animate in (for the QA sandbox).
+    #[cfg(feature = "qa")]
     pub(crate) fn inline_emoji_bounds(&self) -> Vec<(bool, graphene::Rect)> {
         self.imp()
             .children
