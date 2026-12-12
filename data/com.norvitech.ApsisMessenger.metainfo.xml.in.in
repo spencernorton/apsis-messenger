@@ -91,6 +91,11 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.29.1" date="2026-12-12">
+      <description>
+        <p>Animated stickers draw with at most four helper threads instead of one per CPU core, using less CPU.</p>
+      </description>
+    </release>
     <release version="0.29.0" date="2026-12-11">
       <description>
         <p>Efficiency release: less memory and GPU memory, and a smaller release binary.</p>
