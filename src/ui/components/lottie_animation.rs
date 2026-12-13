@@ -162,6 +162,45 @@ struct Job {
     frames: usize,
 }
 
+/// rlottie's rasterizer starts one thread per CPU (`std::thread::hardware_concurrency()`) the
+/// first time it draws and has no setting for it. Every frame is drawn on the render thread,
+/// so the answer given there sizes the pool: four threads draw a sticker frame as fast as 32,
+/// with less CPU and far fewer context switches.
+const RLOTTIE_THREADS: libc::c_uint = 4;
+
+thread_local! {
+    static ON_RENDER_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Takes the place of libstdc++'s `std::thread::hardware_concurrency()` for every library in
+/// the process (build.rs exports it from the executable). Only the render thread gets the cap;
+/// every other caller gets libstdc++'s own answer.
+#[export_name = "_ZNSt6thread20hardware_concurrencyEv"]
+pub extern "C" fn rlottie_hardware_concurrency() -> libc::c_uint {
+    let cpus = libstdcxx_hardware_concurrency();
+    if ON_RENDER_THREAD.with(Cell::get) {
+        cpus.min(RLOTTIE_THREADS)
+    } else {
+        cpus
+    }
+}
+
+fn libstdcxx_hardware_concurrency() -> libc::c_uint {
+    static REAL: OnceLock<Option<extern "C" fn() -> libc::c_uint>> = OnceLock::new();
+    let real = REAL.get_or_init(|| {
+        // SAFETY: RTLD_NEXT skips this executable, so a hit is libstdc++'s
+        // `unsigned int std::thread::hardware_concurrency() noexcept`.
+        let p = unsafe { libc::dlsym(libc::RTLD_NEXT, c"_ZNSt6thread20hardware_concurrencyEv".as_ptr()) };
+        (!p.is_null()).then(|| unsafe {
+            std::mem::transmute::<*mut libc::c_void, extern "C" fn() -> libc::c_uint>(p)
+        })
+    });
+    match real {
+        Some(f) => f(),
+        None => std::thread::available_parallelism().map_or(1, |n| n.get() as libc::c_uint),
+    }
+}
+
 fn worker() -> &'static mpsc::Sender<Command> {
     static WORKER: OnceLock<mpsc::Sender<Command>> = OnceLock::new();
     WORKER.get_or_init(|| {
@@ -213,6 +252,7 @@ fn load_job(path: &Path, events: async_channel::Sender<Event>) -> Result<(Job, M
 }
 
 fn worker_main(rx: mpsc::Receiver<Command>) {
+    ON_RENDER_THREAD.with(|t| t.set(true));
     let mut jobs: HashMap<u64, Job> = HashMap::new();
     for command in rx {
         match command {
@@ -802,6 +842,25 @@ mod tests {
         let mut surface = rlottie::Surface::new(rlottie::Size::new(32, 32));
         job.animation.render(0, &mut surface);
         assert_eq!(surface.data_as_bytes().len(), 32 * 32 * 4);
+    }
+
+    #[test]
+    fn render_thread_caps_the_rlottie_pool() {
+        // Looked up the way librlottie's reference resolves: the executable's export first.
+        let sym = unsafe {
+            libc::dlsym(libc::RTLD_DEFAULT, c"_ZNSt6thread20hardware_concurrencyEv".as_ptr())
+        };
+        assert_eq!(sym as usize, rlottie_hardware_concurrency as usize, "symbol not exported");
+        let cpus = libstdcxx_hardware_concurrency();
+        assert!(cpus >= 1);
+        assert_eq!(rlottie_hardware_concurrency(), cpus);
+        let on_render = std::thread::spawn(|| {
+            ON_RENDER_THREAD.with(|t| t.set(true));
+            rlottie_hardware_concurrency()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(on_render, cpus.min(RLOTTIE_THREADS));
     }
 
     #[test]

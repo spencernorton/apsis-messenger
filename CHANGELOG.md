@@ -2,6 +2,10 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.29.1 — 2026-12-12
+
+- **Fewer sticker threads.** rlottie starts one rasterizer thread per CPU core the first time it draws a sticker and has no setting for it; Apsis now answers its CPU count question with at most four on the render thread. On a 32-core machine that is 28 fewer threads; rendering real stickers took the same time per frame with 28% less CPU, 87% fewer context switches and 6 MB less memory.
+
 ## 0.29.0 — 2026-12-11
 
 Efficiency release: less memory and GPU memory, and less code in release builds.
