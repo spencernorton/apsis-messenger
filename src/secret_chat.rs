@@ -17,7 +17,6 @@ pub(crate) const IDENTICON_PALETTE: [(f64, f64, f64); 4] = [
     (0x2F as f64 / 255.0, 0x99 as f64 / 255.0, 0xC9 as f64 / 255.0),
 ];
 
-
 /// Computes the Telegram Layer 46+ 288-bit (36-byte) `key_hash` from a raw DH
 /// shared authorization key: `SHA-1(key)[0..16] || SHA-256(key)[0..20]`.
 #[cfg(any(test, feature = "qa"))]
@@ -74,7 +73,6 @@ pub(crate) fn format_key_fingerprint_hex(key_bytes: &[u8]) -> String {
     lines.join("\n")
 }
 
-
 /// Self-destruct / auto-delete presets offered for Secret Chats (in seconds).
 pub(crate) const SECRET_TTL_PRESETS: &[(i32, &str)] = &[
     (0, "Off"),
@@ -103,9 +101,7 @@ pub(crate) fn format_ttl_short(seconds: i32) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Strict Zero-Exfiltration E2EE Privacy Boundaries
-// ---------------------------------------------------------------------------
 
 pub(crate) fn is_secret_chat(chat: &model::Chat) -> bool {
     matches!(chat.chat_type(), model::ChatType::Secret(_))
@@ -249,7 +245,6 @@ mod tests {
         assert_eq!(&grid[0..4], &[3, 3, 3, 3]);
         assert!(grid[4..].iter().all(|&c| c == 0));
     }
-
 
     #[test]
     fn hex_fingerprint_short_input_does_not_panic() {

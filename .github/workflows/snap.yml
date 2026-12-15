@@ -82,6 +82,45 @@ jobs:
           sudo snap run apsis-messenger --doctor || true
           sha256sum "$snap_file" > SHA256SUMS.snap.txt
           cat SHA256SUMS.snap.txt
+      - name: Probe the confinement as a desktop user
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb dbus-daemon
+          # Something in the home folder for the probe to try to open.
+          echo canary > "$HOME/apsis-sandbox-canary.txt"
+          mkdir -p "$HOME/Documents"
+          sudo snap connect apsis-messenger:gpu-2604 mesa-2604:gpu-2604 || true
+          snap connections apsis-messenger
+          Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+          xvfb_pid=$!
+          trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 100); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
+          # browser-support denies the snap reading AppArmor labels, so the probe pauses
+          # while this (unconfined) shell reads the web process's label from /proc.
+          DISPLAY=:99 APSIS_SANDBOX_PROBE_HOLD_SECS=20 timeout 300 dbus-run-session -- \
+            snap run apsis-messenger --sandbox-probe > sandbox-probe.txt 2>&1 &
+          probe_pid=$!
+          labels=""
+          for _ in $(seq 600); do
+            if grep -q '^sandbox-probe: holding' sandbox-probe.txt; then
+              for pid in $(pgrep -x WebKitWebProces || true); do
+                labels="${labels}$(tr -d '\0' < "/proc/$pid/attr/current" 2>/dev/null || true)"$'\n'
+              done
+              break
+            fi
+            kill -0 "$probe_pid" 2>/dev/null || break
+            sleep 0.5
+          done
+          status=0
+          wait "$probe_pid" || status=$?
+          cat sandbox-probe.txt
+          printf 'WebKit web process AppArmor labels, read outside the snap:\n%s' "$labels"
+          [ "$status" -eq 0 ]
+          grep -q '^sandbox-probe: all checks passed$' sandbox-probe.txt
+          grep -q '^sandbox-probe: ok: none of [1-9][0-9]* entries in the home folder can be opened$' sandbox-probe.txt
+          # WebKit's web process must run under the snap's enforced AppArmor profile.
+          printf '%s' "$labels" | grep -qx 'snap\.apsis-messenger\.apsis-messenger (enforce)'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: apsis-messenger-snap

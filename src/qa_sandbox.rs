@@ -4827,7 +4827,7 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
     }));
 }
 
-/// Checks for the live-review notes of 2026-11-24, each on the real widgets
+/// Checks for the live-review notes, each on the real widgets
 /// (the sandbox has no TDLib session, so they are fed ready data).
 async fn run_live_review_notes_qa(
     main_window: &ui::Window,

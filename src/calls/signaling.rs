@@ -159,9 +159,7 @@ pub(crate) enum SignalingMessage {
     MediaState(MediaState),
 }
 
-// ---------------------------------------------------------------------------
 // JSON serialization (mirrors Signaling.cpp *_serialize functions)
-// ---------------------------------------------------------------------------
 
 fn ssrc_group_to_json(group: &SsrcGroup) -> Value {
     json!({
@@ -269,9 +267,7 @@ impl SignalingMessage {
     }
 }
 
-// ---------------------------------------------------------------------------
 // JSON parsing (mirrors Signaling.cpp *_parse functions; never panics)
-// ---------------------------------------------------------------------------
 
 fn req_str<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a str, String> {
     object
@@ -328,12 +324,10 @@ fn req_u32(object: &Map<String, Value>, key: &str) -> Result<u32, String> {
     value_to_u32(value, key)
 }
 
-// ---------------------------------------------------------------------------
 // Validation of peer-supplied strings. Everything the peer sends ends up in a
 // synthetic SDP (line oriented, `\r\n` separated), so a value with a control
 // character or a space could smuggle whole SDP lines. Every string is checked
 // against a strict character set before it is stored.
-// ---------------------------------------------------------------------------
 
 const MAX_CONTENTS: usize = 16;
 const MAX_PAYLOAD_TYPES: usize = 64;
@@ -873,9 +867,7 @@ impl SignalingMessage {
     }
 }
 
-// ---------------------------------------------------------------------------
 // SDP -> tgcalls extraction
-// ---------------------------------------------------------------------------
 
 struct SdpSection {
     media: String,
@@ -1194,9 +1186,7 @@ pub(crate) fn extract_send_contents(sdp_text: &str) -> Vec<MediaContent> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
 // tgcalls -> SDP construction (synthetic remote descriptions for webrtcbin)
-// ---------------------------------------------------------------------------
 
 fn stable_session_id(seed: &str) -> u64 {
     // FNV-1a; only needs to be a plausible, stable SDP origin id.
@@ -1360,9 +1350,7 @@ fn build_sdp(setup: &InitialSetup, sections: &[(MediaContent, Option<u32>, Vec<S
     out
 }
 
-// ---------------------------------------------------------------------------
 // tgcalls v2 content negotiation — v2/ContentNegotiation.cpp, InstanceV2Impl.cpp
-// ---------------------------------------------------------------------------
 
 /// Header extensions the receive path handles. The rest stay unanswered,
 /// video orientation above all: a sender that may not signal rotation turns
@@ -1771,9 +1759,7 @@ fn build_remote_answer_sdp(
     out
 }
 
-// ---------------------------------------------------------------------------
 // Group call (video chat) payloads — GroupJoinPayloadInternal.cpp
-// ---------------------------------------------------------------------------
 
 /// The `CallProtocol` advertised to TDLib for 1-on-1 calls: tgcalls layers
 /// 65..=92 with the library versions this bridge is compatible with.
@@ -2124,9 +2110,7 @@ pub(crate) fn build_remote_sdp_from_group_join_response(
     Ok(build_sdp(&setup, &sections))
 }
 
-// ---------------------------------------------------------------------------
 // Self-test fixtures and checks
-// ---------------------------------------------------------------------------
 
 fn sample_offer_sdp() -> String {
     let fp = (0..32u8)
@@ -2400,9 +2384,7 @@ pub(crate) fn self_test() -> Result<(), String> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 // DTLS peer certificate check
-// ---------------------------------------------------------------------------
 
 /// A certificate fingerprint the far end announced (`a=fingerprint:` in the
 /// remote description), as raw digest bytes.

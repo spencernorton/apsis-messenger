@@ -1,8 +1,9 @@
 #!/bin/sh
 # Snap launcher for Apsis Messenger (core26 + gpu extension).
-# Ensures private patched GTK 4.22.4 and TDLib 1.8.71 take precedence,
-# wires GTK/Libadwaita/WebKitGTK/GStreamer/Fontconfig paths inside the snap,
-# and avoids nested WebKitGTK bubblewrap conflicts under Snap strict confinement.
+# Ensures private patched GTK 4.22.4 and TDLib 1.8.71 take precedence and
+# wires GTK/Libadwaita/WebKitGTK/GStreamer/Fontconfig paths inside the snap.
+# WebKitGTK never starts its bubblewrap sandbox inside a Snap, so Mini App pages
+# run under the snap's own confinement, whose plugs are kept narrow for that.
 set -eu
 
 arch="x86_64-linux-gnu"
@@ -21,8 +22,13 @@ export GIO_MODULE_DIR="$SNAP/usr/lib/$arch/gio/modules"
 export LD_LIBRARY_PATH="$private_lib:$SNAP/usr/lib/$arch:$SNAP/usr/lib/$arch/libproxy:$SNAP/usr/lib/$arch/webkitgtk-6.0/injected-bundle:$SNAP/usr/lib/$arch/pulseaudio${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export GST_PLUGIN_SYSTEM_PATH_1_0="$SNAP/usr/lib/$arch/gstreamer-1.0${GST_PLUGIN_SYSTEM_PATH_1_0:+:$GST_PLUGIN_SYSTEM_PATH_1_0}"
 export GST_PLUGIN_SCANNER="$SNAP/usr/lib/$arch/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"
-export GTK_USE_PORTAL=1
-export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+# No `home` plug: file choosers, opening files and folders, and files dropped by
+# portal-aware file managers go through the desktop portals. GTK only assumes
+# portals inside Flatpak, so force them.
+export GDK_DEBUG="${GDK_DEBUG:+$GDK_DEBUG,}portals"
+# No `gsettings` plug (it could write any of the user's desktop settings): the
+# app's own settings live in a keyfile in the snap's data folder.
+export GSETTINGS_BACKEND=keyfile
 export APSIS_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/resources.gresource"
 export APSIS_UI_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/ui-resources.gresource"
 

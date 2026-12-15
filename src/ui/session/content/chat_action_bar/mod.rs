@@ -1087,7 +1087,22 @@ impl ChatActionBar {
         let Some(chat) = self.chat() else {
             return;
         };
-        let limited: Vec<String> = paths.into_iter().take(10).collect();
+        // A sandbox (the Snap has no home access) cannot read a file dropped as a plain
+        // path by a file manager that does not use the file transfer portal.
+        let (readable, unreadable): (Vec<String>, Vec<String>) = paths
+            .into_iter()
+            .take(10)
+            .partition(|path| is_readable_regular_file(path));
+        if !unreadable.is_empty() {
+            crate::utils::show_toast(
+                self,
+                gettext("A file could not be read here. Choose it with the attach button instead."),
+            );
+        }
+        if readable.is_empty() {
+            return;
+        }
+        let limited = readable;
         let reply_id = self.imp().state.get().replying();
         let chat_id = chat.id();
         let window = ui::SendMediaWindow::new_many(
@@ -2400,9 +2415,38 @@ fn toggled_mute_for(currently_muted: bool) -> i32 {
     }
 }
 
+/// Whether `path` is a regular file this process can read. Opened non-blocking, so a
+/// named pipe without a writer cannot stall the GTK thread; only regular files pass.
+fn is_readable_regular_file(path: &str) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .and_then(|file| file.metadata())
+        .is_ok_and(|metadata| metadata.is_file())
+}
+
 #[cfg(test)]
 mod composer_tests {
     use super::*;
+
+    #[test]
+    fn only_readable_regular_files_are_attached() {
+        let dir = crate::utils::PrivateTempDir::with_prefix("apsis-drop-test").unwrap();
+        let file = dir.path().join("photo.jpg");
+        std::fs::write(&file, b"jpeg").unwrap();
+        let fifo = dir.path().join("pipe.mp4");
+        let fifo_c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path; mkfifo does not keep the pointer.
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+
+        assert!(is_readable_regular_file(file.to_str().unwrap()));
+        // A pipe without a writer must neither block nor pass.
+        assert!(!is_readable_regular_file(fifo.to_str().unwrap()));
+        assert!(!is_readable_regular_file(dir.path().to_str().unwrap()));
+        assert!(!is_readable_regular_file(dir.path().join("missing").to_str().unwrap()));
+    }
 
     #[test]
     fn failed_sends_round_trip_through_their_store_format() {

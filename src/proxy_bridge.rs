@@ -75,9 +75,7 @@ const SS_MAX_CHUNK_LEN: usize = 0x3FFF;
 const MAX_CONCURRENT_BRIDGE_CLIENTS: usize = 64;
 static WORKER_SEQ: AtomicU64 = AtomicU64::new(1);
 
-// ---------------------------------------------------------------------------
 // Transport definitions & URI parsing
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShadowsocksCipher {
@@ -276,7 +274,6 @@ pub(crate) fn parse_spki_pin(raw: &str) -> Option<[u8; 32]> {
 pub(crate) fn format_spki_pin_b64(digest: &[u8; 32]) -> String {
     format!("sha256/{}", B64_STD.encode(digest))
 }
-
 
 fn parse_query(query: &str) -> Vec<(String, String)> {
     query
@@ -568,9 +565,7 @@ fn decode_base64_any(s: &str) -> Option<Vec<u8>> {
     B64_STD.decode(padded).ok()
 }
 
-// ---------------------------------------------------------------------------
 // Minimal DER X.509 SPKI extractor + custom SPKI-pinning rustls verifier
-// ---------------------------------------------------------------------------
 
 fn read_der_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let &tag = data.first()?;
@@ -771,9 +766,7 @@ fn connect_host_port(host: &str, port: u16, timeout: Duration) -> Result<TcpStre
     Err(format!("TCP connect failed to {host}:{port}: {last_err}"))
 }
 
-// ---------------------------------------------------------------------------
 // Shadowsocks AEAD (SIP002: chacha20-ietf-poly1305 & aes-256-gcm)
-// ---------------------------------------------------------------------------
 
 pub(crate) fn evp_bytes_to_key_32(password: &[u8]) -> [u8; 32] {
     let d1 = security::md5(password);
@@ -926,9 +919,7 @@ fn encode_socks_target_addr(target: &TargetAddr) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
 // Authenticated Local Loopback SOCKS5 Bridge Server
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 enum TargetAddr {
@@ -2096,9 +2087,7 @@ fn relay_tcp_and_shadowsocks(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
 // Unified Zero-Leak Active Egress Proxy State & Kill-Switch Enforcement
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveEgressProxy {
@@ -2550,9 +2539,7 @@ fn blackhole_webkit_session(session: &webkit6::NetworkSession) {
     session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&blackhole));
 }
 
-// ---------------------------------------------------------------------------
 // Auto-Failover Proxy Pool & RTT Health Probe
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub(crate) struct PoolCandidate {
@@ -2619,9 +2606,7 @@ pub(crate) fn select_failover_candidate(
     probed.into_iter().find(|r| r.rtt_ms.is_some())
 }
 
-// ---------------------------------------------------------------------------
 // Optional Host Sidecar Probes (Tor, sing-box, Tailscale Exit-Node)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 #[cfg(any(test, feature = "qa"))]
@@ -2732,9 +2717,7 @@ pub(crate) fn probe_optional_sidecars() -> SidecarStatus {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Persistent 0o600 Bridge Profile Store
-// ---------------------------------------------------------------------------
 
 fn bridge_profiles_path() -> PathBuf {
     glib::user_config_dir()
@@ -2848,10 +2831,8 @@ pub(crate) fn delete_bridge_profile(id: &str) -> Result<Vec<BridgeProfile>, Stri
     Ok(profiles)
 }
 
-// ---------------------------------------------------------------------------
 // Live Loopback Self-Test Harness (TLS 1.3 SPKI-Pinned SOCKS5s + HTTPS-TLS +
 // Shadowsocks AEAD + Failover + Kill-Switch + WebKit/GIF Proxy Enforcement)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 #[cfg(any(test, feature = "qa"))]

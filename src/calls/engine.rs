@@ -278,9 +278,7 @@ fn ensure_gst_init() -> Result<(), String> {
         .clone()
 }
 
-// ---------------------------------------------------------------------------
 // Device enumeration
-// ---------------------------------------------------------------------------
 
 /// How long a helper program (`pactl`) may take before it is given up on.
 const HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -447,9 +445,7 @@ fn ice_uris_from_servers(servers: &[tdlib::types::CallServer]) -> (Option<String
     (stun, turns)
 }
 
-// ---------------------------------------------------------------------------
 // Engine internals
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EngineMode {
@@ -1645,9 +1641,7 @@ fn build_screen_share(inner: &Arc<Inner>, origin: ScreenSource) -> Result<Vec<gs
     Ok(elements)
 }
 
-// ---------------------------------------------------------------------------
 // Call recordings (private 0700 directory, 0600 files)
-// ---------------------------------------------------------------------------
 
 pub(crate) fn recordings_dir() -> PathBuf {
     glib::user_data_dir().join("apsis-messenger/call-recordings")
@@ -1703,9 +1697,7 @@ fn new_recording_path_in(dir: &Path) -> Result<PathBuf, String> {
     Err("could not find a free call recording file name".to_string())
 }
 
-// ---------------------------------------------------------------------------
 // Remote (receive) chains, built from webrtcbin's pad-added signal
-// ---------------------------------------------------------------------------
 
 fn caps_structure(pad: &gst::Pad) -> Option<gst::Structure> {
     let caps = pad
@@ -2232,9 +2224,7 @@ fn build_remote_video(inner: &Arc<Inner>, pad: &gst::Pad, encoding: &str) -> Res
     link_remote_pad(pad, &queue)
 }
 
-// ---------------------------------------------------------------------------
 // SDP negotiation against webrtcbin
-// ---------------------------------------------------------------------------
 
 fn sdp_text_of(description: &gst_webrtc::WebRTCSessionDescription) -> String {
     description.sdp().as_text().unwrap_or_default()
@@ -2516,9 +2506,7 @@ fn on_negotiation_needed(inner: &Arc<Inner>) {
     }
 }
 
-// ---------------------------------------------------------------------------
 // CallEngine
-// ---------------------------------------------------------------------------
 
 pub(crate) struct CallEngine {
     inner: Arc<Inner>,
@@ -3597,7 +3585,6 @@ impl CallEngine {
         }
     }
 }
-
 
 impl Drop for CallEngine {
     /// An engine dropped without `stop()` must not leave its pipeline running

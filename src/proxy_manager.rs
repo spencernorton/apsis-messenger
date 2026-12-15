@@ -36,9 +36,7 @@ use gettextrs::gettext;
 use crate::proxy_links::parse_proxy_uri;
 use crate::proxy_links::ParsedProxyLink;
 
-// ---------------------------------------------------------------------------
 // Proxy spec parsing (Telegram links + standard proxy URLs + environment)
-// ---------------------------------------------------------------------------
 
 /// Parse any user-supplied proxy specification.
 ///
@@ -215,9 +213,7 @@ pub(crate) fn detect_system_env_proxy() -> Option<(String, ParsedProxyLink)> {
     None
 }
 
-// ---------------------------------------------------------------------------
 // MTProto secret validation
-// ---------------------------------------------------------------------------
 
 /// Validate an MTProto proxy secret.
 ///
@@ -267,9 +263,7 @@ pub(crate) fn validate_mtproto_secret(secret: &str) -> Result<(), String> {
     Err(hint())
 }
 
-// ---------------------------------------------------------------------------
 // Adding a proxy
-// ---------------------------------------------------------------------------
 
 /// Adds a proxy without a comment to TDLib's list, enabling it when `enable`.
 pub(crate) async fn add_proxy(
@@ -296,9 +290,7 @@ pub(crate) async fn add_proxy(
     result
 }
 
-// ---------------------------------------------------------------------------
 // Embedded live loopback proxy verification harness
-// ---------------------------------------------------------------------------
 
 #[cfg(any(test, feature = "qa"))]
 const SELF_TEST_USER: &str = "qa_user";
@@ -929,10 +921,7 @@ fn http_roundtrip(
     Ok(echoed == SELF_TEST_PAYLOAD)
 }
 
-
-// ---------------------------------------------------------------------------
 // Encrypted Transport Bridge Activation & Add Bridge Dialog (v0.9.0)
-// ---------------------------------------------------------------------------
 
 /// TDLib comment on the proxy entry that points at Messenger's loopback
 /// bridge: `messenger-bridge` or `messenger-bridge:<profile id>`. It tells the

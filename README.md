@@ -97,9 +97,13 @@ flatpak install norvitech com.norvitech.ApsisMessenger
 
 *Signed OSTree repository with automatic `flatpak update` support (bundles patched GTK 4.22.4 and TDLib 1.8.71 against GNOME 50 from Flathub). You can also download a standalone `.flatpak` bundle from [norvitech.com/apsis-messenger](https://norvitech.com/apsis-messenger/#install) or build locally from `packaging/flatpak/com.norvitech.ApsisMessenger.yml`.*
 
-### Ubuntu App Store (Snap — pending Canonical review)
+### Ubuntu App Store (Snap)
 
-*The strictly confined `core26` Snap is built in CI (`snap/snapcraft.yaml`) and currently awaiting Canonical's `dbus` slot declaration (`forum.snapcraft.io/t/54804`) before store publication.*
+```bash
+sudo snap install apsis-messenger
+```
+
+*Strictly confined `core26` Snap, built and confinement-tested in CI (`snap/snapcraft.yaml`). Mini App pages run inside the Snap's confinement, which has no access to your home folder: files are opened and saved through the desktop's file chooser, and files dragged from GNOME Files arrive through its file transfer portal. SSH tunnels, Snowflake, VLESS/Reality and Hysteria2 are not available in the Snap; use the `.deb` for those. Calls need the camera and microphone connected: `sudo snap connect apsis-messenger:camera` and `sudo snap connect apsis-messenger:audio-record`.*
 
 ### From source (Ubuntu 26.04)
 

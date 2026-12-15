@@ -1,3 +1,14 @@
+apsis-messenger (0.29.4) resolute; urgency=low
+
+  * Snap: narrower permissions. WebKit's web processes run inside the
+    Snap's confinement, so the Snap no longer has the home, gsettings or
+    unity7 plugs: files go through the desktop portals and settings stay in
+    the Snap. Declare network-bind for Tor and the local proxy ports.
+  * Add a hidden --sandbox-probe check that CI runs in the installed Snap.
+  * Leave out dropped files that cannot be read, with a message.
+
+ -- Spencer Norton <apt@globalentry.systems>  Tue, 15 Dec 2026 09:00:00 -0700
+
 apsis-messenger (0.29.1) resolute; urgency=low
 
   * Limit rlottie's rasterizer pool to four threads instead of one per CPU

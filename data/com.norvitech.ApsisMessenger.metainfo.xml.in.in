@@ -91,6 +91,11 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.29.4" date="2026-12-15">
+      <description>
+        <p>The Snap runs with narrower permissions: no access to your home folder (files go through the desktop's file chooser) and none to your desktop settings.</p>
+      </description>
+    </release>
     <release version="0.29.1" date="2026-12-12">
       <description>
         <p>Animated stickers draw with at most four helper threads instead of one per CPU core, using less CPU.</p>

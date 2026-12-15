@@ -2,6 +2,20 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.29.4 — 2026-12-15
+
+The Snap is ready for the Snap Store; the `.deb` and Flatpak behave as before.
+
+- **Narrower Snap permissions.** WebKitGTK does not start its own sandbox inside a Snap, so Mini App pages run inside the Snap's confinement, and that confinement no longer includes:
+  - `home`: files are opened and saved through the desktop's file chooser portal (the launcher forces GTK to use the portals). Files dragged in from a file manager that uses the file transfer portal, such as GNOME Files, still attach; a file the Snap cannot read gets a message pointing to the attach button instead of a failed upload;
+  - `gsettings`, which could change any of your desktop settings: the app's own settings are kept in a keyfile in the Snap's data folder. They start from the defaults in this release, because the Snap can no longer read the desktop's settings database where an earlier Snap revision kept them; if you used the Snap before 0.29.4, set your passcode, proxy and kill switch again;
+  - `unity7`.
+- The Snap's launcher no longer sets `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`. Inside a Snap, WebKit never used its bubblewrap sandbox, so the variable only turned the sandbox off in name.
+- The Snap declares `network-bind` for managed Tor and the local proxy ports, which listen on loopback.
+- The Snap's description lists only the proxies that work in it: SSH tunnels, Snowflake, VLESS/Reality and Hysteria2 need programs the Snap does not include.
+- **`--sandbox-probe`** (hidden) checks, inside whatever confinement the app is installed with, that WebKit runs a page's JavaScript with the Mini App settings, that a loopback port can be listened on and, in a Snap, that nothing in the home folder can be opened. It prints the AppArmor label of WebKit's processes where the confinement allows reading it; `APSIS_SANDBOX_PROBE_HOLD_SECS` keeps the web process running so a check outside the Snap can read it instead. The Snap CI job runs it in the installed Snap as a desktop user and requires the web process to run under the Snap's enforced profile.
+- Dropped files that cannot be read are left out with a message, in every package.
+
 ## 0.29.1 — 2026-12-12
 
 - **Fewer sticker threads.** rlottie starts one rasterizer thread per CPU core the first time it draws a sticker and has no setting for it; Apsis now answers its CPU count question with at most four on the render thread. On a 32-core machine that is 28 fewer threads; rendering real stickers took the same time per frame with 28% less CPU, 87% fewer context switches and 6 MB less memory.

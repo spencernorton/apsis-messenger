@@ -18,7 +18,7 @@ description: |
   - Forum topics with a full-height sidebar and inline expandable reply threads
   - In-app Telegram Mini Apps running inside WebKitGTK 6 with unified proxy routing
   - Frameless emoji and reaction animations, rich article link previews, and smooth scrolling
-  - Built-in censorship circumvention: managed Tor (obfs4/Snowflake), VLESS/Reality, Shadowsocks, SSH, SOCKS5, and MTProto proxies with top-5 lowest-ping quick switcher and kill switch
+  - Built-in censorship circumvention: managed Tor (obfs4 bridges), Shadowsocks, SOCKS5, and MTProto proxies with top-5 lowest-ping quick switcher and kill switch (SSH tunnels, Snowflake, VLESS/Reality and Hysteria2 need the .deb package, which uses ssh, snowflake-client and sing-box from the system)
   - Customisable dark and light bubble themes, chat folders, and multiple accounts
 
   Official builds connect with Apsis Messenger's registered Telegram API ID
@@ -42,8 +42,13 @@ apps:
     desktop: usr/share/applications/com.norvitech.ApsisMessenger.desktop
     common-id: com.norvitech.ApsisMessenger
     slots: [dbus-apsis-messenger]
+    # WebKit's web processes share this confinement (WebKitGTK does not nest its
+    # own sandbox in a Snap), so there is no `home`, `gsettings` or `unity7`:
+    # files go through the desktop portals and settings stay in the snap.
     plugs:
       - network
+      # Managed Tor and the proxy bridges listen on loopback ports.
+      - network-bind
       - network-status
       - desktop
       - desktop-legacy
@@ -54,9 +59,7 @@ apps:
       - audio-record
       - camera
       - screen-inhibit-control
-      - gsettings
-      - home
-      - unity7
+      # WebKit's multi-process model; without `allow-sandbox`.
       - browser-support
 
 slots:
