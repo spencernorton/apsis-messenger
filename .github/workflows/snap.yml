@@ -126,7 +126,8 @@ jobs:
           printf 'WebKit web process AppArmor labels, read outside the snap:\n%s' "$labels"
           [ "$status" -eq 0 ]
           grep -q '^sandbox-probe: all checks passed$' sandbox-probe.txt
-          grep -q '^sandbox-probe: ok: none of [1-9][0-9]* entries in the home folder can be opened$' sandbox-probe.txt
+          # No home access: either the folder cannot be listed, or nothing in it opens.
+          grep -Eq '^sandbox-probe: ok: (the home folder cannot be listed|none of [1-9][0-9]* entries in the home folder can be opened)' sandbox-probe.txt
           # WebKit's web process must run under the snap's enforced AppArmor profile.
           printf '%s' "$labels" | grep -qx 'snap\.apsis-messenger\.apsis-messenger (enforce)'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

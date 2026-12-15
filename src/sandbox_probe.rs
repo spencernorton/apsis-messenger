@@ -59,7 +59,8 @@ fn check_loopback_listener() -> bool {
 }
 
 /// Inside a Snap, `$HOME` is the snap's own folder and `SNAP_REAL_HOME` the user's.
-/// Every snap may list the user's home folder itself, so this opens what is in it.
+/// Without `home`, listing that folder is refused; where a confinement allows the
+/// listing, this also opens what is in it.
 fn check_home(in_snap: bool) -> bool {
     let Some(home) = std::env::var_os("SNAP_REAL_HOME")
         .or_else(|| std::env::var_os("HOME"))
