@@ -172,5 +172,7 @@ Apsis Messenger is a fork of [Paper Plane](https://github.com/paper-plane-develo
   <a href="https://github.com/spencernorton/norvi-os">NorviOS</a> ·
   <a href="https://github.com/spencernorton/indigo">Indigo</a> ·
   <a href="https://github.com/spencernorton/roadtrack">Road Track</a> ·
+  <a href="https://github.com/spencernorton/nighthawk-omada-shim">Nighthawk Omada Shim</a> ·
+  <a href="https://github.com/spencernorton/netgear-rs700s-firmware">Netgear RS700S Firmware</a> ·
   <a href="https://norvitech.com">norvitech.com</a>
 </p>
