@@ -41,8 +41,8 @@ const MAX_BRIDGE_LINE: usize = 1024;
 const MAX_BRIDGES: usize = 16;
 
 // The Tor Project's built-in bridges, as Tor Browser gets them
-// (POST https://bridges.torproject.org/moat/circumvention/builtin, fetched
-// 2026-11-25, duplicates removed).
+// (POST https://bridges.torproject.org/moat/circumvention/builtin, duplicates
+// removed).
 pub(crate) const BUILTIN_OBFS4: &[&str] = &[
     "obfs4 146.57.248.225:22 10A6CD36A537FCE513A322361547444B393989F0 cert=K1gDtDAIcUfeLqbstggjIw2rtgIKqdIhUlHp82XRqNSq/mtAjp1BIC9vHKJ2FAEpGssTPw iat-mode=0",
     "obfs4 37.218.245.14:38224 D9A82D2F9C2F65A18407B1D2B764F130847F8B5D cert=bjRaMrr1BRiAW8IE9U5z27fQaYgOhX1UCmOpg2pFpoMvo6ZgQMzLsaTzzQNTlm7hNcb+Sg iat-mode=0",

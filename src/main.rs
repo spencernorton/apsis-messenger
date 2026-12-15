@@ -27,6 +27,7 @@ mod mini_apps;
 mod proxy_links;
 mod proxy_bridge;
 mod proxy_manager;
+mod sandbox_probe;
 mod secret_chat;
 #[cfg(feature = "qa")]
 mod qa_chat;
@@ -117,6 +118,9 @@ fn main() -> ! {
             adw::init().expect("Failed to init GTK/libadwaita");
             if dict.contains("hw-probe") {
                 return hw_accel::run_probe();
+            }
+            if dict.contains("sandbox-probe") {
+                return sandbox_probe::run();
             }
             ui::init();
 
@@ -410,6 +414,15 @@ fn setup_cli<A: IsA<gio::Application>>(app: A) -> A {
         glib::OptionFlags::HIDDEN,
         glib::OptionArg::None,
         "Measure hardware video decoding through gtk::MediaFile and exit",
+        None,
+    );
+
+    app.add_main_option(
+        "sandbox-probe",
+        glib::Char::from(0),
+        glib::OptionFlags::HIDDEN,
+        glib::OptionArg::None,
+        "Check WebKit, loopback ports and home-folder access inside this package's confinement and exit",
         None,
     );
 

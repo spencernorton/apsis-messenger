@@ -1202,10 +1202,8 @@ fn runtime_config_dir() -> PathBuf {
     glib::user_runtime_dir().join("apsis-messenger").join("singbox")
 }
 
-// ---------------------------------------------------------------------------
 // Dedicated process-lifetime supervisor thread (keeps PR_SET_PDEATHSIG tied
 // to application lifetime even when start() runs on short-lived worker threads)
-// ---------------------------------------------------------------------------
 
 struct SpawnRequest {
     cmd: Command,
@@ -1298,9 +1296,7 @@ fn spawn_direct(mut cmd: Command) -> Result<Child, String> {
         .map_err(|e| format!("Could not start {program}: {e}"))
 }
 
-// ---------------------------------------------------------------------------
 // Kernel-backed Linux per-connection peer socket authentication
-// ---------------------------------------------------------------------------
 
 /// Verifies on Linux that the **actual established peer socket** connected to `stream`
 /// belongs to an open file descriptor of our live, un-reaped `child` process, BEFORE any

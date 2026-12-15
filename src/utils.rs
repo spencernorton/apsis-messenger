@@ -421,9 +421,7 @@ pub(crate) fn normalize_external_url(raw: &str) -> Option<String> {
     None
 }
 
-// ---------------------------------------------------------------------------
 // Link analysis and in-app link actions
-// ---------------------------------------------------------------------------
 
 /// Reverses [`escape`].
 fn unescape(text: &str) -> String {

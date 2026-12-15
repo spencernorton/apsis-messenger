@@ -62,9 +62,7 @@ const KILL_SWITCH_KEY: &str = "proxy-kill-switch";
 const FAILOVER_KEY: &str = "proxy-auto-failover";
 const MIGRATED_KEY: &str = "connection-settings-migrated";
 
-// ---------------------------------------------------------------------------
 // Entries
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum EntryId {
@@ -229,9 +227,7 @@ pub(crate) fn active_id(td_proxies: &[tdlib::types::AddedProxy]) -> EntryId {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Tor
-// ---------------------------------------------------------------------------
 
 /// The bridge Messenger's own Tor uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -336,7 +332,6 @@ impl TorBridge {
     }
 }
 
-
 pub(crate) fn tor_installed() -> bool {
     tor_sidecar::find_tor_binary().is_some()
 }
@@ -429,9 +424,7 @@ pub(crate) fn tor_progress_words(summary: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Events to the main thread
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
@@ -478,9 +471,7 @@ fn post(event: Event) {
     glib::MainContext::default().invoke(move || emit(&event));
 }
 
-// ---------------------------------------------------------------------------
 // TDLib connection state, the network gate and failover
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConnState {
@@ -804,9 +795,7 @@ fn migrate_once(active: &EntryId) {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Choosing a route
-// ---------------------------------------------------------------------------
 
 /// Makes `id` the route. Returns a short message for a toast.
 pub(crate) async fn select(id: &EntryId, client_id: i32) -> Result<String, String> {
@@ -1026,9 +1015,7 @@ pub(crate) async fn remove(entry: &Entry, client_id: i32) -> Result<(), String> 
     result
 }
 
-// ---------------------------------------------------------------------------
 // Pings
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ping {
@@ -1241,9 +1228,7 @@ pub(crate) enum InstallView {
     Failed(String),
 }
 
-// ---------------------------------------------------------------------------
 // Failover
-// ---------------------------------------------------------------------------
 
 /// The order failover tries: saved connections that answered, fastest first,
 /// then Tor (when installed); never Direct, never the current route.
@@ -1356,9 +1341,7 @@ async fn failover(client_id: i32) {
     log::info!("Failover: {from} is stuck and no other connection answered");
 }
 
-// ---------------------------------------------------------------------------
 // Snapshot for the views
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
 pub(crate) struct Snapshot {
@@ -1483,9 +1466,7 @@ pub(crate) fn summary(snap: &Snapshot) -> (String, String) {
     (title, subtitle)
 }
 
-// ---------------------------------------------------------------------------
 // Links and addresses for Add connection
-// ---------------------------------------------------------------------------
 
 /// What a pasted link or address is.
 #[derive(Clone, Debug)]

@@ -226,9 +226,7 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Norvi theme -> TDLib ThemeParameters / WebApp theme_params JSON
-// ---------------------------------------------------------------------------
 
 /// Resolves an `accent-preset` GSettings value to a concrete `#rrggbb` hex.
 /// `default`/unknown presets keep the cobalt fallback used by `crate::theme`.
@@ -443,9 +441,7 @@ impl LinkLimiter {
     }
 }
 
-// ---------------------------------------------------------------------------
 // TelegramWebviewProxy bridge events
-// ---------------------------------------------------------------------------
 
 /// One typed `TelegramWebviewProxy.postEvent(...)` message from a Mini App.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -717,9 +713,7 @@ fn data_json_field(data: &serde_json::Value, key: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Native embedded Mini App window
-// ---------------------------------------------------------------------------
 
 /// Name of the isolated script world that owns the native message handler. Page scripts
 /// (main world, any frame) cannot see `webkit.messageHandlers` there.
@@ -745,6 +739,23 @@ document.addEventListener("apsis-tg-post", function (e) { try { window.webkit.me
 
 fn eval_js(web_view: &webkit6::WebView, script: &str) {
     web_view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
+}
+
+/// The WebKit settings every Mini App view gets (`--sandbox-probe` uses them too).
+pub(crate) fn apply_web_view_settings(web_view: &webkit6::WebView) {
+    if let Some(settings) = webkit6::prelude::WebViewExt::settings(web_view) {
+        settings.set_enable_javascript(true);
+        settings.set_allow_file_access_from_file_urls(false);
+        settings.set_allow_universal_access_from_file_urls(false);
+        // Pinned rather than left to WebKit's defaults: WebRTC would let a page find the
+        // user's address around the proxy, and nothing here may open windows, modal
+        // dialogs or the inspector.
+        settings.set_enable_webrtc(false);
+        settings.set_enable_media_stream(false);
+        settings.set_javascript_can_open_windows_automatically(false);
+        settings.set_allow_modal_dialogs(false);
+        settings.set_enable_developer_extras(false);
+    }
 }
 
 /// Builds a `Telegram.WebView.receiveEvent(type, data)` call. `data_json`
@@ -867,19 +878,7 @@ pub(crate) fn present_mini_app_window(
         .hexpand(true)
         .vexpand(true)
         .build();
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(&web_view) {
-        settings.set_enable_javascript(true);
-        settings.set_allow_file_access_from_file_urls(false);
-        settings.set_allow_universal_access_from_file_urls(false);
-        // Pinned rather than left to WebKit's defaults: WebRTC would let a page find the
-        // user's address around the proxy, and nothing here may open windows, modal
-        // dialogs or the inspector.
-        settings.set_enable_webrtc(false);
-        settings.set_enable_media_stream(false);
-        settings.set_javascript_can_open_windows_automatically(false);
-        settings.set_allow_modal_dialogs(false);
-        settings.set_enable_developer_extras(false);
-    }
+    apply_web_view_settings(&web_view);
 
     // Header bar.
     let header = adw::HeaderBar::new();
@@ -1715,9 +1714,7 @@ fn push_custom_method_error(web_view: &webkit6::WebView, req_id: &str, error: &s
     eval_js(web_view, &js_receive_event("custom_method_invoked", &data));
 }
 
-// ---------------------------------------------------------------------------
 // High-level TDLib launch helpers
-// ---------------------------------------------------------------------------
 
 fn show_mini_app_error(parent: Option<&gtk::Window>, message: &str) {
     let Some(parent) = parent else {
@@ -2393,7 +2390,6 @@ mod tests {
         ));
         assert!(parse_bridge_message("not-json").is_none());
     }
-
 
     #[test]
     fn webapp_urls_reject_parser_differentials() {

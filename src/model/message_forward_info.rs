@@ -92,11 +92,6 @@ impl MessageForwardInfo {
             },
             Channel(data) => {
                 let chat = model::chat_or_placeholder(&chat.session_(), data.chat_id);
-                // let message = {
-                //     let weak = glib::WeakRef::new();
-                //     weak.set(chat.history().message_by_id(data.message_id).as_ref());
-                //     weak
-                // };
                 MessageForwardOrigin::Channel {
                     // author_signature: data.author_signature,
                     chat,

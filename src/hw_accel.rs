@@ -251,9 +251,7 @@ pub(crate) fn apply(enabled: bool) -> Selection {
     selection
 }
 
-// ---------------------------------------------------------------------------
 // `--hw-probe`: play generated clips through gtk::MediaFile and report what ran
-// ---------------------------------------------------------------------------
 
 /// Every element added to any bin while probing (from "element-added").
 static ADDED: Mutex<Vec<gst::Element>> = Mutex::new(Vec::new());
