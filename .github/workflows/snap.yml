@@ -86,7 +86,15 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb dbus-daemon
+          sudo apt-get install -y -qq --no-install-recommends xvfb
+          # snap run tracks the app in a systemd user scope, so the runner user needs a
+          # real user session (systemd --user and its session bus), not dbus-run-session.
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 0.2; done
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemctl --user is-system-running || true
           # Something in the home folder for the probe to try to open.
           echo canary > "$HOME/apsis-sandbox-canary.txt"
           mkdir -p "$HOME/Documents"
@@ -98,7 +106,7 @@ jobs:
           for _ in $(seq 100); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
           # browser-support denies the snap reading AppArmor labels, so the probe pauses
           # while this (unconfined) shell reads the web process's label from /proc.
-          DISPLAY=:99 APSIS_SANDBOX_PROBE_HOLD_SECS=20 timeout 300 dbus-run-session -- \
+          DISPLAY=:99 APSIS_SANDBOX_PROBE_HOLD_SECS=20 timeout 300 \
             snap run apsis-messenger --sandbox-probe > sandbox-probe.txt 2>&1 &
           probe_pid=$!
           labels=""
