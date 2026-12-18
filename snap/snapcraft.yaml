@@ -219,6 +219,7 @@ parts:
       - build-essential
       - cargo
       - clang
+      - cmake
       - desktop-file-utils
       - gettext
       - libadwaita-1-dev

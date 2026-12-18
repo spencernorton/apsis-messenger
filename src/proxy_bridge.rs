@@ -690,7 +690,7 @@ impl ServerCertVerifier for SpkiPinVerifier {
 }
 
 fn build_tls_client_config(params: &TlsTransportParams) -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut cfg = if let Some(pin) = params.spki_pin_sha256 {
         ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
@@ -2966,7 +2966,7 @@ fn spawn_tls_upstream_proxy(
     key_der: Vec<u8>,
     is_http_connect: bool,
 ) -> Result<(SocketAddr, Arc<AtomicBool>), String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let server_cfg = Arc::new(
         rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -4051,6 +4051,29 @@ mod tests {
         assert!(
             gtk::gio::Proxy::default_for_protocol("socks5").is_some(),
             "GLib GIO must support socks5 for WebKitGTK Mini Apps"
+        );
+    }
+
+    #[test]
+    fn tls_provider_enables_post_quantum_x25519mlkem768_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider.kx_groups.first().map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "aws-lc-rs provider must prefer X25519MLKEM768 first for TLS 1.3"
+        );
+        let cfg = build_tls_client_config(&TlsTransportParams {
+            host: "127.0.0.1".into(),
+            port: 443,
+            sni: Some("example.com".into()),
+            alpn: vec![],
+            spki_pin_sha256: None,
+        })
+        .expect("build TLS client config with aws-lc-rs");
+        assert_eq!(
+            cfg.crypto_provider().kx_groups.first().map(|g| g.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "ClientConfig must prefer X25519MLKEM768 key exchange"
         );
     }
 
