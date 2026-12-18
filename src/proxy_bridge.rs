@@ -4065,6 +4065,8 @@ mod tests {
         let cfg = build_tls_client_config(&TlsTransportParams {
             host: "127.0.0.1".into(),
             port: 443,
+            username: String::new(),
+            password: String::new(),
             sni: Some("example.com".into()),
             alpn: vec![],
             spki_pin_sha256: None,
