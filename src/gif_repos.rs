@@ -312,10 +312,7 @@ pub(crate) fn import_repos_json(raw: &str) -> Result<usize, String> {
             repo.id = generate_repo_id(&repo.name);
         }
         if let Some(existing) = repos.iter_mut().find(|r| r.id == repo.id) {
-            // Re-importing a redacted export must not wipe a stored key.
-            if repo.api_key.is_empty() {
-                repo.api_key = existing.api_key.clone();
-            }
+            keep_stored_key(&mut repo, existing);
             *existing = repo;
         } else {
             repos.push(repo);
@@ -329,6 +326,17 @@ pub(crate) fn import_repos_json(raw: &str) -> Result<usize, String> {
     }
     save_repos(&repos)?;
     Ok(imported)
+}
+
+/// Re-importing a redacted export must not wipe a stored key. The key goes only to the server
+/// it was entered for: an edited export can name another one.
+fn keep_stored_key(repo: &mut GifRepoConfig, stored: &GifRepoConfig) {
+    if repo.api_key.is_empty()
+        && repo.kind == stored.kind
+        && repo.endpoint_or_path == stored.endpoint_or_path
+    {
+        repo.api_key = stored.api_key.clone();
+    }
 }
 
 fn is_private_or_local_host(host: &str) -> bool {
@@ -569,7 +577,11 @@ fn curl_single_hop(
     // Always pass URL, optional auth headers, and active proxy via `--config -` on stdin, never argv.
     let mut cmd = Command::new("curl");
     cmd.args([
+        // First: the user's ~/.curlrc could change the route.
+        "-q",
         "-fsS",
+        // `[1-9]` and `{a,b}` in an address are part of it, not a list of addresses.
+        "--globoff",
         "--max-time",
         &max_time_secs.to_string(),
         "--max-filesize",
@@ -602,6 +614,9 @@ fn curl_single_hop(
     config.push_str(&resolve_line);
     if let Some(proxy_line) = proxy_stanza {
         config.push_str(&proxy_line);
+    } else if crate::proxy_bridge::is_loopback_host(&host) {
+        // An `http_proxy` variable would send a request for this computer to that proxy.
+        config.push_str("noproxy = \"*\"\n");
     }
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(config.as_bytes());
@@ -1503,12 +1518,10 @@ pub(crate) fn show_manage_gif_repos_dialog(
     let dialog = builder.build();
 
     let toast_overlay = adw::ToastOverlay::new();
-    let show_toast: Rc<dyn Fn(String)> = {
-        let overlay = toast_overlay.clone();
-        Rc::new(move |msg: String| {
-            overlay.add_toast(adw::Toast::new(&msg));
-        })
-    };
+    // This and `rebuild` hold the widgets weakly: handlers of those widgets own both.
+    let show_toast: Rc<dyn Fn(String)> = Rc::new(clone!(#[weak] toast_overlay, move |msg: String| {
+        toast_overlay.add_toast(utils::toast(&msg));
+    }));
 
     let tv = adw::ToolbarView::new();
     tv.add_top_bar(&adw::HeaderBar::new());
@@ -1539,14 +1552,13 @@ pub(crate) fn show_manage_gif_repos_dialog(
     status_label.add_css_class("dim-label");
     vbox.append(&status_label);
 
-    let rebuild_holder: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    let rebuild_holder: Rc<RefCell<std::rc::Weak<dyn Fn()>>> =
+        Rc::new(RefCell::new(std::rc::Weak::<fn()>::new()));
     let rebuild: Rc<dyn Fn()> = {
         let holder = rebuild_holder.clone();
-        let list = repos_list.clone();
-        let status = status_label.clone();
         let toast = show_toast.clone();
         let changed = on_changed.clone();
-        Rc::new(move || {
+        Rc::new(clone!(#[weak(rename_to = list)] repos_list, #[weak(rename_to = status)] status_label, move || {
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
@@ -1587,7 +1599,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
                             Ok(_) => changed(),
                             Err(e) => {
                                 toast(e);
-                                if let Some(f) = holder.borrow().clone() {
+                                if let Some(f) = holder.borrow().upgrade() {
                                     f();
                                 }
                             }
@@ -1651,7 +1663,7 @@ pub(crate) fn show_manage_gif_repos_dialog(
                                     &[("name", &repo_name_for_delete)],
                                 ));
                                 changed();
-                                if let Some(f) = holder.borrow().clone() {
+                                if let Some(f) = holder.borrow().upgrade() {
                                     f();
                                 }
                             }
@@ -1662,9 +1674,9 @@ pub(crate) fn show_manage_gif_repos_dialog(
                 row.add_suffix(&delete_btn);
                 list.append(&row);
             }
-        })
+        }))
     };
-    *rebuild_holder.borrow_mut() = Some(rebuild.clone());
+    *rebuild_holder.borrow_mut() = Rc::downgrade(&rebuild);
 
     let add_group = adw::PreferencesGroup::builder()
         .title(gettext("+ Add Custom GIF Repository"))
@@ -1990,7 +2002,7 @@ pub(crate) fn build_gif_browser_sandbox_window(
                                     format!("{} · {}", item.title, item.repo_name)
                                 };
                                 btn.connect_clicked(clone!(#[weak] overlay, move |_| {
-                                    overlay.add_toast(adw::Toast::new(&title));
+                                    overlay.add_toast(utils::toast(&title));
                                 }));
                                 flow.insert(&btn, -1);
                             }
@@ -2061,6 +2073,47 @@ mod tests {
         assert!(same_origin("https://h.example/x", "https://h.example:443/y"));
         assert!(!same_origin("https://h.example/x", "http://h.example/y"));
         assert!(!same_origin("/srv/gifs", "http://h.example/y"));
+    }
+
+    /// curl would read `[1-3]` and `{a,b}` as six addresses to fetch.
+    #[test]
+    fn an_address_from_a_repository_is_one_address() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/[1-3]{{a,b}}.gif", server.local_addr().unwrap());
+        let request = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut head = [0u8; 1024];
+            let n = stream.read(&mut head).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            String::from_utf8_lossy(&head[..n]).lines().next().unwrap().to_string()
+        });
+        let hop = curl_single_hop(&url, "", false, 5, 100, FetchScope::Configured).unwrap();
+        assert_eq!(hop.body, b"ok");
+        assert_eq!(request.join().unwrap(), "GET /[1-3]{a,b}.gif HTTP/1.1");
+    }
+
+    #[test]
+    fn a_stored_key_stays_with_its_server() {
+        let stored = GifRepoConfig {
+            id: "a".into(),
+            name: "Gifs".into(),
+            kind: GifRepoKind::CustomJson,
+            endpoint_or_path: "https://gifs.example/api".into(),
+            api_key: "key".into(),
+            enabled: true,
+        };
+        let mut same = GifRepoConfig { api_key: String::new(), name: "New name".into(), ..stored.clone() };
+        keep_stored_key(&mut same, &stored);
+        assert_eq!(same.api_key, "key");
+        let mut other = GifRepoConfig {
+            endpoint_or_path: "https://other.example/api".into(),
+            api_key: String::new(),
+            ..stored.clone()
+        };
+        keep_stored_key(&mut other, &stored);
+        assert_eq!(other.api_key, "");
     }
 
     fn crc32(data: &[u8]) -> u32 {

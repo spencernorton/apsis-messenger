@@ -164,13 +164,16 @@ impl MessageLocation {
                 source_id.remove();
             }
 
-            if live_period > 0 {
-                if let Some(user) = message.sender().as_user() {
-                    imp.map.set_custom_marker(Some(
-                        ui::AvatarMapMarker::from(user).upcast(),
-                    ));
-                }
+            // A recycled row may still show the previous sender's picture.
+            let sender = message.sender();
+            imp.map.set_custom_marker(
+                sender
+                    .as_user()
+                    .filter(|_| live_period > 0)
+                    .map(|user| ui::AvatarMapMarker::from(user).upcast()),
+            );
 
+            if live_period > 0 {
                 let message_date = message.date();
                 if let Some(last_update_date) = self.update_time(message_date, live_period)
                 {
@@ -201,7 +204,14 @@ impl MessageLocation {
 
                                     glib::ControlFlow::Continue
                                 }
-                                None => glib::ControlFlow::Break,
+                                None => {
+                                    // This source ends here; removing it later would panic.
+                                    let imp = obj.imp();
+                                    imp.expire_source_id.take();
+                                    imp.caption_box.set_visible(false);
+                                    imp.message_bubble.remove_css_class("live-location");
+                                    glib::ControlFlow::Break
+                                }
                             }
                         }),
                     );

@@ -92,14 +92,7 @@ mod imp {
             let click = gtk::GestureClick::builder().button(1).build();
             click.connect_released(clone!(#[weak] bubble, move |_, n_press, _, _| {
                 if n_press == 1 && bubble.has_css_class("emoji-only") {
-                    bubble.remove_css_class("anim-emoji-tap");
-                    bubble.add_css_class("anim-emoji-tap");
-                    let weak = bubble.downgrade();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(260), move || {
-                        if let Some(b) = weak.upgrade() {
-                            b.remove_css_class("anim-emoji-tap");
-                        }
-                    });
+                    ui::motion::pulse_css_class(&bubble, "anim-emoji-tap", 260);
                 }
             }));
             self.message_bubble.add_controller(click);

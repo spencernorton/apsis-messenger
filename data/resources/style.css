@@ -374,9 +374,11 @@ button.reaction-pill.anim-react-calm {
   animation: bubble-enter-calm 140ms ease-out forwards;
 }
 
+/* The ring alone marks the message when nothing may move. */
 messagebubble.jump-highlight,
 .jump-highlight {
-  animation: bubble-jump-shimmer 950ms ease-in-out;
+  box-shadow: 0 0 0 3px alpha(@accent_bg_color, 0.85);
+  animation: bubble-jump-shimmer 950ms ease-in-out forwards;
 }
 
 /* === Motion (v0.24.0): reply, chat open, chat list and composer === */
@@ -1779,6 +1781,21 @@ button.transcribe-pill-btn:hover {
 
   .norvi-lock-shield {
     background-color: #12141a;
+  }
+}
+
+/* The desktop asks for less motion. What the app itself starts asks motion.rs. */
+@media (prefers-reduced-motion: reduce) {
+  messagebubble.jump-highlight,
+  .jump-highlight,
+  popover.menu box.reaction-strip.opening {
+    animation: none;
+  }
+
+  button.reaction-pill:hover,
+  button.reaction-strip-cell:hover,
+  button.reaction-strip-cell:active {
+    transform: none;
   }
 }
 

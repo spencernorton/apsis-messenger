@@ -580,6 +580,7 @@ pub(crate) fn message_content(message: &model::Message) -> String {
 pub(crate) fn message_content_summary(content: &tdlib::enums::MessageContent) -> Option<String> {
     use tdlib::enums::MessageContent::*;
 
+    let plain = text_concealing_spoilers;
     Some(match content {
         MessageStory(_) => gettext("Story"),
         MessageGame(data) if data.game.title.is_empty() => gettext("Game"),
@@ -590,14 +591,14 @@ pub(crate) fn message_content_summary(content: &tdlib::enums::MessageContent) ->
         }
         MessageRichMessage(_) => gettext("Rich message"),
         MessageWidget(data) if data.caption.text.is_empty() => gettext("Widget"),
-        MessageWidget(data) => gettext_f("Widget, {caption}", &[("caption", &data.caption.text)]),
+        MessageWidget(data) => gettext_f("Widget, {caption}", &[("caption", &plain(&data.caption))]),
         MessagePaidMedia(data) if data.caption.text.is_empty() => gettext("Paid media"),
         MessagePaidMedia(data) => {
-            gettext_f("Paid media, {caption}", &[("caption", &data.caption.text)])
+            gettext_f("Paid media, {caption}", &[("caption", &plain(&data.caption))])
         }
         MessageChecklist(data) if data.list.title.text.is_empty() => gettext("Checklist"),
         MessageChecklist(data) => {
-            gettext_f("Checklist, {title}", &[("title", &data.list.title.text)])
+            gettext_f("Checklist, {title}", &[("title", &plain(&data.list.title))])
         }
         MessageStakeDice(_) => gettext("Dice stake"),
         MessageGiveaway(data) => ngettext_count(
@@ -686,13 +687,13 @@ pub(crate) fn message_content_summary(content: &tdlib::enums::MessageContent) ->
         // A gift's text is the sender's own note: nothing else shows it.
         MessageGiftedPremium(data) if data.text.text.is_empty() => gettext("Telegram Premium gift"),
         MessageGiftedPremium(data) => {
-            gettext_f("Telegram Premium gift, {text}", &[("text", &data.text.text)])
+            gettext_f("Telegram Premium gift, {text}", &[("text", &plain(&data.text))])
         }
         MessagePremiumGiftCode(data) if data.text.text.is_empty() => {
             gettext("Telegram Premium gift code")
         }
         MessagePremiumGiftCode(data) => {
-            gettext_f("Telegram Premium gift code, {text}", &[("text", &data.text.text)])
+            gettext_f("Telegram Premium gift code, {text}", &[("text", &plain(&data.text))])
         }
         MessageGiveawayCreated(_) => gettext("Giveaway created"),
         MessageGiveawayCompleted(data) => ngettext_count(
@@ -718,7 +719,7 @@ pub(crate) fn message_content_summary(content: &tdlib::enums::MessageContent) ->
             data.star_count,
         ),
         MessageGift(data) if data.text.text.is_empty() => gettext("Gift"),
-        MessageGift(data) => gettext_f("Gift, {text}", &[("text", &data.text.text)]),
+        MessageGift(data) => gettext_f("Gift, {text}", &[("text", &plain(&data.text))]),
         MessageUpgradedGift(data) if data.gift.title.is_empty() => gettext("Unique gift"),
         MessageUpgradedGift(data) => {
             gettext_f("Unique gift, {title}", &[("title", &data.gift.title)])
@@ -1124,7 +1125,7 @@ fn message_pin_message(id: MessageId, chat: &model::Chat, sender: &model::Messag
         Some(message) => match message.content().0 {
             MessageText(data) => {
                 const TEXT_LENGTH: usize = 32;
-                let text = utils::truncate_with_ellipsis(&data.text.text, TEXT_LENGTH, "…");
+                let text = utils::truncate_with_ellipsis(&text_concealing_spoilers(&data.text), TEXT_LENGTH, "…");
 
                 gettext_f("{sender} pinned \"{text}\"", &[("text", &text)])
             }
@@ -1186,6 +1187,21 @@ mod spoiler_tests {
             ],
         };
         assert_eq!(text_concealing_spoilers(&text), "the ▒▒▒▒▒▒ ▒▒▒ ▒▒ ▒ really");
+    }
+
+    #[test]
+    fn summaries_mask_spoilers() {
+        let paid = tdlib::enums::MessageContent::MessagePaidMedia(tdlib::types::MessagePaidMedia {
+            caption: tdlib::types::FormattedText {
+                text: "the butler".to_string(),
+                entities: vec![entity(4, 6, tdlib::enums::TextEntityType::Spoiler)],
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            super::message_content_summary(&paid).as_deref(),
+            Some("Paid media, the ▒▒▒▒▒▒")
+        );
     }
 
     #[test]

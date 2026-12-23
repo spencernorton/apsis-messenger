@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use std::time::Instant;
 
+use gtk::glib;
 use gtk::prelude::*;
 
 use crate::theme::BubbleAnimation;
@@ -93,10 +94,24 @@ pub(crate) fn spring_position(t: f64, damping: f64, omega: f64) -> f64 {
     1.0 - envelope * ((wd * t).cos() + (damping * omega / wd) * (wd * t).sin())
 }
 
-/// Whether motion should play: GTK's global switch and the user's bubble animation style.
+/// Whether things may move by themselves: GTK's global switch, and the desktop's Reduced Motion
+/// setting, which leaves that switch on.
+pub(crate) fn motion_allowed() -> bool {
+    gtk::Settings::default()
+        .is_none_or(|settings| settings.is_gtk_enable_animations() && !reduced_motion(&settings))
+}
+
+/// Read by name: only GTK 4.22 and newer has this setting.
+fn reduced_motion(settings: &gtk::Settings) -> bool {
+    const NAME: &str = "gtk-interface-reduced-motion";
+    settings.find_property(NAME).is_some()
+        && glib::EnumValue::from_value(&settings.property_value(NAME))
+            .is_some_and(|(_, value)| value.nick() == "reduce")
+}
+
+/// Whether chat motion should play: `motion_allowed` and the user's bubble animation style.
 pub(crate) fn animations_enabled() -> bool {
-    gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations())
-        && crate::theme::current_bubble_animation() != BubbleAnimation::Off
+    motion_allowed() && crate::theme::current_bubble_animation() != BubbleAnimation::Off
 }
 
 /// An entrance belongs to one message of one chat of one account (message ids are
@@ -169,21 +184,41 @@ pub(crate) fn is_fresh_list_entry(created: Instant) -> bool {
         && created.duration_since(*epoch) > Duration::from_secs(5)
 }
 
-/// Adds `class` to `widget` and removes it after `ms`, restarting a CSS animation.
-/// Nothing plays when animations are off (GTK's switch or the Bubble animation "Off").
+thread_local! {
+    /// The pending timer of each one-shot class, by widget address and class.
+    static PULSES: RefCell<HashMap<(usize, &'static str), glib::SourceId>> = RefCell::default();
+}
+
+/// Plays the CSS animation of `class` on `widget` once, see `hold_css_class`.
+/// Nothing plays when animations are off (the system's settings or the Bubble animation "Off").
 pub(crate) fn pulse_css_class(widget: &impl IsA<gtk::Widget>, class: &'static str, ms: u64) {
-    if !animations_enabled() {
-        return;
+    if animations_enabled() {
+        hold_css_class(widget, class, ms);
     }
+}
+
+/// Keeps `class` on `widget` for `ms`. A second call starts over, its CSS animation included.
+pub(crate) fn hold_css_class(widget: &impl IsA<gtk::Widget>, class: &'static str, ms: u64) {
     let widget = widget.as_ref();
-    widget.remove_css_class(class);
+    if widget.has_css_class(class) {
+        widget.remove_css_class(class);
+        // Asking for the color makes GTK work out the style without the class. Otherwise the
+        // next frame sees no change and the animation does not start over.
+        widget.color();
+    }
     widget.add_css_class(class);
+
+    let key = (widget.as_ptr() as usize, class);
     let weak = widget.downgrade();
-    gtk::glib::timeout_add_local_once(Duration::from_millis(ms), move || {
-        if let Some(w) = weak.upgrade() {
-            w.remove_css_class(class);
+    let timer = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+        PULSES.with_borrow_mut(|pulses| pulses.remove(&key));
+        if let Some(widget) = weak.upgrade() {
+            widget.remove_css_class(class);
         }
     });
+    if let Some(older) = PULSES.with_borrow_mut(|pulses| pulses.insert(key, timer)) {
+        older.remove();
+    }
 }
 
 #[cfg(test)]

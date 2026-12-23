@@ -429,13 +429,13 @@ impl MediaViewerWindow {
                         .basename()
                         .and_then(|b| b.to_str().map(str::to_owned))
                         .unwrap_or_else(|| gettext("file"));
-                    self.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                    self.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                         "Saved {name}",
                         &[("name", &saved_name)],
                     )));
                 }
                 Err(e) => {
-                    self.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                    self.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                         "Failed to save file: {error}",
                         &[("error", &e.to_string())],
                     )));
@@ -463,7 +463,7 @@ impl MediaViewerWindow {
             None => false,
         };
         if !allowed {
-            self.imp().toast_overlay.add_toast(adw::Toast::new(&gettext(
+            self.imp().toast_overlay.add_toast(utils::toast(&gettext(
                 "This content is protected and cannot be saved or opened outside the app",
             )));
         }

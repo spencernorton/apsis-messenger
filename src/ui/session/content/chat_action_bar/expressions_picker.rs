@@ -1,6 +1,13 @@
 use super::*;
 
 impl ChatActionBar {
+    /// Opens the emoji panel as its button does (for the QA sandbox).
+    #[cfg(feature = "qa")]
+    pub(crate) fn qa_open_expressions(&self) -> Option<gtk::Popover> {
+        self.show_emoji_chooser(&self.imp().message_entry.get());
+        self.imp().expressions_popover.borrow().clone()
+    }
+
     pub(super) fn show_emoji_chooser(&self, parent: &impl IsA<gtk::Widget>) {
         if let Some(old) = self.imp().expressions_popover.take() {
             old.popdown();
@@ -33,23 +40,30 @@ impl ChatActionBar {
         root_box.append(&switcher);
         root_box.append(&stack);
 
-        // Tab 1: Emoji
-        let chooser = gtk::EmojiChooser::new();
-        chooser.set_has_arrow(false);
-        // Embed EmojiChooser child or provide quick grid + native chooser button:
-        // Note: gtk::EmojiChooser is itself a Popover subclass and cannot be packed inside another Popover!
-        // Build a rich categorized Emoji grid + search entry directly inside Tab 1!
-        let _ = chooser;
         let emoji_tab = self.build_emoji_tab(&popover);
         stack.add_titled_with_icon(&emoji_tab, Some("emoji"), &gettext("Emoji"), "face-smile-symbolic");
-
-        // Tab 2: Stickers (#112)
-        let stickers_tab = self.build_stickers_tab(&popover);
-        stack.add_titled_with_icon(&stickers_tab, Some("stickers"), &gettext("Stickers"), "starred-symbolic");
-
-        // Tab 3: Saved GIFs (#629)
-        let gifs_tab = self.build_gifs_tab(&popover);
-        stack.add_titled_with_icon(&gifs_tab, Some("gifs"), &gettext("GIFs"), "media-playback-start-symbolic");
+        // Filled when first shown: both ask Telegram for lists and load dozens of pictures.
+        for (name, title, icon) in [
+            ("stickers", gettext("Stickers"), "starred-symbolic"),
+            ("gifs", gettext("GIFs"), "media-playback-start-symbolic"),
+        ] {
+            stack.add_titled_with_icon(&adw::Bin::new(), Some(name), &title, icon);
+        }
+        stack.connect_visible_child_notify(
+            clone!(#[weak(rename_to = obj)] self, #[weak] popover, move |stack| {
+                let Some(page) = stack.visible_child().and_downcast::<adw::Bin>() else {
+                    return;
+                };
+                if page.child().is_none() {
+                    let tab = if stack.visible_child_name().as_deref() == Some("gifs") {
+                        obj.build_gifs_tab(&popover)
+                    } else {
+                        obj.build_stickers_tab(&popover)
+                    };
+                    page.set_child(Some(&tab));
+                }
+            }),
+        );
 
         popover.set_child(Some(&root_box));
         popover.set_parent(parent);
@@ -272,7 +286,7 @@ impl ChatActionBar {
                 }
                 let ql = q.trim().to_ascii_lowercase();
                 let cat = active_category.borrow().clone();
-                let animate_ok = gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+                let animate_ok = ui::motion::motion_allowed();
                 let mut animated_hydrated = 0usize;
 
                 for &(em, kw, item_cat) in EMOJI_PALETTE {
@@ -338,14 +352,7 @@ impl ChatActionBar {
 
                     let em_s = em.to_string();
                     btn.connect_clicked(clone!(#[weak] obj, #[weak] popover, move |clicked| {
-                        clicked.remove_css_class("anim-emoji-tap");
-                        clicked.add_css_class("anim-emoji-tap");
-                        let weak_b = clicked.downgrade();
-                        glib::timeout_add_local_once(std::time::Duration::from_millis(220), move || {
-                            if let Some(b) = weak_b.upgrade() {
-                                b.remove_css_class("anim-emoji-tap");
-                            }
-                        });
+                        ui::motion::pulse_css_class(clicked, "anim-emoji-tap", 220);
                         if let Some(st) = clicked.child().and_downcast::<ui::Sticker>() {
                             st.play_animation();
                         }
@@ -591,19 +598,26 @@ impl ChatActionBar {
             }
         });
 
+        // Counts the clicks: a pack that loads slowly must not replace the one clicked after it.
+        let clicks = std::rc::Rc::new(Cell::new(0u32));
+
         let render_recent = render_stickers.clone();
         let recent_pill = gtk::Button::with_label(&gettext("Recent"));
         recent_pill.add_css_class("flat");
-        recent_pill.connect_clicked(move |_| {
+        recent_pill.connect_clicked(clone!(#[strong] clicks, move |_| {
             let render_cb = render_recent.clone();
-            utils::spawn(async move {
+            clicks.set(clicks.get() + 1);
+            let click = clicks.get();
+            utils::spawn(clone!(#[strong] clicks, async move {
                 if let Ok(tdlib::enums::Stickers::Stickers(s)) =
                     tdlib::functions::get_recent_stickers(false, client_id).await
                 {
-                    render_cb(s.stickers);
+                    if clicks.get() == click {
+                        render_cb(s.stickers);
+                    }
                 }
-            });
-        });
+            }));
+        }));
         packs_bar.append(&recent_pill);
 
         let render_init = render_stickers.clone();
@@ -611,7 +625,7 @@ impl ChatActionBar {
             if let Ok(tdlib::enums::Stickers::Stickers(s)) =
                 tdlib::functions::get_recent_stickers(false, client_id).await
             {
-                if !s.stickers.is_empty() {
+                if !s.stickers.is_empty() && clicks.get() == 0 {
                     render_init(s.stickers);
                 }
             }
@@ -629,16 +643,20 @@ impl ChatActionBar {
                     pbtn.add_css_class("flat");
                     pbtn.set_tooltip_text(Some(&set_info.title));
                     let render_pack = render_stickers.clone();
-                    pbtn.connect_clicked(move |_| {
+                    pbtn.connect_clicked(clone!(#[strong] clicks, move |_| {
                         let cb = render_pack.clone();
-                        utils::spawn(async move {
+                        clicks.set(clicks.get() + 1);
+                        let click = clicks.get();
+                        utils::spawn(clone!(#[strong] clicks, async move {
                             if let Ok(tdlib::enums::StickerSet::StickerSet(full)) =
                                 tdlib::functions::get_sticker_set(set_id, client_id).await
                             {
-                                cb(full.stickers);
+                                if clicks.get() == click {
+                                    cb(full.stickers);
+                                }
                             }
-                        });
-                    });
+                        }));
+                    }));
                     packs_bar.append(&pbtn);
                 }
             }
@@ -658,8 +676,6 @@ impl ChatActionBar {
         };
         let session = chat.session_();
         let client_id = session.client_().id();
-        let popover_owned = popover.clone();
-        let obj_weak = self.downgrade();
 
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let source_dropdown = gtk::DropDown::builder().hexpand(true).build();
@@ -702,20 +718,9 @@ impl ChatActionBar {
             std::rc::Rc::new(RefCell::new(vec![None]));
         let load_seq: std::rc::Rc<Cell<u64>> = std::rc::Rc::new(Cell::new(0));
 
-        let load: std::rc::Rc<dyn Fn()> = {
-            let sources = sources.clone();
-            let seq = load_seq.clone();
-            let dropdown = source_dropdown.clone();
-            let search_entry = search.clone();
-            let flow_box = flow.clone();
-            let status_label = status.clone();
-            let session = session.clone();
-            let popover = popover_owned.clone();
-            let obj_weak = obj_weak.clone();
-            std::rc::Rc::new(move || {
-                let Some(obj) = obj_weak.upgrade() else {
-                    return;
-                };
+        // Weak: handlers of these widgets own `load`, and a circle would keep the picker forever.
+        let load: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(
+            clone!(#[weak(rename_to = obj)] self, #[weak] popover, #[weak] session, #[weak(rename_to = dropdown)] source_dropdown, #[weak(rename_to = search_entry)] search, #[weak(rename_to = flow_box)] flow, #[weak(rename_to = status_label)] status, #[strong] sources, #[strong(rename_to = seq)] load_seq, move || {
                 let my_seq = seq.get().wrapping_add(1);
                 seq.set(my_seq);
                 while let Some(child) = flow_box.first_child() {
@@ -795,14 +800,11 @@ impl ChatActionBar {
                         }));
                     }
                 }
-            })
-        };
+            }),
+        );
 
-        let refresh_sources: std::rc::Rc<dyn Fn()> = {
-            let sources = sources.clone();
-            let dropdown = source_dropdown.clone();
-            let load = load.clone();
-            std::rc::Rc::new(move || {
+        let refresh_sources: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(
+            clone!(#[weak(rename_to = dropdown)] source_dropdown, #[strong] load, move || {
                 let enabled: Vec<crate::gif_repos::GifRepoConfig> =
                     crate::gif_repos::list_repos()
                         .into_iter()
@@ -819,8 +821,8 @@ impl ChatActionBar {
                 dropdown.set_selected(0);
                 *sources.borrow_mut() = slots;
                 load();
-            })
-        };
+            }),
+        );
 
         source_dropdown.connect_selected_notify(clone!(#[strong] load, move |_| {
             load();
@@ -841,10 +843,13 @@ impl ChatActionBar {
     }
 
     /// The chat, topic and reply the composer points at right now. Senders that await something
-    /// (a download) before sending capture it at the click, not after.
+    /// (a download, a dialog) before sending capture it at the click, not after: a click on a
+    /// notification opens another chat behind a dialog.
     pub(super) fn send_target(&self) -> Option<SendTarget> {
+        let chat = self.chat()?;
         Some(SendTarget {
-            chat: self.chat()?,
+            client_id: chat.session()?.client()?.id(),
+            chat,
             thread_id: self.imp().active_thread_id.get(),
             reply_id: self.imp().state.get().replying(),
         })
@@ -860,14 +865,14 @@ impl ChatActionBar {
         }
     }
 
+    /// False when it was refused; the user has then been told.
     pub(super) async fn send_input_content_to(
         &self,
         target: SendTarget,
         content: tdlib::enums::InputMessageContent,
         options: Option<tdlib::types::MessageSendOptions>,
-    ) {
+    ) -> bool {
         let chat_id = target.chat.id();
-        let client_id = target.chat.session_().client_().id();
         let reply_to = utils::reply_to_message(target.reply_id);
 
         match tdlib::functions::send_message(
@@ -876,7 +881,7 @@ impl ChatActionBar {
             reply_to,
             options,
             content,
-            client_id,
+            target.client_id,
         )
         .await
         {
@@ -888,22 +893,28 @@ impl ChatActionBar {
                 {
                     self.set_state(ChatActionBarState::Composing);
                 }
+                true
             }
             Err(e) => {
                 utils::show_toast(
                     self,
                     gettext_f("Failed to send: {error}", &[("error", &e.message)]),
                 );
+                false
             }
         }
     }
 }
 
 /// Where a message goes, captured when the user asked for it.
+#[derive(Clone)]
 pub(super) struct SendTarget {
-    chat: model::Chat,
-    thread_id: i64,
-    reply_id: i64,
+    pub(super) chat: model::Chat,
+    /// Kept here because a dialog can stay open for longer than its account, and the chat of an
+    /// account that ended no longer knows it.
+    pub(super) client_id: i32,
+    pub(super) thread_id: i64,
+    pub(super) reply_id: i64,
 }
 
 pub(super) fn build_saved_gif_tile(

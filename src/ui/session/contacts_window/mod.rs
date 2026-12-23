@@ -219,7 +219,7 @@ impl ContactsWindow {
     fn refresh_contacts(&self) {
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let ok = obj.fetch_contacts().await;
-            obj.imp().toast_overlay.add_toast(adw::Toast::new(&if ok {
+            obj.imp().toast_overlay.add_toast(utils::toast(&if ok {
                 gettext("Contacts refreshed")
             } else {
                 gettext("Could not refresh contacts")
@@ -235,7 +235,7 @@ impl ContactsWindow {
             .and_downcast::<model::User>()
         else {
             imp.toast_overlay
-                .add_toast(adw::Toast::new(&gettext("Select a contact first")));
+                .add_toast(utils::toast(&gettext("Select a contact first")));
             return;
         };
 
@@ -285,10 +285,10 @@ impl ContactsWindow {
                             }
                             obj.imp()
                                 .toast_overlay
-                                .add_toast(adw::Toast::new(&gettext("Contact removed")));
+                                .add_toast(utils::toast(&gettext("Contact removed")));
                         }
                         Err(e) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                            obj.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                                 "Could not remove contact: {error}",
                                 &[("error", &e.message)],
                             )));
@@ -393,10 +393,10 @@ impl ContactsWindow {
                                 first_row.set_text(&parsed.first_name);
                                 last_row.set_text(&parsed.last_name);
                                 phone_row.set_text(&parsed.phone);
-                                toast_overlay.add_toast(adw::Toast::new(&gettext("Contact imported")));
+                                toast_overlay.add_toast(utils::toast(&gettext("Contact imported")));
                             }
                             Err(error) => {
-                                toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                                toast_overlay.add_toast(utils::toast(&gettext_f(
                                     "Could not import contact: {error}",
                                     &[("error", &error)],
                                 )));
@@ -412,7 +412,7 @@ impl ContactsWindow {
                 let last_name = last_row.text().trim().to_string();
                 let phone_number = phone_row.text().trim().to_string();
                 if first_name.is_empty() || phone_number.is_empty() {
-                    toast_overlay.add_toast(adw::Toast::new(&gettext(
+                    toast_overlay.add_toast(utils::toast(&gettext(
                         "First name and phone number are required",
                     )));
                     return;
@@ -433,10 +433,10 @@ impl ContactsWindow {
                             obj.fetch_contacts().await;
                             obj.imp()
                                 .toast_overlay
-                                .add_toast(adw::Toast::new(&gettext("Contact added")));
+                                .add_toast(utils::toast(&gettext("Contact added")));
                         }
                         Err(e) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                            obj.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                                 "Could not add contact: {error}",
                                 &[("error", &e.message)],
                             )));

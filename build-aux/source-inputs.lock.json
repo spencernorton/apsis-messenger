@@ -12,7 +12,8 @@
       "patches": [
         "build-aux/gtk-reversed-list-4.22.patch",
         "build-aux/gtk-gstsink-gl-context-leak-4.22.patch",
-        "build-aux/gtk-gstmediafile-play-last-ref-4.22.patch"
+        "build-aux/gtk-gstmediafile-play-last-ref-4.22.patch",
+        "build-aux/gtk-hidden-focus-leak-4.22.patch"
       ]
     },
     {

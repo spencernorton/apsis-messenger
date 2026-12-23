@@ -68,7 +68,15 @@ mod imp {
 
             self.client_manager
                 .connect_client_removed(clone!(#[weak] obj, move |_, client| {
+                    ui::CallWindow::close_for_removed(client);
                     if Some(client) == obj.active_client().as_ref() {
+                        if let Some(window) = obj
+                            .root()
+                            .and_downcast::<gtk::Window>()
+                            .and_downcast::<ui::Window>()
+                        {
+                            window.close_account_windows();
+                        }
                         obj.restore_last_session()
                     }
                 }));

@@ -1033,6 +1033,8 @@ impl ChatHistory {
             dialog.close();
             utils::spawn(clone!(#[weak] obj, async move {
                 match tdlib::functions::get_chat_message_by_date(chat_id, ts, client_id).await {
+                    // Another chat was opened meanwhile.
+                    _ if obj.chat().is_none_or(|chat| chat.id() != chat_id) => {}
                     Ok(tdlib::enums::Message::Message(m)) => {
                         obj.scroll_to_message(m.id);
                     }
@@ -1466,11 +1468,15 @@ impl ChatHistory {
 
             let new_msg_handler =
                 chat.connect_new_message(clone!(#[weak(rename_to = obj)] self, move |_, msg| {
-                    if msg.is_outgoing() {
-                        obj.imp().background.animate();
-                    } else {
+                    if !msg.is_outgoing() {
                         obj.count_unread_in_other_topic(&msg);
                     }
+                    if msg.reply_to().is_some() {
+                        obj.bump_thread_state_rev();
+                    }
+                }));
+            let deleted_msg_handler =
+                chat.connect_deleted_message(clone!(#[weak(rename_to = obj)] self, move |_, msg| {
                     if msg.reply_to().is_some() {
                         obj.bump_thread_state_rev();
                     }
@@ -1492,6 +1498,7 @@ impl ChatHistory {
             }));
             imp.chat_handlers.replace(vec![
                 new_msg_handler,
+                deleted_msg_handler,
                 pin_changed_handler,
                 perm_handler,
                 flags_handler,
@@ -1656,7 +1663,7 @@ impl ChatHistory {
             self.cancel_smooth_scroll();
             return glib::Propagation::Proceed;
         }
-        if !smooth_scroll_animations_enabled() {
+        if !ui::motion::motion_allowed() {
             return glib::Propagation::Proceed;
         }
 
@@ -1696,7 +1703,7 @@ impl ChatHistory {
         let clamped = target.clamp(min_val, max_val);
 
         if !self.is_mapped()
-            || !smooth_scroll_animations_enabled()
+            || !ui::motion::motion_allowed()
             || (clamped - adj.value()).abs() <= 0.5
         {
             self.cancel_smooth_scroll();
@@ -1810,7 +1817,7 @@ impl ChatHistory {
         }
 
         // When already near the bottom with latest messages loaded, glide smoothly down.
-        if smooth_scroll_animations_enabled() && self.is_mapped() {
+        if ui::motion::motion_allowed() && self.is_mapped() {
             if let Some(adj) = imp.list_view.vadjustment() {
                 let bottom = (adj.upper() - adj.page_size()).max(adj.lower());
                 let dist = (bottom - adj.value()).max(0.0);
@@ -2584,6 +2591,8 @@ impl ChatHistory {
                     dialog.set_close_response("close");
                     dialog.present();
                 }
+            } else if obj.imp().jump_seq.get() == seq {
+                utils::show_toast(&obj, gettext("This message is no longer available"));
             }
         }));
     }
@@ -2692,10 +2701,6 @@ impl Drop for ViewGateGuard {
 
 fn is_forum(chat: &model::Chat) -> bool {
     matches!(chat.chat_type(), model::ChatType::Supergroup(ref sg) if sg.is_forum())
-}
-
-fn smooth_scroll_animations_enabled() -> bool {
-    gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations())
 }
 
 pub(crate) fn smooth_wheel_step_px(page_size: f64) -> f64 {

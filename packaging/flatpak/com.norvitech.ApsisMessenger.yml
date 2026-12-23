@@ -104,6 +104,8 @@ modules:
         path: patches/gtk-gstsink-gl-context-leak-4.22.patch
       - type: patch
         path: patches/gtk-gstmediafile-play-last-ref-4.22.patch
+      - type: patch
+        path: patches/gtk-hidden-focus-leak-4.22.patch
 
   # TDLib 1.8.71 (tdjson shared library only, bounded parallel jobs for low-RAM builders).
   - name: tdlib

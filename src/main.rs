@@ -71,6 +71,11 @@ fn main() -> ! {
     // otherwise each keep freed memory in an arena of their own. Before any thread starts.
     // SAFETY: mallopt only changes allocator tuning; no other thread exists yet.
     unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
+    // The process that draws animated stickers for the app.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == ui::LottieAnimation::RENDERER_ARG) {
+        ui::LottieAnimation::run_renderer();
+        std::process::exit(0);
+    }
     // First, while no other thread exists: remove_var races with getenv elsewhere.
     let env_api = (take_env("TG_API_ID"), take_env("TG_API_HASH"));
     // Still single-threaded: setlocale reads the environment unsynchronized.

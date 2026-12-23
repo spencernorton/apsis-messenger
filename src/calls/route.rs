@@ -186,6 +186,9 @@ pub(crate) fn decide(inputs: &RouteInputs, wants_proxy_tunnel: bool) -> RouteDec
 /// The route for a call whose window did not settle one beforehand, from what
 /// the app knows without asking Telegram: only when that is unambiguous.
 pub(crate) fn fallback_route() -> Result<CallRoute, ()> {
+    if !crate::proxy_bridge::web_route_known() {
+        return Err(());
+    }
     let kill_switch = crate::connection::kill_switch_enabled();
     let egress = crate::proxy_bridge::active_egress_proxy();
     let proxy = egress

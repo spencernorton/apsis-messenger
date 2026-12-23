@@ -967,6 +967,14 @@ impl SidecarCleanup {
         crate::tor_sidecar::stop_child(&self.child);
     }
 
+    fn has_exited(&self) -> bool {
+        self.child
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_mut()
+            .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
+    }
+
     fn remove_files(&self) {
         let paths: Vec<PathBuf> = self
             .cleanup_paths
@@ -1004,16 +1012,6 @@ pub(crate) struct LocalBridgeHandle {
 }
 
 impl LocalBridgeHandle {
-    /// Returns a `socks5h://user:pass@127.0.0.1:<port>` URI for internal client wiring (never log!).
-    pub(crate) fn internal_socks5h_uri(&self) -> String {
-        format!(
-            "socks5h://{}:{}@127.0.0.1:{}",
-            self.session_user,
-            self.session_pass,
-            self.listen_addr.port()
-        )
-    }
-
     pub(crate) fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect_timeout(&self.listen_addr, Duration::from_millis(150));
@@ -2095,19 +2093,22 @@ pub(crate) struct ActiveEgressProxy {
     pub display_endpoint: String,
     /// Full proxy URI for internal client wiring (e.g. `socks5h://u:p@127.0.0.1:port`); NEVER log!
     pub internal_proxy_uri: String,
-    pub is_bridge: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EgressDecision {
     AllowDirect,
     UseProxy(String),
+    /// Never connect directly is on, or the route is not known yet.
     BlockedByKillSwitch(String),
     /// The route is an MTProto/web proxy that cannot carry web content.
     TelegramOnlyProxy(String),
 }
 
 struct GlobalProxyState {
+    /// Whether [`sync_active_tdlib_proxy`] has told the route of the account on screen. Until
+    /// then no web request goes out: the route may be Tor.
+    route_known: bool,
     /// Kind of the enabled TDLib proxy when it can only carry Telegram traffic
     /// (MTProto or a web proxy), so non-Telegram egress has no proxy to use.
     telegram_only_proxy: Option<String>,
@@ -2120,6 +2121,7 @@ fn global_state() -> &'static RwLock<GlobalProxyState> {
     static STATE: OnceLock<RwLock<GlobalProxyState>> = OnceLock::new();
     STATE.get_or_init(|| {
         RwLock::new(GlobalProxyState {
+            route_known: false,
             active_proxy: None,
             active_bridge: None,
             telegram_only_proxy: None,
@@ -2145,7 +2147,9 @@ pub(crate) fn set_kill_switch_override(val: Option<bool>) {
     }
 }
 
-/// Updates the unified egress proxy from a native TDLib proxy (`SOCKS5`/`HTTP`/`MTProto`).
+/// Makes TDLib's enabled proxy the route of everything that is not Telegram (Mini Apps, maps,
+/// GIF sources). The only writer of that route; a bridge arrives here as the loopback SOCKS5
+/// entry TDLib uses for it.
 pub(crate) fn sync_active_tdlib_proxy(proxy: Option<&tdlib::types::AddedProxy>) {
     let next = proxy.and_then(|added| {
         if !added.is_enabled {
@@ -2172,7 +2176,6 @@ pub(crate) fn sync_active_tdlib_proxy(proxy: Option<&tdlib::types::AddedProxy>) 
                     kind_label: "SOCKS5".to_string(),
                     display_endpoint: format!("{}:{}", p.server, p.port),
                     internal_proxy_uri: format!("socks5h://{auth}{host}:{}", p.port),
-                    is_bridge: false,
                 })
             }
             tdlib::enums::ProxyType::Http(h) => {
@@ -2194,7 +2197,6 @@ pub(crate) fn sync_active_tdlib_proxy(proxy: Option<&tdlib::types::AddedProxy>) 
                     kind_label: "HTTP".to_string(),
                     display_endpoint: format!("{}:{}", p.server, p.port),
                     internal_proxy_uri: format!("http://{auth}{host}:{}", p.port),
-                    is_bridge: false,
                 })
             }
             tdlib::enums::ProxyType::Mtproto(_) | tdlib::enums::ProxyType::Web(_) => {
@@ -2217,60 +2219,65 @@ pub(crate) fn sync_active_tdlib_proxy(proxy: Option<&tdlib::types::AddedProxy>) 
     });
 
     if let Ok(mut guard) = global_state().write() {
-        // Keep active encrypted bridge if TDLib is currently pointed at our own loopback bridge
-        if let Some(ref bridge) = guard.active_bridge {
-            if let Some(p) = proxy {
-                if p.is_enabled
-                    && p.proxy.server == "127.0.0.1"
-                    && p.proxy.port == i32::from(bridge.listen_addr.port())
-                {
-                    return;
-                }
-            }
-        }
+        guard.route_known = true;
         guard.active_proxy = next;
         guard.telegram_only_proxy = telegram_only;
     }
 }
 
-/// Activates an encrypted local bridge as the unified egress proxy for TDLib, Mini Apps, and GIFs.
+/// Another account comes on screen: its route is not known before the next
+/// [`sync_active_tdlib_proxy`].
+pub(crate) fn forget_web_route() {
+    if let Ok(mut guard) = global_state().write() {
+        guard.route_known = false;
+        guard.active_proxy = None;
+        guard.telegram_only_proxy = None;
+    }
+}
+
+pub(crate) fn web_route_known() -> bool {
+    global_state().read().is_ok_and(|g| g.route_known)
+}
+
+/// Starts and publishes a bridge and routes web traffic through it, as choosing it does.
 #[cfg(any(test, feature = "qa"))]
 pub(crate) fn activate_bridge_transport(
     transport: BridgeTransport,
 ) -> Result<Arc<LocalBridgeHandle>, String> {
     let handle = start_local_bridge(transport)?;
     publish_bridge(handle.clone())?;
+    sync_active_tdlib_proxy(Some(&tdlib::types::AddedProxy {
+        id: 0,
+        comment: String::new(),
+        last_used_date: 0,
+        is_enabled: true,
+        proxy: crate::proxy_manager::bridge_proxy(&handle),
+    }));
     Ok(handle)
 }
 
-/// Makes a started bridge the unified egress proxy and stops the one it replaces.
+/// Makes a started bridge the running one and stops the one it replaces. Web traffic follows
+/// once the account on screen uses it ([`sync_active_tdlib_proxy`]).
 pub(crate) fn publish_bridge(handle: Arc<LocalBridgeHandle>) -> Result<(), String> {
-    let proxy = ActiveEgressProxy {
-        kind_label: handle.transport_label.clone(),
-        display_endpoint: handle.display_endpoint.clone(),
-        internal_proxy_uri: handle.internal_socks5h_uri(),
-        is_bridge: true,
-    };
-    let old = {
-        let mut guard = global_state()
-            .write()
-            .map_err(|_| "Proxy state lock poisoned".to_string())?;
-        guard.active_proxy = Some(proxy);
-        guard.telegram_only_proxy = None;
-        guard.active_bridge.replace(handle)
-    };
+    let old = global_state()
+        .write()
+        .map_err(|_| "Proxy state lock poisoned".to_string())?
+        .active_bridge
+        .replace(handle);
     if let Some(old_bridge) = old {
         old_bridge.stop();
     }
     Ok(())
 }
 
-/// The running loopback bridge, if any.
+/// The running loopback bridge, if any. One whose program (ssh, sing-box, tor) has ended does
+/// not count.
 pub(crate) fn active_bridge_handle() -> Option<Arc<LocalBridgeHandle>> {
     global_state()
         .read()
         .ok()
         .and_then(|g| g.active_bridge.clone())
+        .filter(|bridge| !bridge.sidecar.has_exited())
 }
 
 /// Starts a bridge that will replace the running one. Messenger's own Tor
@@ -2284,7 +2291,7 @@ pub(crate) fn start_replacement_bridge(
     if matches!(transport, BridgeTransport::TorManaged { .. })
         && active_bridge_handle().is_some_and(|b| b.managed_tor)
     {
-        clear_active_proxy();
+        shutdown_active_bridge();
     }
     start_local_bridge_asked_at(transport, tor_epoch)
 }
@@ -2300,20 +2307,16 @@ pub(crate) fn telegram_only_proxy_active() -> bool {
     global_state().read().is_ok_and(|g| g.telegram_only_proxy.is_some())
 }
 
-pub(crate) fn clear_active_proxy() {
-    let old = if let Ok(mut guard) = global_state().write() {
-        guard.active_proxy = None;
-        guard.active_bridge.take()
-    } else {
-        None
-    };
+/// Stops the running bridge. Web traffic stays on its closed port, and so fails, until
+/// [`sync_active_tdlib_proxy`] gives it the next route.
+pub(crate) fn shutdown_active_bridge() {
+    let old = global_state()
+        .write()
+        .ok()
+        .and_then(|mut guard| guard.active_bridge.take());
     if let Some(b) = old {
         b.stop();
     }
-}
-
-pub(crate) fn shutdown_active_bridge() {
-    clear_active_proxy();
 }
 
 fn percent_encode_userinfo(s: &str) -> String {
@@ -2410,8 +2413,12 @@ pub(crate) fn egress_decision_for_url(target_url: &str, allow_loopback_bypass: b
         return EgressDecision::AllowDirect;
     }
     let (active, telegram_only) = match global_state().read() {
-        Ok(g) => (g.active_proxy.clone(), g.telegram_only_proxy.clone()),
-        Err(_) => (None, None),
+        Ok(g) if g.route_known => (g.active_proxy.clone(), g.telegram_only_proxy.clone()),
+        _ => {
+            return EgressDecision::BlockedByKillSwitch(
+                "The connection of this account is not set up yet; try again in a moment".to_string(),
+            )
+        }
     };
     if let Some(active) = active {
         return EgressDecision::UseProxy(active.internal_proxy_uri);
@@ -2437,8 +2444,9 @@ pub(crate) fn egress_decision_for_url(target_url: &str, allow_loopback_bypass: b
 pub(crate) fn curl_proxy_config_stanza(target_url: &str) -> Result<Option<String>, String> {
     match egress_decision_for_url(target_url, true) {
         EgressDecision::AllowDirect => Ok(None),
+        // The empty `noproxy` overrides a NO_PROXY variable, which would send curl past the proxy.
         EgressDecision::UseProxy(uri) => Ok(Some(format!(
-            "proxy = \"{}\"\n",
+            "proxy = \"{}\"\nnoproxy = \"\"\n",
             utils::curl_config_escape(&uri)
         ))),
         EgressDecision::BlockedByKillSwitch(reason) | EgressDecision::TelegramOnlyProxy(reason) => {
@@ -2467,7 +2475,8 @@ pub(crate) fn webkit_proxy_uri(uri: &str) -> String {
 /// Why a WebKit session got no route.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WebkitRouteRefusal {
-    /// Never connect directly is on and no proxy carries web content.
+    /// Never connect directly is on and no proxy carries web content, or the route is not
+    /// known yet.
     KillSwitch(String),
     /// The route is an MTProto/web proxy; direct would need the user's explicit say-so.
     TelegramOnlyProxy(String),
@@ -3420,7 +3429,8 @@ pub(crate) fn run_advanced_proxy_self_test() -> Result<AdvancedProxyTestReport, 
     drop(live_secondary);
 
     // 5. Strict Kill-Switch & curl proxy stanza verification
-    clear_active_proxy();
+    shutdown_active_bridge();
+    sync_active_tdlib_proxy(None);
     set_kill_switch_override(Some(true));
     let kill_switch_blocked_direct = matches!(
         egress_decision_for_url("https://api.tenor.com/v2/search", true),
@@ -3434,7 +3444,8 @@ pub(crate) fn run_advanced_proxy_self_test() -> Result<AdvancedProxyTestReport, 
         .as_deref()
         .is_some_and(|s| s.starts_with("proxy = \"socks5h://") && s.contains("127.0.0.1:"));
     active_b.stop();
-    clear_active_proxy();
+    shutdown_active_bridge();
+    sync_active_tdlib_proxy(None);
     set_kill_switch_override(None);
 
     // Cleanup all test servers
@@ -3846,8 +3857,12 @@ mod tests {
         assert!(!cfg_paths[0].exists(), "sing-box config must be deleted on stop");
     }
 
+    /// Tests that change the app-wide route take turns.
+    static ROUTE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn live_loopback_advanced_proxy_suite_passes() {
+        let _turn = ROUTE.lock().unwrap_or_else(|p| p.into_inner());
         let rep = run_advanced_proxy_self_test().expect("advanced proxy self-test");
         assert!(rep.all_passed(), "report failed: {rep:?}");
     }
@@ -3916,7 +3931,9 @@ mod tests {
 
     #[test]
     fn egress_decision_enforces_kill_switch_and_loopback_bypass() {
-        clear_active_proxy();
+        let _turn = ROUTE.lock().unwrap_or_else(|p| p.into_inner());
+        shutdown_active_bridge();
+        sync_active_tdlib_proxy(None);
         set_kill_switch_override(Some(true));
         assert!(matches!(
             egress_decision_for_url("https://api.example.com/v1", true),
@@ -3932,6 +3949,69 @@ mod tests {
         ));
         assert!(curl_proxy_config_stanza("https://api.example.com/v1").is_err());
         set_kill_switch_override(None);
+    }
+
+    #[test]
+    fn no_web_request_before_the_route_is_known() {
+        let _turn = ROUTE.lock().unwrap_or_else(|p| p.into_inner());
+        set_kill_switch_override(Some(false));
+        let decide = |url| egress_decision_for_url(url, true);
+        forget_web_route();
+        assert!(matches!(decide("https://webapp.example.com/"), EgressDecision::BlockedByKillSwitch(_)));
+        assert_eq!(decide("http://127.0.0.1:8080/local"), EgressDecision::AllowDirect);
+        sync_active_tdlib_proxy(None);
+        assert_eq!(decide("https://webapp.example.com/"), EgressDecision::AllowDirect);
+        set_kill_switch_override(None);
+    }
+
+    /// Mini Apps, maps and GIF sources never leave a bridge for a direct connection on their
+    /// own: not after another account was on screen, and not while the bridge restarts.
+    #[test]
+    fn web_traffic_stays_on_the_bridge() {
+        let _turn = ROUTE.lock().unwrap_or_else(|p| p.into_inner());
+        set_kill_switch_override(Some(false));
+        let decide = || egress_decision_for_url("https://webapp.example.com/", false);
+        let uri = format!("ss://chacha20-ietf-poly1305:{}@192.0.2.1:8388", "pw");
+        let bridge = activate_bridge_transport(parse_bridge_uri(&uri).unwrap()).unwrap();
+        let entry = tdlib::types::AddedProxy {
+            id: 1,
+            comment: String::new(),
+            last_used_date: 0,
+            is_enabled: true,
+            proxy: crate::proxy_manager::bridge_proxy(&bridge),
+        };
+        let through_bridge = decide();
+        let port = format!("@127.0.0.1:{}", bridge.listen_addr.port());
+        assert!(matches!(&through_bridge, EgressDecision::UseProxy(uri) if uri.ends_with(&port)));
+
+        // Another account, connected directly, is shown and left again.
+        sync_active_tdlib_proxy(None);
+        assert_eq!(decide(), EgressDecision::AllowDirect);
+        sync_active_tdlib_proxy(Some(&entry));
+        assert_eq!(decide(), through_bridge);
+
+        // Tor stops before its replacement is ready.
+        shutdown_active_bridge();
+        assert_eq!(decide(), through_bridge);
+
+        sync_active_tdlib_proxy(None);
+        set_kill_switch_override(None);
+    }
+
+    /// An ssh, sing-box or tor that ended must not count as the running bridge, or nothing
+    /// would ever start it again.
+    #[test]
+    fn a_bridge_whose_program_ended_is_not_running() {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let shared: crate::tor_sidecar::SharedChild = Arc::new(Mutex::new(Some(child)));
+        let sidecar = SidecarCleanup::new(Some(shared), Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !sidecar.has_exited() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(sidecar.has_exited());
+        // A transport that needs no program is alive as long as it is published.
+        assert!(!SidecarCleanup::new(None, Vec::new()).has_exited());
     }
 
     #[test]
@@ -4106,7 +4186,7 @@ mod tests {
         let mut reply = [0u8; 2];
         s.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [0x05, 0x02]);
-        clear_active_proxy();
+        shutdown_active_bridge();
     }
 
     /// Live proof, run by hand: starts Messenger's own Tor and the loopback

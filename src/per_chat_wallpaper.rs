@@ -232,7 +232,7 @@ pub(crate) fn show_chat_wallpaper_dialog(
         .subtitle(if state.borrow().image_path.is_empty() {
             gettext("Choose a local photo for this chat")
         } else {
-            state.borrow().image_path.clone()
+            utils::escape(&state.borrow().image_path)
         })
         .activatable(true)
         .build();
@@ -266,7 +266,7 @@ pub(crate) fn show_chat_wallpaper_dialog(
 
     let theme_row = adw::ActionRow::builder()
         .title(gettext("Telegram Theme Background"))
-        .subtitle(gettext("The animated gradient of the chat's Telegram theme"))
+        .subtitle(gettext("A gradient in Telegram's colors"))
         .activatable(true)
         .build();
     group.add(&theme_row);
@@ -378,7 +378,7 @@ pub(crate) fn show_chat_wallpaper_dialog(
                     }
                     if let Some(p) = file.path() {
                         let path_str = p.to_string_lossy().into_owned();
-                        pick_row.set_subtitle(&path_str);
+                        pick_row.set_subtitle(&utils::escape(&path_str));
                         let mut ov = st_in.borrow_mut();
                         ov.mode = "custom-image".to_string();
                         ov.image_path = path_str;

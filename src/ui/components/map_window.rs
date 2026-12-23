@@ -189,13 +189,14 @@ impl MapWindow {
 
         map.set_interactive(false);
 
-        animation_zoom.play();
-        animation_lat.play();
-        animation_lon.play();
-
-        imp.center_marker_animations[0].replace(Some(animation_zoom));
-        imp.center_marker_animations[1].replace(Some(animation_lat));
-        imp.center_marker_animations[2].replace(Some(animation_lon));
+        // All kept before the first one plays: with animations off each is over at once.
+        let animations = [animation_zoom, animation_lat, animation_lon];
+        for (kept, animation) in imp.center_marker_animations.iter().zip(&animations) {
+            kept.replace(Some(animation.clone()));
+        }
+        for animation in &animations {
+            animation.play();
+        }
     }
 
     fn update_center_marker_animations(

@@ -171,8 +171,9 @@ impl ChatHistoryModel {
             if replacing != 0 && obj.replace_message(replacing, message.clone()) {
                 return;
             }
-            // Do not create a timeline discontinuity if detached on an old slice (#445)
-            if !obj.has_unloaded_newer() {
+            // Do not create a timeline discontinuity if detached on an old slice (#445).
+            // Messages of other topics would push the open topic's own out of the window.
+            if !obj.has_unloaded_newer() && message_in_thread(obj.thread_filter(), &message) {
                 obj.push_front(message);
             }
         }));
@@ -384,6 +385,7 @@ impl ChatHistoryModel {
 
     /// Random-access bidirectional slice load centered on `anchor_message_id` (#445).
     /// Fetches `half_window` newer and `half_window` older messages in one TDLib call without sequential paging.
+    /// Returns false, and leaves the loaded messages alone, when that message is gone.
     pub(crate) async fn load_around_message(
         &self,
         anchor_message_id: i64,
@@ -399,37 +401,21 @@ impl ChatHistoryModel {
         let Some(chat) = imp.chat.upgrade() else {
             return Ok(false);
         };
+        let thread_id = imp.thread_filter.get();
+        if thread_id == PENDING_TOPIC {
+            return Ok(false);
+        }
 
         let generation = self.begin_load();
-        let client_id = chat.session_().client_().id();
         let hw = half_window.clamp(10, 45);
+        let mut slice = Self::fetch_page(&chat, thread_id, anchor_message_id, -hw, hw * 2 + 1).await;
 
-        let slice_res = tdlib::functions::get_chat_history(
-            chat.id(),
-            anchor_message_id,
-            -hw,
-            hw * 2 + 1,
-            false,
-            client_id,
-        )
-        .await;
-
-        let mut slice_msgs: Vec<model::Message> = match slice_res {
-            Ok(tdlib::enums::Messages::Messages(data)) => data
-                .messages
-                .into_iter()
-                .flatten()
-                .map(|td_m| chat.upsert_td_message(td_m))
-                .collect(),
-            Err(e) => {
-                self.finish_load(generation);
-                return Err(ChatHistoryError::Tdlib(e));
-            }
-        };
-
-        if !slice_msgs.iter().any(|m| m.id() == anchor_message_id) {
-            if let Ok(anchor_msg) = chat.fetch_message(anchor_message_id).await {
-                slice_msgs.push(anchor_msg);
+        // Around a message that is gone, TDLib answers with its neighbours.
+        let is_anchor = |m: &model::Message| m.id() == anchor_message_id;
+        if let Ok(slice) = &mut slice {
+            if !slice.iter().any(is_anchor) {
+                let anchor = chat.fetch_message(anchor_message_id).await.ok();
+                slice.extend(anchor.filter(|m| message_in_thread(thread_id, m)));
             }
         }
 
@@ -437,7 +423,8 @@ impl ChatHistoryModel {
             return Ok(false);
         }
 
-        if slice_msgs.is_empty() {
+        let slice_msgs = slice.map_err(ChatHistoryError::Tdlib)?;
+        if !slice_msgs.iter().any(is_anchor) {
             return Ok(false);
         }
 
@@ -932,7 +919,7 @@ impl ChatHistoryModel {
             .collect()
     }
 
-    /// Returns a compact summary (count, up to 3 unique repliers, latest single-line snippet,
+    /// Returns a compact summary (ids, up to 3 unique repliers, latest single-line snippet,
     /// and latest timestamp) for loaded local replies to `root_message_id`.
     pub(crate) fn reply_summary_for(&self, root_message_id: i64) -> Option<LocalReplySummary> {
         let chain = self.reply_chain_for(root_message_id);
@@ -960,7 +947,7 @@ impl ChatHistoryModel {
             .collect::<Vec<_>>()
             .join(" ");
         Some(LocalReplySummary {
-            count: chain.len() as u32,
+            ids: chain.iter().map(model::Message::id).collect(),
             repliers,
             latest_preview,
             latest_date: latest.date(),
@@ -970,7 +957,7 @@ impl ChatHistoryModel {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LocalReplySummary {
-    pub(crate) count: u32,
+    pub(crate) ids: Vec<i64>,
     pub(crate) repliers: Vec<model::MessageSender>,
     pub(crate) latest_preview: String,
     pub(crate) latest_date: i32,

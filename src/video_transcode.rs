@@ -570,23 +570,24 @@ fn parse_probe(value: &serde_json::Value) -> Option<SourceInfo> {
         std::mem::swap(&mut width, &mut height);
     }
     let text = |v: Option<&serde_json::Value>| -> Option<f64> { v?.as_str()?.parse().ok() };
-    let duration = text(stream.get("duration")).or_else(|| text(value.get("format")?.get("duration")))?;
+    let duration = text(stream.get("duration")).or_else(|| text(value.get("format")?.get("duration")))
+        .unwrap_or(0.0);
     let fps = stream
         .get("r_frame_rate")
         .and_then(|r| r.as_str())
         .and_then(parse_rate)
         .unwrap_or(30.0);
-    (width > 0 && height > 0 && duration > 0.0).then_some(SourceInfo { width, height, fps, duration })
+    (width > 0 && height > 0).then_some(SourceInfo { width, height, fps, duration })
 }
 
-/// Displayed size, frame rate and duration of the first video stream.
-pub(crate) fn probe_source(path: &Path) -> Option<SourceInfo> {
+/// Displayed size, frame rate and duration (0 when the file does not say) of the first video
+/// stream.
+/// `formats` names the only demuxers a file of remote origin may use.
+pub(crate) fn probe_source(path: &Path, formats: Option<&str>) -> Option<SourceInfo> {
     let mut cmd = Command::new("ffprobe");
-    cmd.args([
-        "-v",
-        "quiet",
-        "-protocol_whitelist",
-        "file",
+    cmd.args(["-v", "quiet", "-protocol_whitelist", "file"])
+        .args(crate::media_probe::format_whitelist_args(formats))
+        .args([
         "-select_streams",
         "v:0",
         "-show_entries",
@@ -753,6 +754,9 @@ mod tests {
         assert!((i.fps - 29.97).abs() < 0.01 && i.duration == 12.5);
         let v = serde_json::json!({"streams": [{"width": 640, "height": 360}], "format": {"duration": "3.0"}});
         assert_eq!(parse_probe(&v).map(|i| i.duration), Some(3.0));
+        // A clip recorded in a browser has no duration, but a size.
+        let v = serde_json::json!({"streams": [{"width": 640, "height": 360}], "format": {}});
+        assert_eq!(parse_probe(&v).map(|i| (i.width, i.duration)), Some((640, 0.0)));
         assert!(parse_probe(&serde_json::json!({"streams": []})).is_none());
     }
 
@@ -780,7 +784,7 @@ mod tests {
         }
         let tmp = crate::utils::PrivateTempDir::with_prefix("pp-vt").expect("tmp");
         let input = make_sample(tmp.path());
-        let info = probe_source(&input).expect("probe");
+        let info = probe_source(&input, None).expect("probe");
         assert_eq!((info.width, info.height), (1280, 720));
         let spec = plan(&info, Preset::P480).expect("plan");
         let sw = Encoder::new(Backend::Software, None);
@@ -790,7 +794,7 @@ mod tests {
         run_ffmpeg(&sw, &input, &out, &spec, info.duration, &Cancel::default(), &mut |f| last = f)
             .expect("encode");
         assert!(last > 0.0, "progress was reported");
-        let out_info = probe_source(&out).expect("probe out");
+        let out_info = probe_source(&out, None).expect("probe out");
         assert_eq!((out_info.width, out_info.height), (852, 480));
 
         let cancelled = Cancel::default();
@@ -808,7 +812,7 @@ mod tests {
         let Ok(sample) = std::env::var("VT_SAMPLE") else { return };
         let tmp = crate::utils::PrivateTempDir::with_prefix("pp-vt-bench").expect("tmp");
         let input = PathBuf::from(sample);
-        let info = probe_source(&input).expect("probe");
+        let info = probe_source(&input, None).expect("probe");
         for preset in [Preset::P1080, Preset::P720, Preset::P480] {
             let Some(spec) = plan(&info, preset) else { continue };
             for enc in available_encoders() {

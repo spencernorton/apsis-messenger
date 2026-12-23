@@ -145,7 +145,7 @@ pub(crate) fn show_qr_modal(
     let overlay_copy = toast_overlay.clone();
     copy_btn.connect_clicked(move |btn| {
         btn.clipboard().set_text(&payload_copy);
-        overlay_copy.add_toast(adw::Toast::new(&gettext("Copied to clipboard")));
+        overlay_copy.add_toast(utils::toast(&gettext("Copied to clipboard")));
     });
 
     let fname = suggested_filename.to_string();
@@ -174,8 +174,8 @@ pub(crate) fn show_qr_modal(
                         })
                         .await;
                         match res {
-                            Ok(Ok(())) => overlay.add_toast(adw::Toast::new(&gettext("QR code saved (0600)"))),
-                            _ => overlay.add_toast(adw::Toast::new(&gettext("Could not save QR code"))),
+                            Ok(Ok(())) => overlay.add_toast(utils::toast(&gettext("QR code saved (0600)"))),
+                            _ => overlay.add_toast(utils::toast(&gettext("Could not save QR code"))),
                         }
                     });
                 }

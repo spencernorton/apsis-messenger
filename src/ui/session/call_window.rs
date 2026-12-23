@@ -58,6 +58,10 @@ struct WindowState {
     group_offer_had_video: bool,
     hand_raised: bool,
     joining: bool,
+    /// The audio source of the newest join; an answer to an older one is ignored.
+    join_source: i32,
+    /// Whether Telegram last said that this account is muted for the whole group.
+    muted_for_group: bool,
     /// The group call's route was accepted (see `choose_route`); no group
     /// media starts before that.
     group_route_accepted: bool,
@@ -107,6 +111,8 @@ impl Default for WindowState {
             group_offer_had_video: false,
             hand_raised: false,
             joining: false,
+            join_source: 0,
+            muted_for_group: false,
             group_route_accepted: false,
             status_text: String::new(),
             connected_at: None,
@@ -228,7 +234,36 @@ glib::wrapper! {
         @extends gtk::Widget, gtk::Window, adw::Window;
 }
 
+thread_local! {
+    /// The window of the newest call. Kept here and not in the main window's widgets: those are
+    /// rebuilt with every account switch, and a call can also start from a profile window.
+    static NEWEST: glib::WeakRef<CallWindow> = glib::WeakRef::new();
+}
+
 impl CallWindow {
+    /// The window of the call that runs now, whichever account or window started it.
+    pub(crate) fn running() -> Option<Self> {
+        NEWEST.with(glib::WeakRef::upgrade).filter(Self::is_in_use)
+    }
+
+    /// Hangs up the running call. The task ends once Telegram has been told. A call that still
+    /// rings here is left alone: another device can answer it.
+    pub(crate) fn hang_up_running() -> Option<glib::JoinHandle<()>> {
+        Self::running()
+            .filter(|window| !window.widgets().incoming_bar.get_visible())?
+            .end_call()
+    }
+
+    /// Closes the running call of an account that was removed. Telegram dropped the call with
+    /// the account; the microphone and the camera would stay on.
+    pub(crate) fn close_for_removed(client: &model::Client) {
+        if let Some(window) = Self::running() {
+            if window.session().map_or(true, |session| session.client_() == *client) {
+                window.finish_call(gettext("Call ended"));
+            }
+        }
+    }
+
     /// Creates a window for an existing (incoming or already-ringing)
     /// 1-on-1 call.
     pub(crate) fn new_p2p(
@@ -264,13 +299,18 @@ impl CallWindow {
     }
 
     /// Creates a window and starts an outgoing 1-on-1 call via TDLib. The
-    /// call id is adopted from the first matching `Update::Call`.
+    /// call id is adopted from the first matching `Update::Call`. One call at
+    /// a time: a running call's window is shown instead.
     pub(crate) fn start_outgoing(
         parent: Option<&gtk::Window>,
         session: &model::ClientStateSession,
         user_id: i64,
         is_video: bool,
-    ) -> Self {
+    ) {
+        if let Some(running) = Self::running() {
+            running.present();
+            return;
+        }
         let obj: Self = glib::Object::builder()
             .property("transient-for", parent)
             .build();
@@ -328,7 +368,6 @@ impl CallWindow {
                 }
             }
         }));
-        obj
     }
 
     /// The id `createCall` returned: this window's call from now on. A window
@@ -407,6 +446,8 @@ impl CallWindow {
                     "Group calls are encrypted between you and Telegram's servers, not end-to-end.",
                 )));
             widgets.end_button.set_label(&gettext("Leave"));
+            // Known gap: a screen needs a join of its own, which the media engine cannot make.
+            widgets.screen_button.set_visible(false);
         }
         obj.set_status(gettext("Joining video chat…"));
 
@@ -460,11 +501,12 @@ impl CallWindow {
 
     fn toast(&self, title: String) {
         if let Some(widgets) = self.imp().widgets.get() {
-            widgets.toast_overlay.add_toast(adw::Toast::new(&title));
+            widgets.toast_overlay.add_toast(utils::toast(&title));
         }
     }
 
     fn init_common(&self, session: &model::ClientStateSession) {
+        NEWEST.with(|newest| newest.set(Some(self)));
         self.imp().session.set(Some(session));
         self.refresh_device_lists();
         self.subscribe_session(session);
@@ -1286,13 +1328,18 @@ impl CallWindow {
         // Apply a camera change immediately by rebuilding the sender chain.
         let camera_on = self.imp().state.borrow().camera_on;
         if key == "call-video-device" && camera_on {
-            if let Some(engine) = self.imp().engine.borrow().as_ref() {
+            if self.imp().state.borrow().kind == CallKind::Group {
+                // A group call agrees on its media when it joins: the others would not get the
+                // picture of a camera added later.
+                self.start_group_engine(true);
+            } else if let Some(engine) = self.imp().engine.borrow().as_ref() {
                 let _ = engine.set_camera_enabled(false);
                 if let Err(error) = engine.set_camera_enabled(true) {
                     self.toast(gettext_f(
                         "Could not switch camera: {error}",
                         &[("error", &error)],
                     ));
+                    self.widgets().camera_button.set_active(false);
                 }
             }
         }
@@ -1549,13 +1596,12 @@ impl CallWindow {
         !self.imp().state.borrow().ended
     }
 
-    pub(crate) fn active_call_id(&self) -> Option<i32> {
+    /// Whether this is the window of that 1-on-1 call. Every account counts its own call ids.
+    pub(crate) fn is_for_call(&self, session: &model::ClientStateSession, call_id: i32) -> bool {
         let state = self.imp().state.borrow();
-        if state.kind == CallKind::P2p && state.call_id != 0 && !state.ended {
-            Some(state.call_id)
-        } else {
-            None
-        }
+        state.kind == CallKind::P2p
+            && state.call_id == call_id
+            && self.session().as_ref() == Some(session)
     }
 }
 
@@ -1680,14 +1726,18 @@ impl CallWindow {
                     call_route.describe(),
                     if call_route.relay_only(ready.allow_p2p) { ", relays only" } else { "" }
                 );
-                if with_video {
-                    self.imp().state.borrow_mut().camera_on = true;
-                    self.widgets().camera_button.set_active(true);
-                    self.widgets().audio_card.set_visible(false);
-                }
                 self.apply_mute_state(&engine);
                 *self.imp().engine.borrow_mut() = Some(engine);
                 self.spawn_engine_event_loop(receiver);
+                if with_video {
+                    // Only now that the engine is in place: it says whether its camera runs, and
+                    // no preview opens the camera a second time.
+                    if self.widgets().camera_button.is_active() {
+                        self.on_camera_toggled(true);
+                    } else {
+                        self.widgets().camera_button.set_active(true);
+                    }
+                }
                 self.apply_record_by_default();
                 true
             }
@@ -1930,12 +1980,17 @@ impl CallWindow {
         }
         self.stop_camera_preview();
         // Replace any previous engine (group rejoin / camera renegotiation).
-        if let Some(previous) = self.imp().engine.borrow_mut().take() {
+        let previous = self.imp().engine.borrow_mut().take();
+        if let Some(previous) = previous {
+            // `stop` takes its time on another thread, and the new engine needs the camera now.
+            let _ = previous.set_camera_enabled(false);
             previous.stop();
         }
         {
             let mut state = self.imp().state.borrow_mut();
             state.joining = true;
+            // An answer still on its way is for the media that ended above.
+            state.join_source = 0;
             state.group_offer_had_video = with_video;
             state.engine_started = false;
         }
@@ -1982,9 +2037,9 @@ impl CallWindow {
     }
 
     fn apply_record_by_default(&self) {
-        let want_recording = self.imp().state.borrow().recording
-            || utils::setting_bool("call-record-by-default", false);
-        if !want_recording {
+        // The setting switched the Record button on when the window opened; since then the
+        // button decides.
+        if !self.imp().state.borrow().recording {
             return;
         }
         if let Some(engine) = self.imp().engine.borrow().as_ref() {
@@ -2013,7 +2068,6 @@ impl CallWindow {
             EngineEvent::LocalGroupJoinPayload {
                 audio_source_id,
                 payload_json,
-                local_sdp: _,
             } => self.join_group_call_with_payload(audio_source_id, payload_json),
             EngineEvent::LocalVideoFrame(texture)
                 if self.imp().preview.borrow().is_none() && !self.imp().state.borrow().camera_on =>
@@ -2129,11 +2183,7 @@ Bitrate:   {}",
             EngineEvent::EncryptionUnverified(reason) => {
                 log::warn!("{}: ending the call, its encryption is not verified: {reason}", self.log_label());
                 // Shown on the window the call came from: this one closes now.
-                let parent = self.transient_for().or_else(|| {
-                    self.application().and_then(|app| {
-                        app.windows().into_iter().find(|w| w.is::<crate::ui::Window>())
-                    })
-                });
+                let parent = self.transient_for().or_else(|| utils::main_window().and_upcast());
                 self.end_call();
                 let dialog = adw::AlertDialog::new(
                     Some(&gettext("Call Ended")),
@@ -2157,14 +2207,24 @@ Bitrate:   {}",
                     &[("path", &path)],
                 ));
             }
-            EngineEvent::PreviewFailed(message) => {
+            // One failure can bring several messages; after the first the camera is off.
+            EngineEvent::CameraFailed(_) if !self.widgets().camera_button.is_active() => {}
+            EngineEvent::CameraFailed(message) => {
                 self.toast(gettext_f(
                     "Could not start the camera: {error}",
                     &[("error", &message)],
                 ));
                 self.stop_camera_preview();
-                // Off as far as the call is concerned too (this stops nothing else).
+                // Off as far as the call and the others in it are concerned too.
                 self.widgets().camera_button.set_active(false);
+            }
+            EngineEvent::ScreenShareFailed(_) if !self.widgets().screen_button.is_active() => {}
+            EngineEvent::ScreenShareFailed(message) => {
+                self.toast(gettext_f(
+                    "Could not share the screen: {error}",
+                    &[("error", &message)],
+                ));
+                self.widgets().screen_button.set_active(false);
             }
         }
     }
@@ -2229,11 +2289,13 @@ Bitrate:   {}",
 
     fn join_group_call_with_payload(&self, audio_source_id: i32, payload_json: String) {
         let (group_call_id, is_muted, with_video, client_id) = {
-            let state = self.imp().state.borrow();
+            let mut state = self.imp().state.borrow_mut();
+            state.join_source = audio_source_id;
             (
                 state.group_call_id,
                 state.mic_muted,
-                state.group_offer_had_video,
+                // It may have been switched off, or have failed, since the offer was made.
+                state.group_offer_had_video && state.camera_on,
                 self.client_id(),
             )
         };
@@ -2246,7 +2308,7 @@ Bitrate:   {}",
             if is_muted { "muted" } else { "on" }
         );
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-            match tdlib::functions::join_video_chat(
+            let answer = tdlib::functions::join_video_chat(
                 group_call_id,
                 None,
                 tdlib::types::GroupCallJoinParameters {
@@ -2258,10 +2320,25 @@ Bitrate:   {}",
                 String::new(),
                 client_id,
             )
-            .await
-            {
+            .await;
+            let muted_now = {
+                let mut state = obj.imp().state.borrow_mut();
+                if state.ended || state.join_source != audio_source_id {
+                    // Left, or joined anew with the camera, in the meantime.
+                    return;
+                }
+                state.joining = false;
+                state.mic_muted
+            };
+            // The reason is shown on the window the call came from: this one closes.
+            let parent = obj.transient_for();
+            let tell = |text: String| {
+                if let Some(parent) = &parent {
+                    utils::show_toast(parent, text);
+                }
+            };
+            match answer {
                 Ok(tdlib::enums::Text::Text(response)) => {
-                    obj.imp().state.borrow_mut().joining = false;
                     let result = obj
                         .imp()
                         .engine
@@ -2272,25 +2349,29 @@ Bitrate:   {}",
                         Some(Ok(())) => {
                             log::info!("group call {group_call_id}: joined, Telegram's answer applied");
                             obj.set_status(gettext("Connecting ICE…"));
+                            if muted_now != is_muted {
+                                obj.tell_group_about_mute(muted_now);
+                            }
                         }
                         Some(Err(error)) => {
                             log::warn!("group call {group_call_id}: Telegram's answer could not be applied: {error}");
-                            obj.toast(gettext_f(
+                            tell(gettext_f(
                                 "Could not apply the group call answer: {error}",
                                 &[("error", &error)],
                             ));
+                            obj.end_call();
                         }
                         None => log::warn!("group call {group_call_id}: Telegram's answer arrived without call media running"),
                     }
                 }
                 Err(e) => {
                     log::warn!("group call {group_call_id}: joinVideoChat failed: {} {}", e.code, e.message);
-                    obj.imp().state.borrow_mut().joining = false;
-                    obj.set_status(gettext("Could not join the video chat"));
-                    obj.toast(gettext_f(
+                    tell(gettext_f(
                         "Joining the video chat failed: {error}",
                         &[("error", &e.message)],
                     ));
+                    // Without this the microphone stays on in a chat nobody hears.
+                    obj.finish_call(gettext("Could not join the video chat"));
                 }
             }
         }));
@@ -2575,6 +2656,20 @@ Bitrate:   {}",
                     .hand_button
                     .set_active(participant.is_hand_raised);
             }
+            // Only when Telegram's word changes: an update from before a click must not undo it.
+            let muted = participant.is_muted_for_all_users;
+            let changed = {
+                let mut state = self.imp().state.borrow_mut();
+                let changed = !participant.order.is_empty() && state.muted_for_group != muted;
+                if changed {
+                    state.muted_for_group = muted;
+                    state.mic_muted = muted;
+                }
+                changed
+            };
+            if changed {
+                self.widgets().mic_button.set_active(muted);
+            }
         }
         self.schedule_participant_rebuild();
     }
@@ -2715,11 +2810,13 @@ impl CallWindow {
         }));
     }
 
-    fn end_call(&self) {
+    /// The task, if there is one, ends once Telegram knows that the call is over.
+    fn end_call(&self) -> Option<glib::JoinHandle<()>> {
         // cleanup_for_close discards the 1-on-1 call / leaves the group
         // call exactly once, stops the engine and cancels timers.
-        self.cleanup_for_close();
+        let told = self.cleanup_for_close();
         self.close();
+        told
     }
 
     /// Handles a remotely-ended call: stops media and closes shortly after,
@@ -2743,7 +2840,10 @@ impl CallWindow {
         glib::timeout_add_local_once(
             Duration::from_millis(1400),
             clone!(#[weak(rename_to = obj)] self, move || {
-                obj.close();
+                // Not `close()`: it does nothing for a window that was never shown (a call
+                // missed behind the lock).
+                obj.cleanup_for_close();
+                obj.destroy();
             }),
         );
     }
@@ -2762,7 +2862,7 @@ impl CallWindow {
         self.imp().state.borrow_mut().engine_started = false;
     }
 
-    fn cleanup_for_close(&self) {
+    fn cleanup_for_close(&self) -> Option<glib::JoinHandle<()>> {
         if self.imp().state.borrow().recording {
             if let Some(engine) = self.imp().engine.borrow().as_ref() {
                 let _ = engine.toggle_recording(false);
@@ -2780,52 +2880,49 @@ impl CallWindow {
             let mut state = self.imp().state.borrow_mut();
             std::mem::replace(&mut state.ended, true)
         };
-        if !was_ended {
-            log::info!("{}: left (window closed)", self.log_label());
-            let (kind, call_id, group_call_id, is_video, duration) = {
-                let state = self.imp().state.borrow();
-                let duration = state
-                    .connected_at
-                    .map(|started| started.elapsed().as_secs() as i32)
-                    .unwrap_or(0);
-                (
-                    state.kind,
-                    state.call_id,
-                    state.group_call_id,
-                    state.is_video,
-                    duration,
-                )
-            };
-            if let Some(client_id) = self.client_id() {
-                utils::spawn(async move {
-                    match kind {
-                        CallKind::P2p => {
-                            if call_id != 0 {
-                                let _ = tdlib::functions::discard_call(
-                                    call_id,
-                                    false,
-                                    String::new(),
-                                    duration,
-                                    is_video,
-                                    0,
-                                    client_id,
-                                )
-                                .await;
-                            }
-                        }
-                        CallKind::Group => {
-                            if group_call_id != 0 {
-                                let _ = tdlib::functions::leave_group_call(
-                                    group_call_id,
-                                    client_id,
-                                )
-                                .await;
-                            }
-                        }
-                    }
-                });
-            }
+        if was_ended {
+            return None;
         }
+        log::info!("{}: left (window closed)", self.log_label());
+        let (kind, call_id, group_call_id, is_video, duration) = {
+            let state = self.imp().state.borrow();
+            let duration = state
+                .connected_at
+                .map(|started| started.elapsed().as_secs() as i32)
+                .unwrap_or(0);
+            (
+                state.kind,
+                state.call_id,
+                state.group_call_id,
+                state.is_video,
+                duration,
+            )
+        };
+        let client_id = self.client_id()?;
+        Some(glib::spawn_future_local(async move {
+            match kind {
+                CallKind::P2p => {
+                    if call_id != 0 {
+                        let _ = tdlib::functions::discard_call(
+                            call_id,
+                            false,
+                            String::new(),
+                            duration,
+                            is_video,
+                            0,
+                            client_id,
+                        )
+                        .await;
+                    }
+                }
+                CallKind::Group => {
+                    if group_call_id != 0 {
+                        let _ =
+                            tdlib::functions::leave_group_call(group_call_id, client_id).await;
+                    }
+                }
+            }
+        }))
     }
 
     fn handoff_to_telegram(&self) {
@@ -2854,7 +2951,16 @@ impl CallWindow {
     }
 
     fn on_mic_toggled(&self, muted: bool) {
-        self.imp().state.borrow_mut().mic_muted = muted;
+        let (by_telegram, in_group) = {
+            let mut state = self.imp().state.borrow_mut();
+            let by_telegram = std::mem::replace(&mut state.mic_muted, muted) == muted;
+            // While joining, the group learns it from the join or right after it.
+            let in_group = state.kind == CallKind::Group && state.join_source != 0 && !state.joining;
+            (by_telegram, in_group)
+        };
+        if in_group && !by_telegram {
+            self.tell_group_about_mute(muted);
+        }
         if let Some(engine) = self.imp().engine.borrow().as_ref() {
             engine.set_mic_muted(muted);
         }
@@ -2864,6 +2970,39 @@ impl CallWindow {
             "audio-input-microphone-symbolic"
         });
         self.send_media_state();
+    }
+
+    fn tell_group_about_mute(&self, muted: bool) {
+        let group_call_id = self.imp().state.borrow().group_call_id;
+        let (Some(client_id), Some(participant_id)) = (self.client_id(), self.own_sender()) else {
+            return;
+        };
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
+            if let Err(e) = tdlib::functions::toggle_group_call_participant_is_muted(
+                group_call_id,
+                participant_id,
+                muted,
+                client_id,
+            )
+            .await
+            {
+                obj.toast(gettext_f(
+                    "Could not update your microphone in the group: {error}",
+                    &[("error", &e.message)],
+                ));
+                if !muted {
+                    // Still muted for the group, for example by an admin: the button says so.
+                    obj.imp().state.borrow_mut().mic_muted = true;
+                    obj.widgets().mic_button.set_active(true);
+                }
+            }
+        }));
+    }
+
+    /// This account as a member of a group call.
+    fn own_sender(&self) -> Option<tdlib::enums::MessageSender> {
+        let user_id = self.session()?.me_().id();
+        Some(tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser { user_id }))
     }
 
     fn on_speaker_toggled(&self, muted: bool) {
@@ -2918,7 +3057,7 @@ impl CallWindow {
                 }
             }
             CallKind::Group => {
-                let (group_call_id, had_video, client_id) = {
+                let (group_call_id, client_id) = {
                     let state = self.imp().state.borrow();
                     if state.ended || !state.group_route_accepted {
                         // Joining has not been authorized yet (or is over).
@@ -2926,15 +3065,12 @@ impl CallWindow {
                         self.widgets().camera_button.set_active(false);
                         return;
                     }
-                    (
-                        state.group_call_id,
-                        state.group_offer_had_video,
-                        self.client_id(),
-                    )
+                    (state.group_call_id, self.client_id())
                 };
-                if enabled && !had_video {
-                    // The SFU negotiates media at join time; restart the
-                    // engine so the new offer carries a video section.
+                if enabled {
+                    // The SFU negotiates media at join time, and a camera that
+                    // was off comes back as a new stream: restart the engine
+                    // so the new offer carries it.
                     log::info!("{}: restarting the media to add the camera", self.log_label());
                     self.imp().state.borrow_mut().camera_on = true;
                     self.widgets().audio_card.set_visible(false);
@@ -2943,9 +3079,8 @@ impl CallWindow {
                     match engine.set_camera_enabled(enabled) {
                         Ok(()) => {
                             self.imp().state.borrow_mut().camera_on = enabled;
-                            if !enabled {
-                                self.widgets().pip_box.set_visible(false);
-                            }
+                            self.widgets().pip_box.set_visible(false);
+                            self.widgets().audio_card.set_visible(true);
                         }
                         Err(error) => {
                             self.widgets().camera_button.set_active(false);
@@ -3024,7 +3159,6 @@ impl CallWindow {
     }
 
     fn apply_screen_share(&self, enabled: bool, source: engine::ScreenSource) {
-        let kind = self.imp().state.borrow().kind;
         let result = self
             .imp()
             .engine
@@ -3035,9 +3169,6 @@ impl CallWindow {
             Some(Ok(())) => {
                 self.imp().state.borrow_mut().screen_on = enabled;
                 self.send_media_state();
-                if kind == CallKind::Group {
-                    self.sync_group_screen_sharing(enabled);
-                }
             }
             Some(Err(error)) => {
                 self.widgets().screen_button.set_active(false);
@@ -3050,56 +3181,6 @@ impl CallWindow {
                 self.widgets().screen_button.set_active(false);
                 self.toast(gettext("Screen sharing needs an active call"));
             }
-        }
-    }
-
-    fn sync_group_screen_sharing(&self, enabled: bool) {
-        let (group_call_id, client_id) = {
-            let state = self.imp().state.borrow();
-            (state.group_call_id, self.client_id())
-        };
-        let Some(client_id) = client_id else {
-            return;
-        };
-        if enabled {
-            // Announce a dedicated screencast endpoint to the group. The
-            // payload is derived from the current local transport
-            // description, as tgcalls does for screencast joins; the local
-            // screen track itself is produced by the media engine.
-            let payload = self
-                .imp()
-                .engine
-                .borrow()
-                .as_ref()
-                .and_then(|engine| engine.local_sdp())
-                .and_then(|sdp| signaling::build_group_join_payload_from_sdp(&sdp).ok());
-            let Some((audio_source_id, payload_json)) = payload else {
-                self.toast(gettext(
-                    "Screen sharing is sending locally; the group announcement needs an active connection first",
-                ));
-                return;
-            };
-            utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-                match tdlib::functions::start_group_call_screen_sharing(
-                    group_call_id,
-                    audio_source_id,
-                    payload_json,
-                    client_id,
-                )
-                .await
-                {
-                    Ok(_) => obj.toast(gettext("Screen sharing started")),
-                    Err(e) => obj.toast(gettext_f(
-                        "Screen sharing could not be announced to the group: {error}",
-                        &[("error", &e.message)],
-                    )),
-                }
-            }));
-        } else {
-            utils::spawn(async move {
-                let _ =
-                    tdlib::functions::end_group_call_screen_sharing(group_call_id, client_id).await;
-            });
         }
     }
 
@@ -3147,19 +3228,11 @@ impl CallWindow {
     }
 
     fn on_hand_toggled(&self, raised: bool) {
-        let (group_call_id, client_id, my_id) = {
-            let state = self.imp().state.borrow();
-            let my_id = self.session().map(|session| session.me_().id());
-            (state.group_call_id, self.client_id(), my_id)
-        };
-        let (Some(client_id), Some(my_id)) = (client_id, my_id) else {
+        let group_call_id = self.imp().state.borrow().group_call_id;
+        let (Some(client_id), Some(participant_id)) = (self.client_id(), self.own_sender()) else {
             return;
         };
         self.imp().state.borrow_mut().hand_raised = raised;
-        let participant_id =
-            tdlib::enums::MessageSender::User(tdlib::types::MessageSenderUser {
-                user_id: my_id,
-            });
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             if let Err(e) = tdlib::functions::toggle_group_call_participant_is_hand_raised(
                 group_call_id,

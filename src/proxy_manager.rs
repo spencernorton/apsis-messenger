@@ -284,7 +284,7 @@ pub(crate) async fn add_proxy(
     let result = tdlib::functions::add_proxy(proxy, enable, String::new(), client_id).await;
     if enable && result.is_ok() {
         // The proxy is the route now; a bridge that was the route stops.
-        crate::proxy_bridge::clear_active_proxy();
+        crate::connection::release_bridge(client_id);
         crate::connection::reconcile(client_id).await;
     }
     result
@@ -1027,7 +1027,7 @@ fn publish(
 /// superseded), so it does not linger as the egress proxy.
 fn withdraw(handle: &std::sync::Arc<crate::proxy_bridge::LocalBridgeHandle>) {
     if is_published(handle) {
-        crate::proxy_bridge::clear_active_proxy();
+        crate::proxy_bridge::shutdown_active_bridge();
     } else {
         handle.stop();
     }
@@ -1220,31 +1220,12 @@ pub(crate) async fn activate_bridge_for_tdlib(
     }
 }
 
-/// Accounts whose bridge entry was already dealt with in this run.
-static BRIDGE_RESTORE_DONE: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
-
-fn restore_done(client_id: i32) -> bool {
-    BRIDGE_RESTORE_DONE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .contains(&client_id)
-}
-
-fn mark_restore_done(client_id: i32) {
-    let mut done = BRIDGE_RESTORE_DONE
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    if !done.contains(&client_id) {
-        done.push(client_id);
-    }
-}
-
-/// After a restart an account's enabled proxy may still be Messenger's bridge
-/// entry, whose port and login died with the previous run. Starts that
-/// bridge again (once per account and run) and re-points the entry, so a Tor
-/// or other bridge setting survives a restart instead of leaving Telegram
-/// offline. When the same bridge already runs (another account, or chosen
-/// in this run), the entry is pointed at it without a second start.
+/// An account's enabled proxy may be Messenger's bridge entry while that bridge
+/// is gone: its port and login died with the previous run, its program ended, or
+/// another account replaced it. Starts that bridge again and re-points the entry,
+/// so a Tor or other bridge setting survives instead of leaving Telegram offline.
+/// When the same bridge already runs (another account, or chosen in this run),
+/// the entry is pointed at it without a second start.
 ///
 /// Nothing is committed when the user made any proxy choice meanwhile or
 /// the entry changed in any way (see [`point_tdlib_at_bridge`]).
@@ -1254,21 +1235,16 @@ pub(crate) async fn restore_bridge_after_restart(
     proxies: &[tdlib::types::AddedProxy],
     client_id: i32,
 ) -> Option<Result<String, String>> {
-    if restore_done(client_id)
-        || !proxies
-            .iter()
-            .any(|p| p.is_enabled && bridge_entry_profile(p).is_some())
+    if !proxies
+        .iter()
+        .any(|p| p.is_enabled && bridge_entry_profile(p).is_some())
     {
         return None;
     }
     // Taken before queueing: any choice made while this waits wins.
     let gen = selection();
     let _turn = enter_bridge_lane().await.ok()?;
-    if restore_done(client_id) {
-        return None;
-    }
     if selection() != gen {
-        mark_restore_done(client_id);
         return Some(Err(SUPERSEDED.to_string()));
     }
     // Fresh read inside the lane: the snapshot every commit is checked against.
@@ -1276,7 +1252,7 @@ pub(crate) async fn restore_bridge_after_restart(
         Ok(tdlib::enums::AddedProxies::AddedProxies(list)) => list
             .proxies
             .into_iter()
-            .find(|p| p.is_enabled && bridge_entry_profile(p).is_some()),
+            .find(|p| p.is_enabled && bridge_entry_profile(p).is_some())?,
         Err(e) => {
             return Some(Err(format!(
                 "Could not read this account's proxies: {}",
@@ -1284,39 +1260,32 @@ pub(crate) async fn restore_bridge_after_restart(
             )))
         }
     };
-    let Some(entry) = entry else {
-        mark_restore_done(client_id);
-        return None;
-    };
     let profile_id = bridge_entry_profile(&entry).unwrap_or_default().to_string();
 
     if let Some((handle, running_id)) = running_bridge_profile() {
         if entry.proxy.port == i32::from(handle.listen_addr.port()) {
-            mark_restore_done(client_id);
             return None;
         }
         if running_id == profile_id && !profile_id.is_empty() {
-            let result = point_tdlib_at_bridge(
-                &handle,
-                Some(&profile_id),
-                client_id,
-                gen,
-                Some(&entry),
-                false,
-            )
-            .await
-            .map(|()| format!("Bridge {profile_id} shared with this account"));
-            mark_restore_done(client_id);
-            return Some(result);
+            return Some(
+                point_tdlib_at_bridge(
+                    &handle,
+                    Some(&profile_id),
+                    client_id,
+                    gen,
+                    Some(&entry),
+                    false,
+                )
+                .await
+                .map(|()| format!("Bridge {profile_id} shared with this account")),
+            );
         }
-        mark_restore_done(client_id);
         return Some(Err(
             "Another bridge is running; Messenger runs one bridge at a time, so this account keeps its old bridge entry"
                 .to_string(),
         ));
     }
 
-    mark_restore_done(client_id);
     let Some(profile) = crate::proxy_bridge::list_bridge_profiles()
         .into_iter()
         .find(|p| !profile_id.is_empty() && p.id == profile_id)

@@ -10,7 +10,6 @@ pub(crate) mod stories_window;
 mod switcher;
 
 use std::cell::OnceCell;
-use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use adw::prelude::*;
@@ -104,7 +103,6 @@ mod imp {
     pub(crate) struct Session {
         pub(super) model: glib::WeakRef<model::ClientStateSession>,
         pub(super) settings: OnceCell<utils::ApsisSettings>,
-        pub(super) call_window: RefCell<glib::WeakRef<ui::CallWindow>>,
         #[template_child]
         pub(super) call_banner_revealer: TemplateChild<gtk::Revealer>,
         #[template_child]
@@ -387,38 +385,32 @@ impl Session {
         imp.call_handoff_button.set_visible(true);
         imp.call_banner_revealer.set_reveal_child(true);
 
-        let existing = imp.call_window.borrow().upgrade();
-        // Another call (1-on-1 or group) is running in a window: this incoming
-        // one is turned away instead of taking the window over.
-        let window_busy = existing
-            .as_ref()
-            .is_some_and(|cw| cw.is_in_use() && cw.active_call_id() != Some(call.id));
-        if window_busy
-            && !call.is_outgoing
-            && matches!(call.state, tdlib::enums::CallState::Pending(_))
-        {
-            self.discard_active_call();
+        if call.is_outgoing {
             return;
         }
-        let already_showing = existing
-            .as_ref()
-            .is_some_and(|cw| cw.active_call_id() == Some(call.id));
-        if !already_showing
-            && existing.as_ref().map_or(true, |cw| !cw.is_in_use())
-            && !call.is_outgoing
-            && matches!(
-                call.state,
-                tdlib::enums::CallState::Pending(_)
-                    | tdlib::enums::CallState::ExchangingKeys
-                    | tdlib::enums::CallState::Ready(_)
-            )
-        {
-            self.open_active_call_window();
+        match ui::CallWindow::running() {
+            Some(window) if window.is_for_call(&model, call.id) => {}
+            // Another call (1-on-1 or group) is running in a window: this incoming
+            // one is turned away instead of taking the window over.
+            Some(_) => {
+                if matches!(call.state, tdlib::enums::CallState::Pending(_)) {
+                    self.discard_active_call();
+                }
+            }
+            None => {
+                if matches!(
+                    call.state,
+                    tdlib::enums::CallState::Pending(_)
+                        | tdlib::enums::CallState::ExchangingKeys
+                        | tdlib::enums::CallState::Ready(_)
+                ) {
+                    self.open_active_call_window();
+                }
+            }
         }
     }
 
     fn attach_call_window(&self, cw: &ui::CallWindow) {
-        self.imp().call_window.borrow_mut().set(Some(cw));
         // Over the lock the window would show who is calling; it rings unseen and comes up
         // on unlock (the notification says a call is waiting).
         if crate::ui::app_is_locked() {
@@ -434,18 +426,13 @@ impl Session {
         let Some(model) = self.model() else {
             return;
         };
-        if let Some(existing) = self.imp().call_window.borrow().upgrade().filter(|cw| cw.is_in_use()) {
-            existing.present();
-            return;
-        }
         let parent = self.root().and_downcast::<gtk::Window>();
-        let cw = ui::CallWindow::start_outgoing(parent.as_ref(), &model, user_id, is_video);
-        self.attach_call_window(&cw);
+        ui::CallWindow::start_outgoing(parent.as_ref(), &model, user_id, is_video);
     }
 
     fn open_active_call_window(&self) {
-        if let Some(existing) = self.imp().call_window.borrow().upgrade().filter(|cw| cw.is_in_use()) {
-            existing.present();
+        if let Some(running) = ui::CallWindow::running() {
+            running.present();
             return;
         }
         let Some(model) = self.model() else {
@@ -464,11 +451,9 @@ impl Session {
             return;
         };
         // One call at a time: a running call's window is shown instead.
-        if let Some(existing) = self.imp().call_window.borrow().upgrade() {
-            if existing.is_in_use() {
-                existing.present();
-                return;
-            }
+        if let Some(running) = ui::CallWindow::running() {
+            running.present();
+            return;
         }
         let client_id = model.client_().id();
         let fallback_title = model
@@ -505,6 +490,11 @@ impl Session {
                 }
             };
 
+            // A second click, or a call that came in meanwhile.
+            if let Some(running) = ui::CallWindow::running() {
+                running.present();
+                return;
+            }
             let parent = obj.root().and_downcast::<gtk::Window>();
             let cw = ui::CallWindow::new_group_call(
                 parent.as_ref(),

@@ -1828,18 +1828,38 @@ pub(crate) fn texture_from_filename_shared(path: &str) -> Result<gdk::Texture, g
     Ok(texture)
 }
 
-pub(crate) fn show_toast<W: IsA<gtk::Widget>>(widget: &W, title: impl Into<glib::GString>) {
-    if let Some(overlay) = widget
-        .ancestor(adw::ToastOverlay::static_type())
+/// A toast that shows `title` as it is. By default the title is markup: a name with an `&`
+/// leaves it empty, and a bot's answer can put a link in it that skips the link checks.
+pub(crate) fn toast(title: &str) -> adw::Toast {
+    adw::Toast::builder().use_markup(false).title(title).build()
+}
+
+pub(crate) fn main_window() -> Option<crate::ui::Window> {
+    gio::Application::default()
+        .and_downcast::<gtk::Application>()?
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast().ok())
+}
+
+/// Shows `title` over `widget`, or in the main window when nothing above `widget` can show it: it
+/// is a window itself, or its view was replaced meanwhile. A page of the sign-in that was left says
+/// nothing: what it asked for was given up with it.
+pub(crate) fn show_toast<W: IsA<gtk::Widget>>(widget: &W, title: impl AsRef<str>) {
+    let over = |widget: &gtk::Widget| widget.ancestor(adw::ToastOverlay::static_type());
+    if let Some(overlay) = over(widget.upcast_ref())
+        // Not the overlay of the window as a whole, which the lock page has too.
+        .or_else(|| {
+            let left_sign_in = widget.type_().name().starts_with("ApsisLogin");
+            let window = main_window().filter(|_| !left_sign_in)?;
+            over(window.client_manager_view().upcast_ref())
+        })
         .and_downcast::<adw::ToastOverlay>()
     {
-        overlay.add_toast(
-            adw::Toast::builder()
-                .title(title)
-                .timeout(3)
-                .priority(adw::ToastPriority::High)
-                .build(),
-        );
+        let toast = toast(title.as_ref());
+        toast.set_timeout(3);
+        toast.set_priority(adw::ToastPriority::High);
+        overlay.add_toast(toast);
     }
 }
 
@@ -2067,6 +2087,35 @@ pub(crate) fn new_silent_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
     media
 }
 
+thread_local! {
+    /// The player with sound that started last.
+    static AUDIBLE_PLAYER: glib::WeakRef<gtk::MediaFile> = glib::WeakRef::new();
+}
+
+/// Pauses the voice note, video or story that plays with sound.
+pub(crate) fn pause_audible() {
+    if let Some(media) = AUDIBLE_PLAYER.with(|player| player.upgrade()) {
+        media.pause();
+    }
+}
+
+/// One player with sound at a time, and none while the app is locked.
+fn track_audible(media: &gtk::MediaFile) {
+    media.connect_playing_notify(|media| {
+        if !media.is_playing() {
+            return;
+        }
+        if crate::ui::app_is_locked() {
+            media.pause();
+            return;
+        }
+        if AUDIBLE_PLAYER.with(|player| player.upgrade()).as_ref() != Some(media) {
+            pause_audible();
+            AUDIBLE_PLAYER.with(|player| player.set(Some(media)));
+        }
+    });
+}
+
 /// Creates an audible [`gtk::MediaFile`] for full-screen videos, audio/voice notes,
 /// stories, and send-media video previews. Explicitly re-asserts unmuted audio and volume
 /// on the underlying `playbin` once prepared and on initial play so any stale WirePlumber
@@ -2081,6 +2130,7 @@ pub(crate) fn new_audible_media_file(path: impl AsRef<Path>) -> gtk::MediaFile {
         (media, pb)
     };
     media.set_muted(false);
+    track_audible(&media);
     if let Some(playbin) = playbin {
         let synced_prepared = Cell::new(false);
         let pb_prepared = playbin.clone();

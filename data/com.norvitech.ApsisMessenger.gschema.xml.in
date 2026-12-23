@@ -53,7 +53,7 @@
       </choices>
       <default>'norvi-opaque'</default>
       <summary>Chat reading background surface</summary>
-      <description>Opaque Norvi reading surface or Telegram animated gradient shader</description>
+      <description>Opaque Norvi reading surface, Telegram's gradient, or a picture, gradient or color of your own</description>
     </key>
     <key name="wide-chat-layout" type="b">
       <default>true</default>
@@ -123,12 +123,6 @@
       <range min="1" max="200"/>
       <summary>Maximum auto-downloaded GIF/video size in MB</summary>
       <description>Maximum animation or video size in megabytes downloaded automatically</description>
-    </key>
-    <key name="auto-download-max-file-mb" type="i">
-      <default>5</default>
-      <range min="1" max="200"/>
-      <summary>Maximum auto-downloaded document/voice size in MB</summary>
-      <description>Maximum file or audio size in megabytes synced to TDLib auto-download presets</description>
     </key>
     <key name="accent-preset" type="s">
       <choices>
@@ -305,11 +299,6 @@
       <default>false</default>
       <summary>Auto-record calls to private local Opus archive</summary>
       <description>Automatically record local and remote call audio to 0600 Ogg/Opus recordings folder</description>
-    </key>
-    <key name="notification-sound-id" type="s">
-      <default>'0'</default>
-      <summary>Default Telegram notification sound ID</summary>
-      <description>Selected Telegram saved notification sound identifier</description>
     </key>
     <key name="proxy-kill-switch" type="b">
       <default>false</default>

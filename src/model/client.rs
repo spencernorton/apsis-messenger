@@ -16,6 +16,9 @@ use crate::types::ClientId;
 use crate::utils;
 use crate::APPLICATION_OPTS;
 
+/// How long the model of an ended account is kept for code that still waits on a dialog.
+const ENDED_SESSION_GRACE_SECS: u32 = 3600;
+
 /// A struct for storing information about a session's database.
 #[derive(Clone, Debug)]
 pub(crate) struct DatabaseInfo {
@@ -225,7 +228,16 @@ impl Client {
         if self.state().as_ref() == Some(&state) {
             return;
         }
-        self.imp().state.replace(Some(state));
+        let ended = self.imp().state.replace(Some(state));
+        if let Some(session) = ended.and_downcast::<model::ClientStateSession>() {
+            // Code that waits for a dialog or a file chooser asks its chat for the session and
+            // the client when it continues. Both stay for a while after the account ended, so
+            // such a request fails with an ordinary TDLib error.
+            let client = self.clone();
+            glib::timeout_add_seconds_local_once(ENDED_SESSION_GRACE_SECS, move || {
+                drop((session, client));
+            });
+        }
         self.notify_state();
     }
 

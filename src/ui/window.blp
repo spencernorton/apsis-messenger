@@ -20,7 +20,10 @@ template $ApsisWindow : Adw.ApplicationWindow {
 
       StackPage {
         name: "unlocked";
-        child: $ApsisClientManagerView client_manager_view {};
+        // Its own overlay: a message about a chat stays off the lock page.
+        child: Adw.ToastOverlay {
+          child: $ApsisClientManagerView client_manager_view {};
+        };
       }
 
       StackPage {

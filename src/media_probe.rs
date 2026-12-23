@@ -1,12 +1,15 @@
 // Local media probing and circular video-note recording helpers.
 //! All temp files are created inside `crate::TEMP_DIR` with 0600 permissions.
 
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
 use std::time::Instant;
+
+use image::ImageFormat;
 
 use crate::utils;
 
@@ -37,11 +40,16 @@ pub(crate) fn classify_media_path(path: &str) -> MediaKind {
         }
         _ => {}
     }
-    // Fallback: if GDK can decode it as a texture, treat it as a photo.
-    if gtk::gdk::Texture::from_filename(path).is_ok() {
-        return MediaKind::Photo;
+    // Under any other name it is a photo when its first bytes say so. Only those are read: this
+    // runs on the main thread, and an attachment can be gigabytes.
+    let mut head = Vec::new();
+    let _ = std::fs::File::open(path).and_then(|file| file.take(32).read_to_end(&mut head));
+    match image::guess_format(&head) {
+        Ok(ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Bmp) => {
+            MediaKind::Photo
+        }
+        _ => MediaKind::Document,
     }
-    MediaKind::Document
 }
 
 #[derive(Debug, Clone)]
@@ -209,7 +217,6 @@ pub(crate) fn ffmpeg_file_arg(path: impl AsRef<Path>) -> std::ffi::OsString {
     arg
 }
 
-const PROBE_DEADLINE: Duration = Duration::from_secs(20);
 const THUMBNAIL_DEADLINE: Duration = Duration::from_secs(30);
 const REMUX_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -219,70 +226,10 @@ const REMUX_DEADLINE: Duration = Duration::from_secs(60);
 pub(crate) const REMOTE_MEDIA_DEMUXERS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,gif";
 
 /// `-format_whitelist <demuxers>` input options, empty when `formats` is `None`.
-fn format_whitelist_args(formats: Option<&str>) -> Vec<String> {
+pub(crate) fn format_whitelist_args(formats: Option<&str>) -> Vec<String> {
     formats
         .map(|f| vec!["-format_whitelist".to_string(), f.to_string()])
         .unwrap_or_default()
-}
-
-fn probe_via_ffprobe(path: &str, formats: Option<&str>) -> Option<(i32, i32, i32)> {
-    let mut cmd = Command::new("ffprobe");
-    cmd.args(["-v", "quiet", "-protocol_whitelist", "file"])
-        .args(format_whitelist_args(formats))
-        .args([
-        "-print_format",
-        "json",
-        "-show_streams",
-        "-show_format",
-        "-i",
-    ])
-    .arg(ffmpeg_file_arg(path));
-    let stdout = run_bounded(cmd, PROBE_DEADLINE, 4 * 1024 * 1024)?;
-    let value: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
-
-    let mut width = 0i32;
-    let mut height = 0i32;
-    let mut duration = 0i32;
-
-    if let Some(streams) = value.get("streams").and_then(|v| v.as_array()) {
-        for stream in streams {
-            if stream.get("codec_type").and_then(|v| v.as_str()) == Some("video") {
-                width = stream
-                    .get("width")
-                    .and_then(serde_json::Value::as_i64)
-                    .unwrap_or(0) as i32;
-                height = stream
-                    .get("height")
-                    .and_then(serde_json::Value::as_i64)
-                    .unwrap_or(0) as i32;
-                if let Some(d) = stream
-                    .get("duration")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|s| s.parse::<f64>().ok())
-                {
-                    duration = d.round() as i32;
-                }
-                break;
-            }
-        }
-    }
-    if duration <= 0 {
-        if let Some(d) = value
-            .get("format")
-            .and_then(|f| f.get("duration"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(|s| s.parse::<f64>().ok())
-        {
-            duration = d.round() as i32;
-        }
-    }
-    if width <= 0 {
-        width = 1280;
-    }
-    if height <= 0 {
-        height = 720;
-    }
-    Some((duration.max(0), width, height))
 }
 
 fn generate_thumbnail(
@@ -327,7 +274,8 @@ pub(crate) fn probe_remote_video_and_thumbnail(path: &str) -> VideoMetadata {
 }
 
 fn probe_video_and_thumbnail_with(path: &str, formats: Option<&str>) -> VideoMetadata {
-    let (duration, width, height) = probe_via_ffprobe(path, formats).unwrap_or((0, 1280, 720));
+    let (duration, width, height) = crate::video_transcode::probe_source(Path::new(path), formats)
+        .map_or((0, 1280, 720), |info| (info.duration.round() as i32, info.width, info.height));
     let (thumbnail_path, thumbnail_width, thumbnail_height) =
         match generate_thumbnail(path, 320, formats) {
             Some((p, w, h)) => (Some(p), w, h),
@@ -697,6 +645,23 @@ mod tests {
         assert_eq!(classify_media_path("/tmp/noextension"), MediaKind::Document);
         assert_eq!(classify_media_path("/tmp/a.tar.gz"), MediaKind::Document);
         assert_eq!(classify_media_path(""), MediaKind::Document);
+    }
+
+    #[test]
+    fn unknown_names_are_judged_by_their_first_bytes() {
+        let dir = std::env::temp_dir().join(format!("messenger-classify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kind = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            classify_media_path(path.to_str().unwrap())
+        };
+        assert_eq!(kind("saved.jfif", b"\xff\xd8\xff\xe0\x00\x10JFIF"), MediaKind::Photo);
+        assert_eq!(kind("noextension", b"\x89PNG\r\n\x1a\n"), MediaKind::Photo);
+        // Animated: sent as a file, which Telegram shows as a GIF; as a photo it stands still.
+        assert_eq!(kind("cat.gif", b"GIF89a"), MediaKind::Document);
+        assert_eq!(kind("archive.zip", b"PK\x03\x04"), MediaKind::Document);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

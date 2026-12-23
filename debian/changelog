@@ -1,3 +1,37 @@
+apsis-messenger (0.30.0) resolute; urgency=high
+
+  * Security and stability release from a review of the whole app.
+  * Stickers: rlottie runs in a process of its own, so a sticker from a
+    stranger cannot crash or hang the app or fill its memory.
+  * Routes: Mini Apps, link previews, GIF sources and maps stay on the proxy,
+    bridge or Tor of the account on screen and wait while it starts or has
+    failed. A bridge whose program ended is started again.
+  * Lock: locking stops a voice or video message that is being recorded and
+    everything that plays; a running call goes on.
+  * Privacy: a story reply goes to the person who posted it, adding a contact
+    does not share the phone number, and spoilers stay hidden in pinned
+    messages, paid media, checklists and gifts. A secret chat's text is never
+    stored at Telegram as a draft, and opening one asks for no link preview.
+  * Text from outside: names and bot answers are plain text, a GIF source's
+    key goes only to its own server, and a Mini App stays on its own site.
+  * Crashes: signing out, voice notes, live locations, map markers, and a
+    damaged passcode record or certificate pin no longer close the app.
+  * Sending: drafts survive quitting, locking and switching accounts, the
+    edited photo is what goes out, and a refused message is marked as failed.
+  * Calls: one call in one window; a missing or busy camera does not stop it.
+    In a group call, Stop Recording, Mute Speaker and the output device reach
+    every speaker, and the others see when you mute.
+  * Memory: closed emoji, story and GIF panels are freed, so animated emoji
+    keep playing. This adds a fourth private GTK patch, taken from upstream.
+  * Follow GNOME's Reduced Motion. Draw the Telegram chat background as a
+    gradient again; the falling snow is gone.
+  * Group tools: current member lists, a switch for all 16 permissions, and a
+    question before everyone is approved or declined.
+  * Use the aws-lc-rs cryptography library and prefer X25519MLKEM768 in
+    proxy tunnels.
+
+ -- Spencer Norton <apt@globalentry.systems>  Wed, 23 Dec 2026 12:30:00 -0700
+
 apsis-messenger (0.29.4) resolute; urgency=low
 
   * Snap: narrower permissions. WebKit's web processes run inside the

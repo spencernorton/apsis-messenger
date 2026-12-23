@@ -235,8 +235,36 @@ impl ChatActionBar {
 }
 
 impl ChatActionBar {
+    /// Schedules the text in the composer, which must still be that of the chat and topic the
+    /// dialog was opened for.
+    fn schedule_text(&self, target: &SendTarget, send_date: i32) {
+        if self.chat().as_ref() != Some(&target.chat)
+            || self.active_thread_id() != target.thread_id
+            // The account ended while the dialog was open.
+            || target.chat.session().and_then(|session| session.client()).is_none()
+        {
+            utils::show_toast(self, gettext("Nothing was scheduled: another chat is open now"));
+            return;
+        }
+        let options = tdlib::types::MessageSendOptions {
+            scheduling_state: Some(tdlib::enums::MessageSchedulingState::SendAtDate(
+                tdlib::types::MessageSchedulingStateSendAtDate {
+                    send_date,
+                    repeat_period: 0,
+                },
+            )),
+            ..Default::default()
+        };
+        utils::spawn(clone!(#[strong(rename_to = obj)] self, async move {
+            obj.send_text_message_with_options(Some(options)).await;
+        }));
+    }
+
     pub(super) fn show_schedule_dialog(&self) {
         let Some(window) = self.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let Some(target) = self.send_target() else {
             return;
         };
         let dialog = adw::Window::builder()
@@ -289,24 +317,9 @@ impl ChatActionBar {
                 .activatable(true)
                 .build();
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            row.connect_activated(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |_| {
+            row.connect_activated(clone!(#[strong(rename_to = obj)] self, #[weak] dialog, #[strong] target, move |_| {
                 dialog.close();
-                let opts = tdlib::types::MessageSendOptions {
-                    disable_notification: false,
-                    from_background: false,
-                    update_order_of_installed_sticker_sets: false,
-                    scheduling_state: Some(tdlib::enums::MessageSchedulingState::SendAtDate(
-                        tdlib::types::MessageSchedulingStateSendAtDate {
-                            send_date: send_ts as i32,
-                            repeat_period: 0,
-                        },
-                    )),
-                    sending_id: 0,
-                    ..Default::default()
-                };
-                utils::spawn(clone!(#[weak] obj, async move {
-                    obj.send_text_message_with_options(Some(opts)).await;
-                }));
+                obj.schedule_text(&target, send_ts as i32);
             }));
             list.append(&row);
         }
@@ -321,26 +334,11 @@ impl ChatActionBar {
         spin.set_hexpand(true);
         let custom_btn = gtk::Button::with_label(&gettext("Schedule (min)"));
         custom_btn.add_css_class("suggested-action");
-        custom_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] spin, move |_| {
+        custom_btn.connect_clicked(clone!(#[strong(rename_to = obj)] self, #[weak] dialog, #[weak] spin, move |_| {
             let mins = spin.value_as_int().max(1) as i64;
             let ts = glib::DateTime::now_utc().unwrap().to_unix() + mins * 60;
             dialog.close();
-            let opts = tdlib::types::MessageSendOptions {
-                disable_notification: false,
-                from_background: false,
-                update_order_of_installed_sticker_sets: false,
-                scheduling_state: Some(tdlib::enums::MessageSchedulingState::SendAtDate(
-                    tdlib::types::MessageSchedulingStateSendAtDate {
-                        send_date: ts as i32,
-                        repeat_period: 0,
-                    },
-                )),
-                sending_id: 0,
-                ..Default::default()
-            };
-            utils::spawn(clone!(#[weak] obj, async move {
-                obj.send_text_message_with_options(Some(opts)).await;
-            }));
+            obj.schedule_text(&target, ts as i32);
         }));
         custom_box.append(&spin);
         custom_box.append(&custom_btn);
@@ -507,7 +505,7 @@ impl ChatActionBar {
         let delete_btn = gtk::Button::with_label(&gettext("Delete"));
         delete_btn.add_css_class("destructive-action");
 
-        send_now_btn.connect_clicked(clone!(#[weak(rename_to = obj)] host, #[weak] list_box, #[weak] card, move |btn| {
+        send_now_btn.connect_clicked(clone!(#[strong(rename_to = obj)] host, #[weak] list_box, #[weak] card, move |btn| {
             let Some(text) = text_payload.clone() else {
                 utils::show_toast(
                     &obj,
@@ -562,7 +560,7 @@ impl ChatActionBar {
             }));
         }));
 
-        delete_btn.connect_clicked(clone!(#[weak(rename_to = obj)] host, #[weak] list_box, #[weak] card, move |btn| {
+        delete_btn.connect_clicked(clone!(#[strong(rename_to = obj)] host, #[weak] list_box, #[weak] card, move |btn| {
             btn.set_sensitive(false);
             utils::spawn(clone!(#[weak] obj, #[weak] list_box, #[weak] card, async move {
                 match tdlib::functions::delete_messages(chat_id, vec![msg_id], true, client_id)
@@ -686,9 +684,9 @@ impl ChatActionBar {
         let Some(window) = self.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        if self.chat().is_none() {
+        let Some(target) = self.send_target() else {
             return;
-        }
+        };
 
         let dialog = adw::Window::builder()
             .title(gettext("Record Round Video Note"))
@@ -743,13 +741,14 @@ impl ChatActionBar {
             std::rc::Rc::new(RefCell::new(None));
         let timer_src: std::rc::Rc<RefCell<Option<glib::SourceId>>> =
             std::rc::Rc::new(RefCell::new(None));
-        // Set when the dialog is cancelled or closed, possibly while the camera still starts.
+        // Set when the dialog closes, possibly while the camera still starts.
         let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
 
         // Start the camera off the main thread (pipeline probing sleeps briefly).
         let recorder_start = recorder.clone();
         let timer_start = timer_src.clone();
         let cancelled_start = cancelled.clone();
+        let target_start = target.clone();
         utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] status_label, #[weak] timer_label, #[weak] stop_btn, async move {
             let started = gio::spawn_blocking(|| crate::media_probe::VideoNoteRecorder::start(None)).await;
             match started {
@@ -768,7 +767,7 @@ impl ChatActionBar {
                     let timer_tick = timer_start.clone();
                     let sid = glib::timeout_add_seconds_local(
                         1,
-                        clone!(#[weak] obj, #[weak] dialog, #[weak] timer_label, #[upgrade_or] glib::ControlFlow::Break, move || {
+                        clone!(#[strong] obj, #[weak] dialog, #[weak] timer_label, #[upgrade_or] glib::ControlFlow::Break, move || {
                             let secs = recorder_tick
                                 .borrow()
                                 .as_ref()
@@ -782,7 +781,7 @@ impl ChatActionBar {
                                 // Returning Break destroys this source; forget its id.
                                 timer_tick.borrow_mut().take();
                                 if let Some(rec) = recorder_tick.borrow_mut().take() {
-                                    obj.finalize_and_send_video_note(rec, &dialog);
+                                    obj.finalize_and_send_video_note(rec, &dialog, target_start.clone());
                                 }
                                 return glib::ControlFlow::Break;
                             }
@@ -803,50 +802,35 @@ impl ChatActionBar {
             }
         }));
 
-        let recorder_cancel = recorder.clone();
-        let timer_cancel = timer_src.clone();
-        let cancelled_btn = cancelled.clone();
-        cancel_btn.connect_clicked(clone!(#[weak] dialog, move |_| {
-            cancelled_btn.set(true);
-            let rec_opt = recorder_cancel.borrow_mut().take();
-            if let Some(sid) = timer_cancel.borrow_mut().take() {
-                remove_source_if_registered(sid);
-            }
-            if let Some(rec) = rec_opt {
-                utils::spawn(async move {
-                    let _ = gio::spawn_blocking(move || rec.cancel()).await;
-                });
-            }
-            dialog.close();
-        }));
+        cancel_btn.connect_clicked(clone!(#[weak] dialog, move |_| dialog.close()));
 
         let recorder_stop = recorder.clone();
         let timer_stop = timer_src.clone();
-        stop_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, move |btn| {
+        stop_btn.connect_clicked(clone!(#[strong(rename_to = obj)] self, #[weak] dialog, move |btn| {
             btn.set_sensitive(false);
             if let Some(sid) = timer_stop.borrow_mut().take() {
                 remove_source_if_registered(sid);
             }
             if let Some(rec) = recorder_stop.borrow_mut().take() {
-                obj.finalize_and_send_video_note(rec, &dialog);
+                obj.finalize_and_send_video_note(rec, &dialog, target.clone());
             }
         }));
 
-        let recorder_close = recorder.clone();
-        let timer_close = timer_src.clone();
-        let cancelled_close = cancelled.clone();
-        dialog.connect_close_request(move |_| {
+        // Closed, or hidden by the lock: the camera and the microphone go off, nothing is sent,
+        // and the dialog does not come back on unlock.
+        dialog.connect_unmap(move |dialog| {
             // Also covers a camera that is still starting: it is dropped once it is up.
-            cancelled_close.set(true);
-            if let Some(sid) = timer_close.borrow_mut().take() {
+            cancelled.set(true);
+            if let Some(sid) = timer_src.borrow_mut().take() {
                 remove_source_if_registered(sid);
             }
-            if let Some(rec) = recorder_close.borrow_mut().take() {
+            if let Some(rec) = recorder.borrow_mut().take() {
                 utils::spawn(async move {
                     let _ = gio::spawn_blocking(move || rec.cancel()).await;
                 });
             }
-            glib::Propagation::Proceed
+            let dialog = dialog.clone();
+            glib::idle_add_local_once(move || dialog.destroy());
         });
 
         dialog.present();
@@ -856,10 +840,10 @@ impl ChatActionBar {
         &self,
         recorder: crate::media_probe::VideoNoteRecorder,
         dialog: &adw::Window,
+        target: SendTarget,
     ) {
         let dialog_weak = dialog.clone();
-        let target = self.send_target();
-        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
+        utils::spawn(clone!(#[strong(rename_to = obj)] self, async move {
             let finalized = gio::spawn_blocking(move || recorder.stop_and_finalize()).await;
             dialog_weak.close();
             match finalized {
@@ -886,9 +870,7 @@ impl ChatActionBar {
                             self_destruct_type: None,
                         },
                     );
-                    if let Some(target) = target {
-                        obj.send_input_content_to(target, content, None).await;
-                    }
+                    obj.send_input_content_to(target, content, None).await;
                 }
                 Ok(Err(e)) => {
                     utils::show_toast(

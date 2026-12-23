@@ -357,6 +357,10 @@ impl PhoneNumber {
                 let mode = type_row.selected();
                 if mode == 0 {
                     dialog.close();
+                    if crate::connection::kill_switch_enabled() {
+                        utils::show_toast(&obj, gettext("Direct isn't allowed while Never connect directly is on"));
+                        return;
+                    }
                     crate::proxy_manager::note_proxy_selection();
                     utils::spawn(clone!(#[weak] obj, async move {
                         let _ = tdlib::functions::disable_proxy(client_id).await;

@@ -1,6 +1,6 @@
 [package]
 name = "apsis-messenger"
-version = "0.29.4"
+version = "0.30.0"
 license = "GPL-3.0-or-later"
 authors = ["Spencer Norton", "Marco Melorio", "Marcus Behrendt"]
 edition = "2021"
@@ -43,6 +43,10 @@ webkit6 = "0.4"
 # QA sandbox, showcase screenshots and their test hooks. Off in release packages;
 # build with `meson -Dqa=true` or `cargo build --features qa` to run scripts/qa-*.sh.
 qa = []
+
+[lints.clippy]
+# A RefCell borrow held over an await panics as soon as other code wants the cell.
+await_holding_refcell_ref = "deny"
 
 [profile.release]
 opt-level = "z"

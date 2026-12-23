@@ -7,6 +7,7 @@
 //! - a page's JavaScript runs in WebKit's web process with the Mini App settings
 //!   (and reports the web process's AppArmor label where it may read it);
 //! - a loopback port can be bound and listened on (Tor and the proxy bridges do);
+//! - the process that draws animated stickers starts and answers;
 //! - inside a Snap, nothing in the user's home folder can be opened.
 
 use std::cell::RefCell;
@@ -35,7 +36,12 @@ pub(crate) fn run() -> i32 {
         webkit6::functions::micro_version(),
     );
     let in_snap = std::env::var_os("SNAP_NAME").is_some();
-    let results = [check_loopback_listener(), check_home(in_snap), check_web_page()];
+    let results = [
+        check_loopback_listener(),
+        check_sticker_renderer(),
+        check_home(in_snap),
+        check_web_page(),
+    ];
     if results.iter().all(|passed| *passed) {
         println!("sandbox-probe: all checks passed");
         0
@@ -53,6 +59,19 @@ fn check_loopback_listener() -> bool {
         }
         Err(error) => {
             println!("sandbox-probe: FAIL: cannot listen on a loopback port: {error}");
+            false
+        }
+    }
+}
+
+fn check_sticker_renderer() -> bool {
+    match crate::ui::LottieAnimation::probe_renderer() {
+        Ok(()) => {
+            println!("sandbox-probe: ok: the sticker renderer draws a frame");
+            true
+        }
+        Err(error) => {
+            println!("sandbox-probe: FAIL: the sticker renderer does not answer: {error}");
             false
         }
     }

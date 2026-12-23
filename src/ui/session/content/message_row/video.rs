@@ -456,6 +456,7 @@ impl MessageVideo {
                 imp.play_badge.set_visible(
                     concealment.is_none()
                         && (private
+                            || !ui::motion::motion_allowed()
                             || !plays_inline(true, true, auto_download_ok, size, imp.pixels.get())),
                 );
                 self.set_minithumbnail(data.animation.minithumbnail);
@@ -665,13 +666,15 @@ impl MessageVideo {
                 || settings.boolean("autoplay-videos")
         });
         let auto_download_ok = already_local || utils::should_auto_download_video_or_gif(size);
-        if !plays_inline(
-            imp.is_animation.get(),
-            autoplay_videos,
-            auto_download_ok,
-            size,
-            imp.pixels.get(),
-        ) {
+        if !ui::motion::motion_allowed()
+            || !plays_inline(
+                imp.is_animation.get(),
+                autoplay_videos,
+                auto_download_ok,
+                size,
+                imp.pixels.get(),
+            )
+        {
             return;
         }
         if LIVE_INLINE.with(Cell::get) + PENDING_INLINE.with(Cell::get) >= Self::MAX_LIVE_INLINE {

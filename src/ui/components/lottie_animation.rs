@@ -1,15 +1,20 @@
 //! Lottie (TGS) sticker animation widget.
 //!
-//! Files are decompressed, validated and rendered on a shared background thread using the
-//! `rlottie` crate (librlottie); the main thread only uploads finished frames as textures
-//! and advances the frame position from the widget's frame clock.
+//! Files are decompressed and validated on a shared background thread and drawn with the
+//! `rlottie` crate (librlottie) in a process of its own; the main thread only uploads finished
+//! frames as textures and advances the frame position from the widget's frame clock.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
+use std::time::Duration;
 
 use gtk::gdk;
 use gtk::glib;
@@ -29,6 +34,14 @@ const MAX_FRAME_RATE: f64 = 240.0;
 const MAX_FRAMES: f64 = 10_000.0;
 /// Largest rendered frame edge in device pixels.
 const MAX_RENDER_EDGE: i32 = 1024;
+/// Longest wait for the renderer process. A sticker frame takes a few milliseconds.
+const ANSWER_LIMIT: Duration = Duration::from_secs(1);
+/// Longest wait for its first sign of life. A slow disk is not the fault of the first sticker.
+const START_LIMIT: Duration = Duration::from_secs(10);
+/// Most memory the renderer process may allocate.
+const RENDERER_MEMORY: libc::rlim_t = 1 << 30;
+/// Without work for this long, the renderer process ends and gives its memory back.
+const IDLE_LIMIT: Duration = Duration::from_secs(60);
 /// Per-widget budget for cached frame textures. An animation of which less than half fits is
 /// not cached: the full budget would save rendering only a few of its frames per loop.
 const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -55,6 +68,12 @@ pub(crate) enum LoadError {
     BadJson(String),
     #[error("unsupported animation parameters: {0}")]
     BadParameters(String),
+    #[error("cannot start the renderer process: {0}")]
+    Start(io::Error),
+    #[error("the renderer process failed: {0}")]
+    Renderer(io::Error),
+    #[error("the file has ended the renderer process before")]
+    Refused,
 }
 
 /// Validates composition parameters before anything is rendered.
@@ -127,16 +146,6 @@ enum Event {
     },
 }
 
-/// A rendered surface handed to GTK as it is: its pixels become the texture's bytes
-/// without a copy.
-struct RenderedSurface(rlottie::Surface);
-
-impl AsRef<[u8]> for RenderedSurface {
-    fn as_ref(&self) -> &[u8] {
-        self.0.data_as_bytes()
-    }
-}
-
 enum Command {
     Load {
         id: u64,
@@ -155,15 +164,15 @@ enum Command {
 }
 
 struct Job {
-    animation: rlottie::Animation,
+    path: PathBuf,
     events: async_channel::Sender<Event>,
     frames: usize,
 }
 
 /// rlottie's rasterizer starts one thread per CPU (`std::thread::hardware_concurrency()`) the
-/// first time it draws and has no setting for it. Every frame is drawn on the render thread,
-/// so the answer given there sizes the pool: four threads draw a sticker frame as fast as 32,
-/// with less CPU and far fewer context switches.
+/// first time it draws and has no setting for it. Every frame is drawn on one thread of the
+/// renderer process, so the answer given there sizes the pool: four threads draw a sticker frame
+/// as fast as 32, with less CPU and far fewer context switches.
 const RLOTTIE_THREADS: libc::c_uint = 4;
 
 thread_local! {
@@ -226,73 +235,287 @@ fn content_key(json: &[u8]) -> String {
     format!("apsis-{hex}")
 }
 
-fn load_job(path: &Path, events: async_channel::Sender<Event>) -> Result<(Job, Meta), String> {
-    let (json, _) = load_tgs(path).map_err(|e| e.to_string())?;
-    let animation = rlottie::Animation::from_data(json.clone(), content_key(&json), "")
-        .ok_or_else(|| "rlottie rejected the document".to_string())?;
-    let size = animation.size();
-    let meta = check_meta(
-        size.width as f64,
-        size.height as f64,
-        animation.framerate(),
-        animation.totalframe() as f64,
-    )
-    .map_err(|e| e.to_string())?;
-    let frames = meta.frames;
-    Ok((
-        Job {
-            animation,
-            events,
-            frames,
-        },
-        meta,
-    ))
+// Renderer process
+//
+// Stickers are files from strangers and librlottie is C++. A file that crashes it, hangs it or
+// fills the memory may cost that one animation, never the app, so librlottie runs in a process of
+// its own: this program started again, answering on a socket.
+
+/// A request or an answer: what to do (or whether it worked), the animation, three numbers.
+type Message = [u64; 5];
+
+/// The first number is the length of the document that follows.
+const LOAD: u64 = 1;
+/// The numbers are frame, width and height. The answer is the pixels alone.
+const RENDER: u64 = 2;
+/// Not answered.
+const DROP: u64 = 3;
+/// The renderer process says this once, when it has started.
+const READY: Message = [0; 5];
+
+fn write_message(socket: &mut UnixStream, message: Message) -> io::Result<()> {
+    socket.write_all(&message.map(u64::to_ne_bytes).concat())
+}
+
+fn read_message(socket: &mut UnixStream) -> io::Result<Message> {
+    let mut bytes = [0; 40];
+    socket.read_exact(&mut bytes)?;
+    Ok(std::array::from_fn(|i| {
+        u64::from_ne_bytes(std::array::from_fn(|j| bytes[i * 8 + j]))
+    }))
+}
+
+/// The renderer process at work, until the app closes the socket.
+fn serve(mut app: UnixStream) -> io::Result<()> {
+    ON_RENDER_THREAD.with(|t| t.set(true));
+    write_message(&mut app, READY)?;
+    let mut animations = HashMap::new();
+    loop {
+        let [request, id, a, b, c] = read_message(&mut app)?;
+        match request {
+            LOAD => {
+                let mut json = vec![0; a as usize];
+                app.read_exact(&mut json)?;
+                let key = content_key(&json);
+                let mut answer = [0; 5];
+                if let Some(animation) = rlottie::Animation::from_data(json, key, "") {
+                    let size = animation.size();
+                    answer = [
+                        1,
+                        size.width as u64,
+                        size.height as u64,
+                        animation.framerate().to_bits(),
+                        animation.totalframe() as u64,
+                    ];
+                    animations.insert(id, animation);
+                }
+                write_message(&mut app, answer)?;
+            }
+            RENDER => {
+                let animation = animations.get_mut(&id).ok_or(io::ErrorKind::NotFound)?;
+                let mut surface = rlottie::Surface::new(rlottie::Size::new(b as usize, c as usize));
+                animation.render(a as usize, &mut surface);
+                app.write_all(surface.data_as_bytes())?;
+            }
+            _ => {
+                animations.remove(&id);
+            }
+        }
+    }
+}
+
+/// The app's end of a renderer process.
+struct Renderer {
+    process: process::Child,
+    socket: UnixStream,
+    loaded: HashSet<u64>,
+}
+
+impl Renderer {
+    fn start() -> io::Result<Self> {
+        let (socket, theirs) = UnixStream::pair()?;
+        socket.set_read_timeout(Some(START_LIMIT))?;
+        socket.set_write_timeout(Some(ANSWER_LIMIT))?;
+        // Also right after an upgrade has replaced the file on disk.
+        let process = process::Command::new("/proc/self/exe")
+            .arg0("apsis-messenger")
+            .args(RENDERER_ARGS)
+            .stdin(OwnedFd::from(theirs))
+            .stdout(process::Stdio::null())
+            .spawn()?;
+        let mut renderer = Self {
+            process,
+            socket,
+            loaded: HashSet::new(),
+        };
+        read_message(&mut renderer.socket)?;
+        renderer.socket.set_read_timeout(Some(ANSWER_LIMIT))?;
+        Ok(renderer)
+    }
+
+    /// The answer is 0, or 1 with width, height, frame rate (its bits) and number of frames.
+    fn load(&mut self, id: u64, json: &[u8]) -> io::Result<Message> {
+        write_message(&mut self.socket, [LOAD, id, json.len() as u64, 0, 0])?;
+        self.socket.write_all(json)?;
+        let answer = read_message(&mut self.socket)?;
+        if answer[0] == 1 {
+            self.loaded.insert(id);
+        }
+        Ok(answer)
+    }
+
+    fn render(&mut self, id: u64, frame: usize, width: i32, height: i32) -> io::Result<Vec<u8>> {
+        let request = [RENDER, id, frame as u64, width as u64, height as u64];
+        write_message(&mut self.socket, request)?;
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        self.socket.read_exact(&mut pixels)?;
+        Ok(pixels)
+    }
+
+    fn drop_animation(&mut self, id: u64) {
+        if self.loaded.remove(&id) {
+            // If the process is gone, the next request notices.
+            let _ = write_message(&mut self.socket, [DROP, id, 0, 0, 0]);
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[cfg(not(test))]
+const RENDERER_ARGS: &[&str] = &[LottieAnimation::RENDERER_ARG];
+/// The test program has another `main`: there, a test is the renderer process.
+#[cfg(test)]
+const RENDERER_ARGS: &[&str] = &[
+    "--ignored",
+    "--exact",
+    "ui::components::lottie_animation::tests::renderer_process",
+];
+
+/// Starts renderer processes as they are needed.
+#[derive(Default)]
+struct Renderers {
+    running: Option<Renderer>,
+    /// Files that ended a fresh renderer. They are not tried again.
+    refused: HashSet<PathBuf>,
+}
+
+impl Renderers {
+    fn ask<T>(
+        &mut self,
+        request: impl FnOnce(&mut Renderer) -> io::Result<T>,
+    ) -> Result<T, LoadError> {
+        let renderer = match &mut self.running {
+            Some(renderer) => renderer,
+            none => none.insert(Renderer::start().map_err(LoadError::Start)?),
+        };
+        request(renderer).map_err(|e| {
+            self.running = None;
+            LoadError::Renderer(e)
+        })
+    }
+
+    fn load(&mut self, id: u64, path: &Path) -> Result<Meta, LoadError> {
+        let (json, declared) = load_tgs(path)?;
+        let [accepted, width, height, frame_rate, frames] =
+            self.ask(|renderer| renderer.load(id, &json))?;
+        if accepted == 0 {
+            return Err(LoadError::BadJson("rlottie rejected it".into()));
+        }
+        check_meta(
+            width as f64,
+            height as f64,
+            f64::from_bits(frame_rate),
+            // librlottie 0.2 also counts the empty frame after the last one.
+            (frames as usize).min(declared.frames) as f64,
+        )
+    }
+
+    fn render(
+        &mut self,
+        id: u64,
+        path: &Path,
+        frame: usize,
+        width: i32,
+        height: i32,
+    ) -> Result<Vec<u8>, LoadError> {
+        if !self.running.as_ref().is_some_and(|r| r.loaded.contains(&id)) {
+            self.load(id, path)?;
+        }
+        self.ask(|renderer| renderer.render(id, frame, width, height))
+    }
+
+    /// Does `work` on the file at `path`. If that ends the renderer, a fresh one gets a second
+    /// try: an earlier file may have damaged the first one.
+    fn attempt<T>(
+        &mut self,
+        path: &Path,
+        work: impl Fn(&mut Self) -> Result<T, LoadError>,
+    ) -> Result<T, LoadError> {
+        if self.refused.contains(path) {
+            return Err(LoadError::Refused);
+        }
+        let first = work(self);
+        if !matches!(first, Err(LoadError::Renderer(_))) {
+            return first;
+        }
+        let second = work(self);
+        if matches!(second, Err(LoadError::Renderer(_))) {
+            self.refused.insert(path.to_path_buf());
+        }
+        second
+    }
 }
 
 fn worker_main(rx: mpsc::Receiver<Command>) {
-    ON_RENDER_THREAD.with(|t| t.set(true));
     let mut jobs: HashMap<u64, Job> = HashMap::new();
-    for command in rx {
+    let mut renderers = Renderers::default();
+    loop {
+        let command = match renderers.running {
+            Some(_) => rx.recv_timeout(IDLE_LIMIT),
+            None => rx.recv().map_err(Into::into),
+        };
+        let command = match command {
+            Ok(command) => command,
+            // The animations load again when they are drawn again.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                renderers.running = None;
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
         match command {
-            Command::Load { id, path, events } => match load_job(&path, events.clone()) {
-                Ok((job, meta)) => {
-                    let _ = events.send_blocking(Event::Loaded(meta));
-                    jobs.insert(id, job);
-                }
-                Err(e) => {
-                    let _ = events.send_blocking(Event::Failed(e));
-                }
-            },
+            Command::Load { id, path, events } => {
+                let event = match renderers.attempt(&path, |r| r.load(id, &path)) {
+                    Ok(meta) => {
+                        let frames = meta.frames;
+                        jobs.insert(id, Job { path, events: events.clone(), frames });
+                        Event::Loaded(meta)
+                    }
+                    Err(e) => Event::Failed(e.to_string()),
+                };
+                let _ = events.send_blocking(event);
+            }
             Command::Render {
                 id,
                 frame,
                 width,
                 height,
             } => {
-                let Some(job) = jobs.get_mut(&id) else {
+                let Some(job) = jobs.get(&id) else {
                     continue;
                 };
                 let (w, h) = (width.clamp(1, MAX_RENDER_EDGE), height.clamp(1, MAX_RENDER_EDGE));
-                let mut surface =
-                    rlottie::Surface::new(rlottie::Size::new(w as usize, h as usize));
-                job.animation
-                    .render(frame.min(job.frames.saturating_sub(1)), &mut surface);
-                let data = glib::Bytes::from_owned(RenderedSurface(surface));
-                if job
-                    .events
-                    .send_blocking(Event::Frame {
+                let drawn = frame.min(job.frames.saturating_sub(1));
+                let pixels =
+                    renderers.attempt(&job.path, |r| r.render(id, &job.path, drawn, w, h));
+                let failed = pixels.is_err();
+                let event = match pixels {
+                    Ok(pixels) => Event::Frame {
                         frame,
                         width: w,
                         height: h,
-                        data,
-                    })
-                    .is_err()
-                {
+                        data: glib::Bytes::from_owned(pixels),
+                    },
+                    Err(e) => Event::Failed(e.to_string()),
+                };
+                if job.events.send_blocking(event).is_err() || failed {
                     jobs.remove(&id);
+                    if let Some(renderer) = &mut renderers.running {
+                        renderer.drop_animation(id);
+                    }
                 }
             }
             Command::Drop { id } => {
                 jobs.remove(&id);
+                if let Some(renderer) = &mut renderers.running {
+                    renderer.drop_animation(id);
+                }
             }
         }
     }
@@ -445,6 +668,44 @@ glib::wrapper! {
 }
 
 impl LottieAnimation {
+    /// The argument that makes this program the renderer process, see `main`.
+    pub(crate) const RENDERER_ARG: &'static str = "--lottie-renderer";
+
+    /// The renderer process: draws for the app on the other end of standard input.
+    pub(crate) fn run_renderer() {
+        let memory = libc::rlimit {
+            rlim_cur: RENDERER_MEMORY,
+            rlim_max: RENDERER_MEMORY,
+        };
+        // SAFETY: system calls with valid arguments. One that fails only loses its protection.
+        unsafe {
+            // TDLib does not mark its files and connections as closed for new programs.
+            libc::close_range(3, libc::c_uint::MAX, 0);
+            // End with the app, even in the middle of a frame that never ends.
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+            // A sticker made to crash librlottie is not worth a crash report.
+            libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong);
+            libc::prctl(libc::PR_SET_NAME, c"apsis-lottie".as_ptr());
+            libc::setrlimit(libc::RLIMIT_DATA, &memory);
+        }
+        if let Ok(socket) = io::stdin().as_fd().try_clone_to_owned() {
+            // The error is the end of the app's requests.
+            let _ = serve(socket.into());
+        }
+    }
+
+    /// Has a renderer process draw an empty animation (`--sandbox-probe`).
+    pub(crate) fn probe_renderer() -> io::Result<()> {
+        let mut renderer = Renderer::start()?;
+        renderer.load(1, br#"{"v":"5.5.2","fr":60,"ip":0,"op":60,"w":8,"h":8,"layers":[]}"#)?;
+        renderer.render(1, 0, 8, 8).map(drop)
+    }
+
+    #[cfg(feature = "qa")]
+    pub(crate) fn qa_has_frame(&self) -> bool {
+        self.imp().texture.borrow().is_some()
+    }
+
     /// Creates the widget and starts loading `path` in the background. Loading problems
     /// are logged and leave the widget blank and not playing.
     pub(crate) fn from_filename(path: impl AsRef<Path>) -> Self {
@@ -824,20 +1085,84 @@ mod tests {
         }
     }
 
+    /// Not a test: the renderer process of the tests below, see `RENDERER_ARGS`.
+    #[test]
+    #[ignore = "started by other tests"]
+    fn renderer_process() {
+        LottieAnimation::run_renderer();
+    }
+
+    /// A folder with files for one test, removed with it.
+    struct Files(PathBuf);
+
+    impl Files {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("apsis-lottie-{test}-{}", process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn add(&self, name: &str, json: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, gzip(json.as_bytes())).unwrap();
+            path
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn renders_a_synthesized_file() {
-        let dir = std::env::temp_dir().join(format!("apsis-lottie-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tiny.tgs");
-        std::fs::write(&path, gzip(TINY.as_bytes())).unwrap();
-        let (tx, _rx) = async_channel::unbounded();
-        let loaded = load_job(&path, tx);
-        std::fs::remove_dir_all(&dir).ok();
-        let (mut job, meta) = loaded.unwrap();
-        assert_eq!(meta.frames, 60);
-        let mut surface = rlottie::Surface::new(rlottie::Size::new(32, 32));
-        job.animation.render(0, &mut surface);
-        assert_eq!(surface.data_as_bytes().len(), 32 * 32 * 4);
+        let files = Files::new("render");
+        let path = files.add("tiny.tgs", TINY);
+        let mut renderers = Renderers::default();
+        assert_eq!(renderers.load(1, &path).unwrap().frames, 60);
+        assert_eq!(renderers.render(1, &path, 0, 32, 32).unwrap().len(), 32 * 32 * 4);
+    }
+
+    #[test]
+    fn animations_survive_the_end_of_the_renderer() {
+        let files = Files::new("restart");
+        let (first, second) = (files.add("1.tgs", TINY), files.add("2.tgs", TINY));
+        let mut renderers = Renderers::default();
+        let mut draw = |id, path: &Path| {
+            let pixels = renderers.attempt(path, |r| r.render(id, path, 0, 8, 8)).unwrap();
+            assert_eq!(pixels.len(), 8 * 8 * 4);
+            let process = renderers.running.as_mut().unwrap();
+            process.process.kill().unwrap();
+        };
+        draw(1, &first);
+        draw(2, &second);
+        draw(1, &first);
+        assert!(renderers.refused.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_hangs_costs_only_itself() {
+        let files = Files::new("hang");
+        // Every fill draws every rectangle before it: minutes of work in a small file.
+        let shape = |item: &str| vec![item; 7000].join(",");
+        let hanging = TINY.replace(
+            r#""layers":[]"#,
+            &format!(
+                r#""layers":[{{"ty":4,"ip":0,"op":60,"st":0,"sr":1,"ks":{{}},"shapes":[{{"ty":"gr","it":[{},{},{{"ty":"tr"}}]}}]}}]"#,
+                shape(r#"{"ty":"rc","p":{"k":[256,256]},"s":{"k":[400,400]},"r":{"k":9}}"#),
+                shape(r#"{"ty":"fl","c":{"k":[1,0,0,1]},"o":{"k":100}}"#),
+            ),
+        );
+        let (bad, good) = (files.add("bad.tgs", &hanging), files.add("good.tgs", TINY));
+        let mut renderers = Renderers::default();
+        let mut draw = |id, path: &Path| {
+            renderers.attempt(path, |r| r.render(id, path, 0, 512, 512)).map(|p| p.len())
+        };
+        assert!(draw(2, &good).is_ok());
+        assert!(matches!(draw(1, &bad), Err(LoadError::Renderer(_))));
+        assert!(matches!(draw(1, &bad), Err(LoadError::Refused)));
+        assert!(draw(2, &good).is_ok());
     }
 
     #[test]

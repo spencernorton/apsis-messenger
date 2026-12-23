@@ -573,16 +573,23 @@ impl MessageAudio {
         imp.copy_transcript_button.set_visible(false);
         imp.transcript_revealer.set_reveal_child(true);
 
-        let local_path = if let Some(existing) = imp
+        // Its own `let`: a borrow in the head of an `if let` lasts through the `else`, which
+        // writes `local_path`.
+        let existing = imp
             .local_path
             .borrow()
             .clone()
-            .filter(|p| Path::new(p).exists())
-        {
+            .filter(|p| Path::new(p).exists());
+        let local_path = if let Some(existing) = existing {
             existing
         } else {
             let session = message.chat_().session_();
-            match session.download_file(file_id).await {
+            let downloaded = session.download_file(file_id).await;
+            // The row shows another message by now, with its own file and its own buttons.
+            if imp.file_id.get() != file_id {
+                return;
+            }
+            match downloaded {
                 Ok(downloaded)
                     if !downloaded.local.path.is_empty()
                         && Path::new(&downloaded.local.path).exists() =>

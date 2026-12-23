@@ -159,9 +159,9 @@ impl ChatInfoWindow {
                     match tdlib::functions::set_chat_message_auto_delete_time(chat_id, secs, client_id).await {
                         Ok(()) => {
                             let short = crate::secret_chat::format_ttl_short(secs);
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&format!("Self-destruct timer: {short}")));
+                            obj.imp().toast_overlay.add_toast(utils::toast(&format!("Self-destruct timer: {short}")));
                         }
-                        Err(e) => obj.imp().toast_overlay.add_toast(adw::Toast::new(&e.message)),
+                        Err(e) => obj.imp().toast_overlay.add_toast(utils::toast(&e.message)),
                     }
                 }));
             }));
@@ -187,10 +187,10 @@ impl ChatInfoWindow {
                                 utils::spawn(async move {
                                     match tdlib::functions::close_secret_chat(secret_chat_id, client_id).await {
                                         Ok(()) => {
-                                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext("Secret chat closed")));
+                                            obj.imp().toast_overlay.add_toast(utils::toast(&gettext("Secret chat closed")));
                                             obj.close();
                                         }
-                                        Err(e) => obj.imp().toast_overlay.add_toast(adw::Toast::new(&e.message)),
+                                        Err(e) => obj.imp().toast_overlay.add_toast(utils::toast(&e.message)),
                                     }
                                 });
                             }

@@ -14,6 +14,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use adw::prelude::*;
+use gtk::glib;
 use serde_json::json;
 use serde_json::Value;
 use tdlib::enums;
@@ -23,6 +24,7 @@ use tdlib::types;
 use crate::model;
 use crate::qa_sandbox::capture_window_png;
 use crate::qa_sandbox::settle_ui;
+use crate::qa_sandbox::ReducedMotion;
 use crate::ui;
 
 const ME: i64 = 7_000_001;
@@ -603,6 +605,39 @@ pub(crate) async fn qa_chat_fixture(
     );
     capture(captures, failures, out_dir, "chat_fixture_after_send.png", &fx.window);
 
+    // A message that Telegram refuses: its row says so instead of "sending" for ever.
+    let (sending_id, failed_id) = (server_id(901) + 1, server_id(901) + 2);
+    fx.session.handle_update(Update::NewMessage(types::UpdateNewMessage {
+        message: td_text_message(sending_id, GROUP_CHAT, ME, date, "Too fast", None, true),
+    }));
+    settle_ui(100).await;
+    let error = types::Error { code: 400, message: "SLOWMODE_WAIT_10".into() };
+    let mut message = td_text_message(failed_id, GROUP_CHAT, ME, date, "Too fast", None, false);
+    message.sending_state = Some(enums::MessageSendingState::Failed(types::MessageSendingStateFailed {
+        error: error.clone(),
+        ..Default::default()
+    }));
+    fx.session.handle_update(Update::MessageSendFailed(types::UpdateMessageSendFailed {
+        message,
+        old_message_id: sending_id,
+        error,
+    }));
+    settle_ui(100).await;
+    let failed_ok = history_row_for(&history, sending_id).is_none()
+        && history_row_for(&history, failed_id).is_some();
+    if !failed_ok {
+        failures.push("chat fixture: a refused message is still shown as sending".into());
+    }
+    checks.insert("chat_fixture_refused_message".into(), json!({"passed": failed_ok}));
+    capture(captures, failures, out_dir, "chat_fixture_refused_message.png", &fx.window);
+    fx.session.handle_update(Update::DeleteMessages(types::UpdateDeleteMessages {
+        chat_id: GROUP_CHAT,
+        message_ids: vec![failed_id],
+        is_permanent: true,
+        from_cache: false,
+    }));
+    settle_ui(600).await;
+
     // Swipe to reply on Maya's message, through the history's gesture arbitration: a
     // mostly vertical touchpad gesture passes on to scrolling and pulls nothing; a
     // sideways one pulls the message aside with the badge, and letting go past the
@@ -843,6 +878,10 @@ pub(crate) async fn qa_chat_fixture(
         }),
     );
 
+    motion_and_memory(&fx, &history, out_dir, captures, failures, checks).await;
+    history_contents(&fx, &history, failures, checks).await;
+    composer_dialogs(main_window, &fx, &history, failures, checks).await;
+
     // What sets the chat pane's minimum width: the widest-minimum pieces inside it.
     let mut mins: Vec<(i32, String)> = find_all::<gtk::Widget>(history.upcast_ref())
         .iter()
@@ -906,6 +945,345 @@ pub(crate) async fn qa_chat_fixture(
     settle_ui(200).await;
 }
 
+
+/// Which messages belong in a history, and what a new reply redraws.
+async fn history_contents(
+    fx: &Fixture,
+    history: &ui::ChatHistory,
+    failures: &mut Vec<String>,
+    checks: &mut serde_json::Map<String, Value>,
+) {
+    let mut problems = Vec::<String>::new();
+    let date = *fx.next_date.borrow() + 30;
+    let arrive = |message| {
+        fx.session
+            .handle_update(Update::NewMessage(types::UpdateNewMessage { message }));
+    };
+    let confirm = |old_message_id, message| {
+        fx.session.handle_update(Update::MessageSendSucceeded(
+            types::UpdateMessageSendSucceeded { message, old_message_id },
+        ));
+    };
+    let message = |id, topic: Option<i32>, pending| types::Message {
+        topic_id: topic.map(|forum_topic_id| {
+            enums::MessageTopic::Forum(types::MessageTopicForum { forum_topic_id })
+        }),
+        ..td_text_message(id, GROUP_CHAT, ME, date, "A note.", None, pending)
+    };
+    let scheduled = |id, pending| types::Message {
+        date: 0,
+        scheduling_state: Some(enums::MessageSchedulingState::SendWhenOnline),
+        ..message(id, None, pending)
+    };
+
+    // Scheduled messages have no date yet: one that was scheduled, and one the server scheduled
+    // although it was sent as usual.
+    let list = model::ChatHistoryModel::new(&fx.session.chat(GROUP_CHAT));
+    let [planned, sent, sent_id] = [server_id(5000) + 1, server_id(5000) + 2, server_id(5001)];
+    arrive(scheduled(planned, true));
+    let after_planned = list.loaded_message_count();
+    arrive(message(sent, None, true));
+    confirm(sent, scheduled(sent_id, false));
+    let after_sent = list.loaded_message_count();
+    if after_planned != 0 || after_sent != 0 {
+        problems.push(format!("scheduled messages in the history: {after_planned}, {after_sent}"));
+    }
+
+    // The window of an open topic holds that topic only.
+    list.set_thread_filter(7);
+    let [own_topic, other_topic] = [server_id(5002), server_id(5003)];
+    arrive(message(own_topic, Some(7), false));
+    arrive(message(other_topic, Some(8), false));
+    if list.loaded_message_count() != 1 {
+        problems.push(format!("{} messages in the window of a topic with 1", list.loaded_message_count()));
+    }
+    fx.session.handle_update(Update::DeleteMessages(types::UpdateDeleteMessages {
+        chat_id: GROUP_CHAT,
+        message_ids: vec![own_topic, other_topic],
+        is_permanent: true,
+        from_cache: false,
+    }));
+
+    // A reply redraws the open thread it belongs to and no other, and is in it once.
+    let other = fx.post(GROUP_CHAT, DEVON, "Lunch at noon?", None);
+    let root = fx.post(GROUP_CHAT, MAYA, "Who can take the notes today?", None);
+    let first = fx.post(GROUP_CHAT, DEVON, "I can.", Some(root));
+    let second = fx.post(GROUP_CHAT, PRIYA, "Me too.", Some(root));
+    settle_ui(300).await;
+    history.open_message_thread(root);
+    settle_ui(500).await;
+    let replies = || -> Vec<gtk::Box> {
+        find_all::<gtk::Box>(history.upcast_ref())
+            .into_iter()
+            .filter(|b| b.has_css_class("inline-sub-bubble") && b.is_mapped())
+            .collect()
+    };
+    let before = replies();
+    fx.post(GROUP_CHAT, PRIYA, "Fine with me.", Some(other));
+    settle_ui(300).await;
+    if before.len() != 2 || replies() != before {
+        problems.push(format!("a reply elsewhere redrew an open thread of {}", before.len()));
+    }
+    let reply = |id, pending| {
+        td_text_message(id, GROUP_CHAT, ME, date + 300, "I'll help.", Some(root), pending)
+    };
+    arrive(reply(server_id(5010) + 1, true));
+    settle_ui(200).await;
+    let pending = replies().len();
+    confirm(server_id(5010) + 1, reply(server_id(5011), false));
+    settle_ui(200).await;
+    if pending != 3 || replies().len() != 3 {
+        problems.push(format!("an own reply shows as {pending}, then {} of 3", replies().len()));
+    }
+    // A deleted reply leaves the open thread, the last one too.
+    let mut left = vec![];
+    for ids in [vec![first], vec![second, server_id(5011)]] {
+        fx.session.handle_update(Update::DeleteMessages(types::UpdateDeleteMessages {
+            chat_id: GROUP_CHAT,
+            message_ids: ids,
+            is_permanent: true,
+            from_cache: false,
+        }));
+        settle_ui(200).await;
+        left.push(replies().len());
+    }
+    if left != [2, 0] {
+        problems.push(format!("an open thread shows {left:?} replies after deletions, not [2, 0]"));
+    }
+    history.set_thread_expanded(root, false);
+    settle_ui(300).await;
+
+    // A reply chosen while a message is edited goes with what was written before the edit.
+    let bar = history.qa_chat_action_bar();
+    let (entry, _) = bar.qa_mention_widgets();
+    entry.insert_at_cursor("See you there");
+    bar.edit_message_id(server_id(5011));
+    entry.set_formatted_text(Some(model::BoxedFormattedText(types::FormattedText {
+        text: "The message being edited".into(),
+        entities: vec![],
+    })));
+    bar.reply_to_message_id(other);
+    let written = entry.formatted_text().map(|text| text.0.text);
+    if written.as_deref() != Some("See you there") || bar.replying_to() != other {
+        problems.push(format!("a reply chosen while editing holds {written:?}"));
+    }
+    let _ = bar.activate_action("chat-action-bar.cancel-action", None);
+    entry.set_formatted_text(None);
+    settle_ui(200).await;
+
+    checks.insert(
+        "chat_fixture_history_contents".into(),
+        json!({"passed": problems.is_empty(), "problems": problems}),
+    );
+    failures.extend(problems.into_iter().map(|p| format!("chat fixture: {p}")));
+}
+
+/// Another account can take the chat's place while a dialog of the composer is open. What the
+/// dialog was opened for must still happen, so it holds the composer until it closes; and a message
+/// for a view that is gone shows in the main window, unless it was a page of the sign-in.
+async fn composer_dialogs(
+    main_window: &ui::Window,
+    fx: &Fixture,
+    history: &ui::ChatHistory,
+    failures: &mut Vec<String>,
+    checks: &mut serde_json::Map<String, Value>,
+) {
+    let mut problems = Vec::<String>::new();
+    let bar = history.qa_chat_action_bar();
+    let (entry, _) = bar.qa_mention_widgets();
+    // Only a written message can be scheduled.
+    entry.insert_at_cursor("See you there");
+    settle_ui(200).await;
+    for name in ["create-poll", "share-location", "share-contact", "schedule-message"] {
+        let (open, holders) = (gtk::Window::list_toplevels(), bar.ref_count());
+        let _ = bar.activate_action(&format!("chat-action-bar.{name}"), None);
+        let held = bar.ref_count() > holders;
+        let dialog = gtk::Window::list_toplevels()
+            .into_iter()
+            .find(|window| !open.contains(window))
+            .and_downcast::<gtk::Window>();
+        let Some(dialog) = dialog else {
+            problems.push(format!("{name} opens no dialog"));
+            continue;
+        };
+        settle_ui(200).await;
+        dialog.close();
+        drop(dialog);
+        settle_ui(200).await;
+        if !held || bar.ref_count() > holders {
+            problems.push(format!("{name}: holds the composer={held}, lets it go={}", bar.ref_count() <= holders));
+        }
+    }
+    entry.set_formatted_text(None);
+
+    let chats = main_window.client_manager_view().ancestor(adw::ToastOverlay::static_type());
+    for (from, shows) in [
+        (fx.window.clone().upcast::<gtk::Widget>(), true),
+        (glib::Object::new::<ui::LoginOtherDevice>().upcast(), false),
+    ] {
+        let note = format!("A message from {}", from.type_().name());
+        crate::utils::show_toast(&from, &note);
+        settle_ui(200).await;
+        let shown = chats.as_ref().is_some_and(|chats| {
+            find_all::<gtk::Label>(chats).iter().any(|label| label.label() == note)
+        });
+        if shown != shows {
+            problems.push(format!("{note}: shown={shown}"));
+        }
+    }
+
+    checks.insert(
+        "chat_fixture_composer_dialogs".into(),
+        json!({"passed": problems.is_empty(), "problems": problems}),
+    );
+    failures.extend(problems.into_iter().map(|p| format!("chat fixture: {p}")));
+}
+
+/// How a jump marks its message, what Reduced Motion stops, the chat's own backgrounds, and that
+/// closed panels and windows are freed.
+async fn motion_and_memory(
+    fx: &Fixture,
+    history: &ui::ChatHistory,
+    out_dir: &Path,
+    captures: &mut Vec<Value>,
+    failures: &mut Vec<String>,
+    checks: &mut serde_json::Map<String, Value>,
+) {
+    let mut problems: Vec<String> = vec![];
+
+    // A second jump to the same message starts its mark over: the first timer must not end it.
+    let marked = find_all::<ui::ChatHistoryRow>(history.upcast_ref())
+        .into_iter()
+        .filter(|row| row.is_mapped())
+        .find_map(|row| {
+            let bubble = find_descendant::<ui::MessageBubble>(row.upcast_ref())?;
+            Some((row, bubble))
+        });
+    if let Some((row, bubble)) = marked {
+        row.trigger_jump_highlight();
+        settle_ui(600).await;
+        row.trigger_jump_highlight();
+        settle_ui(600).await;
+        if !bubble.has_css_class("jump-highlight") {
+            problems.push("the second jump's mark ended with the first".into());
+        }
+        settle_ui(700).await;
+        if bubble.has_css_class("jump-highlight") {
+            problems.push("the mark of a jump never ends".into());
+        }
+    } else {
+        problems.push("no message to jump to".into());
+    }
+
+    let settings = gtk::Settings::default().unwrap();
+    if let Some(_reduced) = ReducedMotion::on() {
+        if ui::motion::motion_allowed() || !settings.is_gtk_enable_animations() {
+            problems.push("Reduced Motion is not followed".into());
+        }
+    }
+    if !ui::motion::motion_allowed() {
+        problems.push("motion stays off".into());
+    }
+
+    // Nothing ends a transition that never ran, so the old child has to go at once.
+    settings.set_gtk_enable_animations(false);
+    let bin: ui::AnimatedBin = glib::Object::new();
+    bin.set_child(&gtk::Label::new(Some("old")));
+    bin.set_child(&gtk::Label::new(Some("new")));
+    let children = bin.first_child().map(|stack| stack.observe_children().n_items());
+    if children != Some(1) {
+        problems.push(format!("a replaced view stays in memory: {children:?} children"));
+    }
+    let map_window = ui::MapWindow::new(Some(fx.window.upcast_ref()));
+    map_window.animate_center_marker();
+    map_window.map().viewport().set_zoom_level(5.0);
+    if !map_window.map().interactive() {
+        problems.push("the map is locked after centring without animations".into());
+    }
+    map_window.destroy();
+    settings.reset_property("gtk-enable-animations");
+
+    // The chat's own gradients, in dark and light.
+    let app_settings = crate::utils::ApsisSettings::default();
+    if let Some(background) = find_descendant::<ui::Background>(history.upcast_ref()) {
+        for mode in ["custom-gradient", "telegram-gradient"] {
+            let _ = app_settings.set_string("chat-background-mode", mode);
+            settle_ui(300).await;
+            if !background.has_art() || background.has_css_class("fallback") {
+                problems.push(format!("the background {mode} is not drawn"));
+            }
+        }
+        let style_manager = adw::StyleManager::default();
+        capture(captures, failures, out_dir, "chat_fixture_gradient_dark.png", &fx.window);
+        style_manager.set_color_scheme(adw::ColorScheme::ForceLight);
+        settle_ui(400).await;
+        capture(captures, failures, out_dir, "chat_fixture_gradient_light.png", &fx.window);
+        style_manager.set_color_scheme(adw::ColorScheme::ForceDark);
+        app_settings.reset("chat-background-mode");
+        settle_ui(300).await;
+    }
+
+    // Whatever was in a closed panel or window must be gone from memory.
+    let mut closed: Vec<(String, glib::WeakRef<gtk::Widget>)> = vec![];
+    // GTK keeps its one tooltip for the next widget that needs it.
+    let tooltip = glib::Type::from_name("GtkTooltipWindow");
+    let mut watch = |what: &str, root: &gtk::Widget| {
+        for widget in find_all::<gtk::Widget>(root) {
+            if tooltip.is_none_or(|tooltip| widget.ancestor(tooltip).is_none()) {
+                closed.push((format!("{what}: {}", widget.type_()), widget.downgrade()));
+            }
+        }
+    };
+    if let Some(popover) = history.qa_chat_action_bar().qa_open_expressions() {
+        settle_ui(200).await;
+        let stack = find_descendant::<adw::ViewStack>(popover.upcast_ref()).unwrap();
+        for tab in ["stickers", "gifs"] {
+            let page = stack.child_by_name(tab).and_downcast::<adw::Bin>().unwrap();
+            if page.child().is_some() {
+                problems.push(format!("the {tab} tab is built before it is shown"));
+            }
+            stack.set_visible_child_name(tab);
+            settle_ui(200).await;
+            if page.child().is_none() {
+                problems.push(format!("the {tab} tab stays empty"));
+            }
+        }
+        watch("emoji panel", popover.upcast_ref());
+        popover.popdown();
+    }
+    let parent = fx.window.upcast_ref::<gtk::Window>();
+    ui::stories_window::present_stories_viewer(Some(parent), &fx.session, None);
+    let gif_sources = crate::gif_repos::show_manage_gif_repos_dialog(Some(parent), || {});
+    settle_ui(600).await;
+    watch("GIF sources", gif_sources.upcast_ref());
+    gif_sources.close();
+    drop(gif_sources);
+    for window in gtk::Window::list_toplevels() {
+        if let Ok(window) = window.downcast::<adw::Window>() {
+            if window.transient_for().as_ref() == Some(parent) {
+                watch("stories", window.upcast_ref());
+                window.close();
+            }
+        }
+    }
+    settle_ui(1000).await;
+    let mut left: Vec<&str> =
+        closed.iter().filter(|(_, w)| w.upgrade().is_some()).map(|(what, _)| what.as_str()).collect();
+    left.dedup();
+    if !left.is_empty() {
+        problems.push(format!("still in memory after closing: {left:?}"));
+    }
+    if closed.len() < 100 {
+        problems.push(format!("only {} widgets were watched", closed.len()));
+    }
+
+    let passed = problems.is_empty();
+    checks.insert(
+        "chat_fixture_motion_and_memory".into(),
+        json!({"passed": passed, "problems": problems, "watched": closed.len()}),
+    );
+    failures.extend(problems.into_iter().map(|p| format!("chat fixture: {p}")));
+}
 
 /// The centre of `widget` in the coordinates of `window`'s surface (a full-screen window's
 /// surface starts at the monitor's origin, so these are screen coordinates).
