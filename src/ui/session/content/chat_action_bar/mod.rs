@@ -35,6 +35,7 @@ use crate::strings;
 use crate::types::MessageId;
 use crate::ui;
 use crate::utils;
+use expressions_picker::SendTarget;
 
 const PHOTO_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/jpg", "image/webp"];
 
@@ -574,7 +575,18 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for ChatActionBar {}
+    impl WidgetImpl for ChatActionBar {
+        /// The app is locked, hidden or closed, or shows another account or page: nothing goes
+        /// on recording unseen, and what was typed is kept.
+        fn unmap(&self) {
+            let obj = self.obj();
+            if self.voice_recorder.borrow().is_some() {
+                obj.cancel_voice_recording();
+            }
+            obj.keep_draft();
+            self.parent_unmap();
+        }
+    }
 }
 
 glib::wrapper! {
@@ -607,6 +619,13 @@ impl ChatActionBar {
             Some("block-list"),
             clone!(#[weak(rename_to = obj)] self, move |_, _| {
                 obj.update_stack_page();
+            }),
+        );
+        chat_signal_group.connect_closure(
+            "send-failed",
+            false,
+            glib::closure_local!(#[watch(rename_to = obj)] self, move |_: model::Chat, error: String| {
+                utils::show_toast(obj, gettext_f("Failed to send: {error}", &[("error", &error)]));
             }),
         );
         chat_signal_group.connect_notify_local(
@@ -697,12 +716,10 @@ impl ChatActionBar {
             self.imp().message_entry.set_formatted_text(None);
         }
 
-        // If the new state is "Editing", save the current
-        // message composition state as draft message first
+        // If the new state is "Editing", keep what was being written as the draft first (not
+        // when another message was being edited: that draft was kept when the edit began).
         if let ChatActionBarState::Editing(_) = state {
-            utils::block_on(async move {
-                self.save_message_as_draft().await;
-            });
+            self.keep_draft();
         }
 
         imp.state.set(state);
@@ -988,12 +1005,6 @@ impl ChatActionBar {
         None
     }
 
-    pub(super) async fn compose_text_message(&self) -> Option<tdlib::enums::InputMessageContent> {
-        let text = self.imp().message_entry.formatted_text().map(|f| f.0);
-        let link_preview_options = self.effective_link_preview_options();
-        self.compose_text_message_from(text, link_preview_options).await
-    }
-
     /// Builds the message content for `text` as snapshotted from the entry, so a sender can clear
     /// the entry before the (awaiting) Markdown parse without changing what is sent.
     pub(super) async fn compose_text_message_from(
@@ -1081,10 +1092,15 @@ impl ChatActionBar {
     }
 
     pub(crate) fn open_send_media_for_paths(&self, paths: Vec<String>) {
-        let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
-            return;
-        };
-        let Some(chat) = self.chat() else {
+        if let Some(target) = self.send_target() {
+            self.open_send_media_to(target, paths);
+        }
+    }
+
+    fn open_send_media_to(&self, target: SendTarget, paths: Vec<String>) {
+        // Another account may have come on screen while the files were chosen.
+        let parent = self.root().and_downcast::<gtk::Window>();
+        let Some(parent) = parent.or_else(|| utils::main_window().and_upcast()) else {
             return;
         };
         // A sandbox (the Snap has no home access) cannot read a file dropped as a plain
@@ -1102,19 +1118,16 @@ impl ChatActionBar {
         if readable.is_empty() {
             return;
         }
-        let limited = readable;
-        let reply_id = self.imp().state.get().replying();
-        let chat_id = chat.id();
         let window = ui::SendMediaWindow::new_many(
             Some(&parent),
-            &chat,
-            limited,
-            reply_id,
-            self.active_thread_id(),
+            &target.chat,
+            readable,
+            target.reply_id,
+            target.thread_id,
         );
         window.connect_sent(clone!(#[weak(rename_to = obj)] self, move |_| {
-            if obj.chat().map(|c| c.id()) == Some(chat_id)
-                && obj.imp().state.get() == ChatActionBarState::Replying(reply_id)
+            if obj.chat().as_ref() == Some(&target.chat)
+                && obj.imp().state.get() == ChatActionBarState::Replying(target.reply_id)
             {
                 obj.set_state(ChatActionBarState::Composing);
             }
@@ -1302,6 +1315,9 @@ impl ChatActionBar {
         let unsent = snapshot.clone();
 
         self.reset();
+        // A loaded draft goes out with this message: the same text typed again is a new one.
+        imp.loaded_draft
+            .replace(imp.loaded_draft.take().filter(|loaded| *loaded == (0, None)));
 
         let Some(message) = self
             .compose_text_message_from(Some(snapshot), link_preview_options)
@@ -1478,8 +1494,9 @@ impl ChatActionBar {
         }
         // The restored text becomes the chat's draft (which TDLib keeps) before the kept
         // copy is dropped, so quitting with the composer open cannot lose it.
+        let saved = self.keep_draft();
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-            if obj.save_message_as_draft().await {
+            if saved.await.unwrap_or(false) {
                 failed_store::save(&account, &obj.imp().failed_sends.borrow());
             }
         }));
@@ -1519,37 +1536,48 @@ impl ChatActionBar {
             == Some((imp.state.get().replying(), imp.message_entry.formatted_text()))
     }
 
-    /// Saves the composer as the chat's draft. False when TDLib refused it.
-    pub(super) async fn save_message_as_draft(&self) -> bool {
-        if let Some(chat) = self.chat() {
-            if !crate::secret_chat::allow_cloud_draft_sync(&chat) || self.draft_unchanged() {
-                return true;
-            }
-            let client_id = chat.session_().client_().id();
-            let chat_id = chat.id();
-            let reply_to_message_id =
-                if let ChatActionBarState::Replying(id) = self.imp().state.get() {
-                    id
-                } else {
-                    0
-                };
-            let draft_message = match self.compose_text_message().await {
-                Some(tdlib::enums::InputMessageContent::InputMessageText(message)) => Some(
-                    text_draft(reply_to_message_id, message.text, message.link_preview_options),
-                ),
-                _ => None,
+    /// Keeps the composer as the chat's draft: here at once, and with TDLib unless the chat is
+    /// secret. The composer is read now: it may show another chat, or be gone, by the time the
+    /// request runs (upstream #611). An untouched draft stays as it is. While editing, the
+    /// entry holds the edited message: the draft kept when the edit began stays as it is.
+    /// The result is false when TDLib refused the draft.
+    fn keep_draft(&self) -> glib::JoinHandle<bool> {
+        let imp = self.imp();
+        let editing = matches!(imp.state.get(), ChatActionBarState::Editing(_));
+        let request = self
+            .chat()
+            .filter(|_| !editing && !self.draft_unchanged())
+            .and_then(|chat| {
+                let reply_to_message_id = imp.state.get().replying();
+                let entered = imp.message_entry.formatted_text();
+                imp.loaded_draft
+                    .replace(Some((reply_to_message_id, entered.clone())));
+                // Keep the reply target even when nothing was typed yet.
+                let text = entered.map(|text| text.0).or_else(|| {
+                    (reply_to_message_id != 0).then(|| tdlib::types::FormattedText {
+                        text: String::new(),
+                        entities: vec![],
+                    })
+                });
+                let options = crate::secret_chat::link_preview_options(&chat);
+                let draft = text.map(|text| text_draft(reply_to_message_id, text, options));
+                // The local copy first, so a quick A -> B -> A switch, or the end of an edit,
+                // reloads this text and not an older draft.
+                chat.set_draft_message(draft.clone().map(model::BoxedDraftMessage));
+                crate::secret_chat::allow_cloud_draft_sync(&chat)
+                    .then(|| (chat.id(), draft, chat.session_().client_().id()))
+            });
+        glib::spawn_future_local(async move {
+            let Some((chat_id, draft, client_id)) = request else {
+                return !editing;
             };
-
-            // Save draft message
             let result =
-                tdlib::functions::set_chat_draft_message(chat_id, None, draft_message, client_id)
-                    .await;
-            if let Err(e) = result {
+                tdlib::functions::set_chat_draft_message(chat_id, None, draft, client_id).await;
+            if let Err(e) = &result {
                 log::warn!("Error setting a draft message: {:?}", e);
-                return false;
             }
-        }
-        true
+            result.is_ok()
+        })
     }
 
     pub(super) fn load_draft_message(&self, message: model::BoxedDraftMessage) {
@@ -1603,16 +1631,16 @@ impl ChatActionBar {
     }
 
     pub(crate) fn handle_paste_action(&self) {
-        if let Some(chat) = self.chat() {
+        if let Some(target) = self.send_target() {
             utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
-                if let Err(e) = obj.handle_image_clipboard(chat).await {
+                if let Err(e) = obj.handle_image_clipboard(target).await {
                     log::warn!("Error on pasting an image: {:?}", e);
                 }
             }));
         }
     }
 
-    pub(super) async fn handle_image_clipboard(&self, chat: model::Chat) -> Result<(), anyhow::Error> {
+    async fn handle_image_clipboard(&self, target: SendTarget) -> Result<(), anyhow::Error> {
         if let Ok((stream, mime)) = self
             .clipboard()
             .read_future(PHOTO_MIME_TYPES, glib::Priority::DEFAULT)
@@ -1625,23 +1653,17 @@ impl ChatActionBar {
                 _ => return Ok(()),
             };
 
-            let temp_dir = utils::temp_dir()
+            // Its own name: the picture pasted before may still be uploading.
+            let path = utils::create_private_temp_file("clipboard", extension)
                 .ok_or_else(|| anyhow!("The temporary directory doesn't exist"))?;
-            let path = temp_dir.join("clipboard").with_extension(extension);
 
             save_stream_to_file(stream, &path).await?;
             utils::set_file_mode(&path, 0o600);
 
-            // Clipboard paste also respects the active forum topic.
-            let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
-                return Ok(());
-            };
-            let _ = &parent;
             let Some(path) = path.to_str().map(str::to_owned) else {
                 return Ok(());
             };
-            let _ = &chat;
-            self.open_send_media_for_paths(vec![path]);
+            self.open_send_media_to(target, vec![path]);
         }
 
         Ok(())
@@ -1660,60 +1682,7 @@ impl ChatActionBar {
         self.clear_composer_link_preview();
         self.imp().active_thread_id.set(0);
 
-        // Snapshot the outgoing chat's draft synchronously, before the
-        // switch below replaces the current chat and resets/loads the
-        // entry. Spawning save_message_as_draft() here would run after
-        // the switch and read (or clear) the *new* chat's draft instead,
-        // losing the outgoing text (upstream #611). An untouched draft stays as it is.
-        // While editing, the entry holds the edited message, not a draft: the draft saved when
-        // the edit began stays as it is.
-        let editing = matches!(self.imp().state.get(), ChatActionBarState::Editing(_));
-        if let Some(outgoing_chat) = self
-            .chat()
-            .filter(|_| !editing && !self.draft_unchanged())
-        {
-            let reply_to_message_id =
-                if let ChatActionBarState::Replying(id) = self.imp().state.get() {
-                    id
-                } else {
-                    0
-                };
-            // Keep the reply target even when nothing was typed yet.
-            let formatted_text = self
-                .imp()
-                .message_entry
-                .formatted_text()
-                .map(|text| text.0)
-                .or_else(|| {
-                    (reply_to_message_id != 0).then(|| tdlib::types::FormattedText {
-                        text: String::new(),
-                        entities: vec![],
-                    })
-                });
-            let link_preview_options = crate::secret_chat::link_preview_options(&outgoing_chat);
-            let draft_message = formatted_text
-                .map(|text| text_draft(reply_to_message_id, text, link_preview_options));
-            // Update the local cache synchronously so a quick A -> B -> A
-            // switch reloads this snapshot, not the pre-save draft.
-            outgoing_chat
-                .set_draft_message(draft_message.clone().map(model::BoxedDraftMessage));
-            if crate::secret_chat::allow_cloud_draft_sync(&outgoing_chat) {
-                let client_id = outgoing_chat.session_().client_().id();
-                let chat_id = outgoing_chat.id();
-                utils::spawn(async move {
-                    let result = tdlib::functions::set_chat_draft_message(
-                        chat_id,
-                        None,
-                        draft_message,
-                        client_id,
-                    )
-                    .await;
-                    if let Err(e) = result {
-                        log::warn!("Error setting a draft message: {:?}", e);
-                    }
-                });
-            }
-        }
+        self.keep_draft();
 
         let imp = self.imp();
         let mut bindings = imp.bindings.borrow_mut();
@@ -1721,12 +1690,17 @@ impl ChatActionBar {
             binding.unwatch();
         }
 
+        // Before its draft is shown: the reply bar, the link preview and the menus ask for the
+        // chat, and must not get the one that is being left.
+        imp.chat.set(chat);
         imp.loaded_draft.replace(None);
         if let Some(chat) = chat {
             if let Some(draft_message) = chat.draft_message() {
                 self.load_draft_message(draft_message);
             } else {
                 self.reset();
+                // Untouched, so leaving again must not delete a draft written elsewhere.
+                imp.loaded_draft.replace(Some((0, None)));
             }
 
             imp.chat_action_in_cooldown.set(false);
@@ -1741,7 +1715,6 @@ impl ChatActionBar {
             bindings.push(restriction_label_binding);
         }
 
-        imp.chat.set(chat);
         self.reset_mentions();
         self.apply_failed_sends();
 
@@ -1775,6 +1748,10 @@ impl ChatActionBar {
     }
 
     pub(crate) fn reply_to_message_id(&self, id: MessageId) {
+        if let ChatActionBarState::Editing(_) = self.imp().state.get() {
+            // The reply goes with what was being written before the edit.
+            self.cancel_action();
+        }
         self.set_state(ChatActionBarState::Replying(id));
         self.imp().message_entry.grab_focus();
     }
@@ -1785,9 +1762,12 @@ impl ChatActionBar {
     }
 
     pub(super) fn update_stack_page(&self) {
+        let imp = self.imp();
+        // The bar with Stop and Cancel stays as long as the microphone is on.
+        if imp.voice_recorder.borrow().is_some() {
+            return;
+        }
         if let Some(chat) = self.chat() {
-            let imp = self.imp();
-
             match chat.chat_type() {
                 model::ChatType::Private(user) => {
                     let is_deleted = matches!(user.user_type().0, tdlib::enums::UserType::Deleted);
@@ -2055,7 +2035,8 @@ impl ChatActionBar {
                             entities: vec![],
                         },
                         link_preview_options: self.chat().and_then(|c| crate::secret_chat::link_preview_options(&c)),
-                        clear_draft: true,
+                        // What is typed in the composer is not what this sends.
+                        clear_draft: false,
                     },
                 );
                 if one_time {
@@ -2094,14 +2075,15 @@ impl ChatActionBar {
     }
 
     pub(super) fn confirm_share_own_phone(&self) {
-        let Some(chat) = self.chat() else {
+        let Some(target) = self.send_target() else {
             utils::show_toast(self, gettext("Share Phone Number (Demo)"));
             return;
         };
         let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        let phone = chat.session_().me_().phone_number();
+        let me = target.chat.session_().me_();
+        let phone = me.phone_number();
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let dialog = adw::MessageDialog::new(
                 Some(&parent),
@@ -2118,10 +2100,6 @@ impl ChatActionBar {
             if dialog.choose_future().await != "share" {
                 return;
             }
-            let Some(chat) = obj.chat() else {
-                return;
-            };
-            let me = chat.session_().me_();
             let content = tdlib::enums::InputMessageContent::InputMessageContact(
                 tdlib::types::InputMessageContact {
                     contact: tdlib::types::Contact {
@@ -2133,7 +2111,7 @@ impl ChatActionBar {
                     },
                 },
             );
-            obj.send_input_content(content, None).await;
+            obj.send_input_content_to(target, content, None).await;
         }));
     }
 

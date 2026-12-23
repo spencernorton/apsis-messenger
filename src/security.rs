@@ -377,7 +377,8 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn hex_decode(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 {
+    // ASCII only: the two-byte slices below must not cut a character in half.
+    if hex.len() % 2 != 0 || !hex.is_ascii() {
         return None;
     }
     let mut out = Vec::with_capacity(hex.len() / 2);
@@ -677,6 +678,8 @@ mod tests {
     fn hex_decode_rejects_odd_and_invalid_chars() {
         assert!(hex_decode("abc").is_none());
         assert!(hex_decode("zz").is_none());
+        // 64 bytes, like a certificate pin, but not 64 characters.
+        assert!(hex_decode(&format!("a{}a", "é".repeat(31))).is_none());
         assert_eq!(hex_decode("00ffA5"), Some(vec![0x00, 0xFF, 0xA5]));
     }
 

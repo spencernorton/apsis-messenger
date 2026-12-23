@@ -159,10 +159,11 @@ fi
 # panics without it. Build the matching GTK release with the
 # ported patch into a private prefix; the system GTK is never touched.
 # The second patch backports GTK's fix for a GL context leaked per media file;
-# the third (ours, not upstream) closes a crash when a playing media file is closed.
+# the third (ours, not upstream) closes a crash when a playing media file is closed;
+# the fourth backports GTK's fix for menus that stay in memory after they close.
 GTK_VERSION="4.22.4"
 GTK_PREFIX="${GTK_PREFIX:-/opt/messenger}"
-GTK_PATCHES="gtk-reversed-list-4.22.patch gtk-gstsink-gl-context-leak-4.22.patch gtk-gstmediafile-play-last-ref-4.22.patch"
+GTK_PATCHES="gtk-reversed-list-4.22.patch gtk-gstsink-gl-context-leak-4.22.patch gtk-gstmediafile-play-last-ref-4.22.patch gtk-hidden-focus-leak-4.22.patch"
 
 build_patched_gtk() {
     lib="$GTK_PREFIX/lib/x86_64-linux-gnu/libgtk-4.so.1"

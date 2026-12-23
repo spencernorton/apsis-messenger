@@ -1,77 +1,13 @@
 use super::*;
 
 impl PreferencesWindow {
-    pub(super) fn sync_tdlib_auto_download(&self) {
-        let Some(cid) = self.client_id() else {
-            return;
-        };
+    pub(super) fn apply_auto_download_preset(&self, preset: &str, photo_mb: i32, video_mb: i32) {
         let imp = self.imp();
-        let enabled = imp.auto_download_switch.is_active();
-        let max_photo = imp.max_photo_mb_spin.value_as_int().clamp(1, 50) * 1024 * 1024;
-        let max_video = i64::from(imp.max_video_mb_spin.value_as_int().clamp(1, 200)) * 1024 * 1024;
-        let max_file = i64::from(imp.max_file_mb_spin.value_as_int().clamp(1, 200)) * 1024 * 1024;
-
-        let cfg = tdlib::types::AutoDownloadSettings {
-            is_auto_download_enabled: enabled,
-            max_photo_file_size: max_photo,
-            max_video_file_size: max_video,
-            max_other_file_size: max_file,
-            video_upload_bitrate: 0,
-            preload_large_videos: false,
-            preload_next_audio: true,
-            preload_stories: false,
-            use_less_data_for_calls: false,
-        };
-
-        utils::spawn(async move {
-            for net in [
-                tdlib::enums::NetworkType::WiFi,
-                tdlib::enums::NetworkType::Other,
-                tdlib::enums::NetworkType::Mobile,
-            ] {
-                let _ = tdlib::functions::set_auto_download_settings(cfg.clone(), net, cid).await;
-            }
-        });
-    }
-
-    pub(super) async fn apply_auto_download_preset(&self, preset: &str) {
-        let imp = self.imp();
-        let (p_mb, v_mb, f_mb) = if let Some(cid) = self.client_id() {
-            if let Ok(tdlib::enums::AutoDownloadSettingsPresets::AutoDownloadSettingsPresets(p)) =
-                tdlib::functions::get_auto_download_settings_presets(cid).await
-            {
-                let chosen = match preset {
-                    "low" => p.low,
-                    "high" => p.high,
-                    _ => p.medium,
-                };
-                (
-                    (chosen.max_photo_file_size / (1024 * 1024)).clamp(1, 50),
-                    ((chosen.max_video_file_size / (1024 * 1024)) as i32).clamp(1, 200),
-                    ((chosen.max_other_file_size / (1024 * 1024)) as i32).clamp(1, 200),
-                )
-            } else {
-                match preset {
-                    "low" => (2, 5, 1),
-                    "high" => (20, 100, 25),
-                    _ => (10, 50, 5),
-                }
-            }
-        } else {
-            match preset {
-                "low" => (2, 5, 1),
-                "high" => (20, 100, 25),
-                _ => (10, 50, 5),
-            }
-        };
-
         imp.auto_download_switch.set_active(true);
-        imp.max_photo_mb_spin.set_value(p_mb as f64);
-        imp.max_video_mb_spin.set_value(v_mb as f64);
-        imp.max_file_mb_spin.set_value(f_mb as f64);
-        self.sync_tdlib_auto_download();
-        self.add_toast(adw::Toast::new(&format!(
-            "Applied {preset} auto-download preset ({p_mb} / {v_mb} / {f_mb} MB)"
+        imp.max_photo_mb_spin.set_value(f64::from(photo_mb));
+        imp.max_video_mb_spin.set_value(f64::from(video_mb));
+        self.add_toast(utils::toast(&format!(
+            "Applied {preset} auto-download preset ({photo_mb} / {video_mb} MB)"
         )));
     }
 
@@ -105,12 +41,12 @@ impl PreferencesWindow {
         let first = self.imp().profile_first_name_row.text().trim().to_string();
         let last = self.imp().profile_last_name_row.text().trim().to_string();
         if first.is_empty() {
-            self.add_toast(adw::Toast::new(&gettext("First name cannot be empty")));
+            self.add_toast(utils::toast(&gettext("First name cannot be empty")));
             return;
         }
         match tdlib::functions::set_name(first, last, cid).await {
-            Ok(_) => self.add_toast(adw::Toast::new(&gettext("Saved profile name"))),
-            Err(e) => self.add_toast(adw::Toast::new(&e.message)),
+            Ok(_) => self.add_toast(utils::toast(&gettext("Saved profile name"))),
+            Err(e) => self.add_toast(utils::toast(&e.message)),
         }
     }
 
@@ -146,8 +82,8 @@ impl PreferencesWindow {
             photo: tdlib::enums::InputFile::Local(tdlib::types::InputFileLocal { path }),
         });
         match tdlib::functions::set_profile_photo(photo, true, cid).await {
-            Ok(_) => self.add_toast(adw::Toast::new(&gettext("Updated profile photo"))),
-            Err(e) => self.add_toast(adw::Toast::new(&e.message)),
+            Ok(_) => self.add_toast(utils::toast(&gettext("Updated profile photo"))),
+            Err(e) => self.add_toast(utils::toast(&e.message)),
         }
     }
 
@@ -159,12 +95,12 @@ impl PreferencesWindow {
         let photo_id = match tdlib::functions::get_user_profile_photos(me_id, 0, 1, cid).await {
             Ok(tdlib::enums::ChatPhotos::ChatPhotos(p)) => p.photos.first().map(|ph| ph.id),
             Err(e) => {
-                self.add_toast(adw::Toast::new(&e.message));
+                self.add_toast(utils::toast(&e.message));
                 return;
             }
         };
         let Some(photo_id) = photo_id else {
-            self.add_toast(adw::Toast::new(&gettext("You have no profile photo")));
+            self.add_toast(utils::toast(&gettext("You have no profile photo")));
             return;
         };
         if !self
@@ -178,8 +114,8 @@ impl PreferencesWindow {
             return;
         }
         match tdlib::functions::delete_profile_photo(photo_id, cid).await {
-            Ok(()) => self.add_toast(adw::Toast::new(&gettext("Removed profile photo"))),
-            Err(e) => self.add_toast(adw::Toast::new(&e.message)),
+            Ok(()) => self.add_toast(utils::toast(&gettext("Removed profile photo"))),
+            Err(e) => self.add_toast(utils::toast(&e.message)),
         }
     }
 
@@ -212,32 +148,32 @@ impl PreferencesWindow {
                 return;
             }
         } else if let Err(problem) = validate_username(&uname) {
-            self.add_toast(adw::Toast::new(&problem.message()));
+            self.add_toast(utils::toast(&problem.message()));
             return;
         } else {
             match tdlib::functions::check_chat_username(sess.me_().id(), uname.clone(), cid).await {
                 Ok(tdlib::enums::CheckChatUsernameResult::Ok) => {}
                 Ok(tdlib::enums::CheckChatUsernameResult::UsernameInvalid) => {
-                    self.add_toast(adw::Toast::new(&gettext("This username is not valid")));
+                    self.add_toast(utils::toast(&gettext("This username is not valid")));
                     return;
                 }
                 Ok(tdlib::enums::CheckChatUsernameResult::UsernameOccupied) => {
-                    self.add_toast(adw::Toast::new(&gettext("This username is already taken")));
+                    self.add_toast(utils::toast(&gettext("This username is already taken")));
                     return;
                 }
                 Ok(_) => {
-                    self.add_toast(adw::Toast::new(&gettext("This username cannot be used")));
+                    self.add_toast(utils::toast(&gettext("This username cannot be used")));
                     return;
                 }
                 Err(e) => {
-                    self.add_toast(adw::Toast::new(&e.message));
+                    self.add_toast(utils::toast(&e.message));
                     return;
                 }
             }
         }
         match tdlib::functions::set_username(uname, cid).await {
-            Ok(_) => self.add_toast(adw::Toast::new(&gettext("Updated Telegram username"))),
-            Err(e) => self.add_toast(adw::Toast::new(&e.message)),
+            Ok(_) => self.add_toast(utils::toast(&gettext("Updated Telegram username"))),
+            Err(e) => self.add_toast(utils::toast(&e.message)),
         }
     }
 
@@ -307,9 +243,9 @@ impl PreferencesWindow {
                         Ok(_) => {
                             glib::timeout_future(std::time::Duration::from_millis(250)).await;
                             obj.refresh_folders_list();
-                            obj.add_toast(adw::Toast::new(&gettext("Deleted chat folder")));
+                            obj.add_toast(utils::toast(&gettext("Deleted chat folder")));
                         }
-                        Err(e) => obj.add_toast(adw::Toast::new(&e.message)),
+                        Err(e) => obj.add_toast(utils::toast(&e.message)),
                     }
                 }));
             }));
@@ -419,11 +355,11 @@ impl PreferencesWindow {
                                 ).await {
                                     Ok(_) => {
                                         obj.calculate_cache_size().await;
-                                        obj.add_toast(adw::Toast::new(&gettext("Cleared chat media cache")));
+                                        obj.add_toast(utils::toast(&gettext("Cleared chat media cache")));
                                     }
                                     Err(e) => {
                                         log::warn!("optimizeStorage for chat {chat_id} failed: {}", e.message);
-                                        obj.add_toast(adw::Toast::new(&e.message));
+                                        obj.add_toast(utils::toast(&e.message));
                                     }
                                 }
                             }));
@@ -482,11 +418,11 @@ impl PreferencesWindow {
                 self.imp().cache_size_label.set_label(&size);
                 self.calculate_cache_size().await;
 
-                self.add_toast(adw::Toast::new(&gettext("Cache cleared")));
+                self.add_toast(utils::toast(&gettext("Cache cleared")));
             }
             Err(e) => {
                 log::warn!("Error optimizing the storage: {e:?}");
-                self.add_toast(adw::Toast::new(&e.message));
+                self.add_toast(utils::toast(&e.message));
             }
         }
     }
@@ -927,7 +863,7 @@ pub(crate) fn show_folder_editor_dialog(
                 Err(e) => {
                     // Saving without the current state would wipe the folder's chats.
                     log::warn!("getChatFolder {fid} failed: {}", e.message);
-                    toast_c.add_toast(adw::Toast::new(&gettext("Could not load this folder")));
+                    toast_c.add_toast(utils::toast(&gettext("Could not load this folder")));
                 }
             }
         });
@@ -939,7 +875,7 @@ pub(crate) fn show_folder_editor_dialog(
             }
             let title: String = title_row.text().trim().chars().take(12).collect();
             if title.is_empty() {
-                toast_overlay.add_toast(adw::Toast::new(&gettext("Enter a folder name")));
+                toast_overlay.add_toast(utils::toast(&gettext("Enter a folder name")));
                 return;
             }
             let icon = folder_icon_for_selection(icon_row.selected())
@@ -991,7 +927,7 @@ pub(crate) fn show_folder_editor_dialog(
                 && folder.included_chat_ids.is_empty()
                 && folder.pinned_chat_ids.is_empty()
             {
-                toast_overlay.add_toast(adw::Toast::new(&gettext("Enable at least one included chat type")));
+                toast_overlay.add_toast(utils::toast(&gettext("Enable at least one included chat type")));
                 return;
             }
 
@@ -1009,7 +945,7 @@ pub(crate) fn show_folder_editor_dialog(
                         }
                         dialog.close();
                     }
-                    Err(e) => toast_overlay.add_toast(adw::Toast::new(&e.message)),
+                    Err(e) => toast_overlay.add_toast(utils::toast(&e.message)),
                 }
             }));
         }

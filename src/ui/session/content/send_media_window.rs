@@ -42,10 +42,11 @@ mod imp {
         pub(super) thread_id: Cell<i64>,
         pub(super) video_meta: RefCell<HashMap<String, media_probe::VideoMetadata>>,
         pub(super) photo_edit_spec: Cell<media_editor::PhotoEditSpec>,
-        pub(super) edited_photo_path: RefCell<Option<(String, i32, i32)>>,
+        pub(super) edited_photo_path: RefCell<Option<String>>,
         /// Bumped for every preview picture to load; a decode that finishes late is dropped.
         pub(super) texture_seq: Cell<u64>,
         pub(super) edit_seq: Cell<u64>,
+        pub(super) photo_edit_running: Cell<bool>,
         pub(super) emoji_chooser: RefCell<Option<gtk::EmojiChooser>>,
         pub(super) video_presets: RefCell<Vec<video_transcode::Preset>>,
         pub(super) video_info: RefCell<Option<video_transcode::SourceInfo>>,
@@ -54,7 +55,10 @@ mod imp {
         pub(super) compress_seq: Cell<u64>,
         pub(super) compress_cancel: RefCell<Option<video_transcode::Cancel>>,
         pub(super) compressed_path: RefCell<Option<String>>,
+        /// Handed to TDLib, which reads the file from now on.
         pub(super) sent: Cell<bool>,
+        /// Closed before it was sent. A send that waits for a compression keeps the window alive.
+        pub(super) closed: Cell<bool>,
         #[template_child]
         pub(super) toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
@@ -179,13 +183,13 @@ mod imp {
 
             self.rotate_left_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 let mut spec = obj.imp().photo_edit_spec.get();
-                spec.rotate_cw_90 = (spec.rotate_cw_90 + 3) % 4;
+                spec.rotate(false);
                 obj.imp().photo_edit_spec.set(spec);
                 obj.apply_current_photo_edits();
             }));
             self.rotate_right_button.connect_clicked(clone!(#[weak] obj, move |_| {
                 let mut spec = obj.imp().photo_edit_spec.get();
-                spec.rotate_cw_90 = (spec.rotate_cw_90 + 1) % 4;
+                spec.rotate(true);
                 obj.imp().photo_edit_spec.set(spec);
                 obj.apply_current_photo_edits();
             }));
@@ -295,7 +299,15 @@ mod imp {
     }
 
     impl WidgetImpl for SendMediaWindow {}
-    impl WindowImpl for SendMediaWindow {}
+    impl WindowImpl for SendMediaWindow {
+        fn close_request(&self) -> glib::Propagation {
+            if !self.sent.get() {
+                self.closed.set(true);
+                self.obj().reset_compression();
+            }
+            self.parent_close_request()
+        }
+    }
     impl AdwWindowImpl for SendMediaWindow {}
 
     #[gtk::template_callbacks]
@@ -461,10 +473,20 @@ impl SendMediaWindow {
         }));
     }
 
+    /// Drops the edited photo, also one that is still being made; the number of the next edit.
+    fn drop_edited_photo(&self) -> u64 {
+        let imp = self.imp();
+        let seq = imp.edit_seq.get().wrapping_add(1);
+        imp.edit_seq.set(seq);
+        imp.photo_edit_running.set(false);
+        imp.edited_photo_path.replace(None);
+        seq
+    }
+
     fn reset_photo_edits(&self) {
         let imp = self.imp();
+        self.drop_edited_photo();
         imp.photo_edit_spec.set(media_editor::PhotoEditSpec::default());
-        imp.edited_photo_path.replace(None);
         imp.crop_combo.set_selected(0);
         imp.quality_combo.set_selected(0);
         imp.reset_edits_button.set_sensitive(false);
@@ -485,33 +507,33 @@ impl SendMediaWindow {
         if media_probe::classify_media_path(&orig_path) != media_probe::MediaKind::Photo {
             return;
         }
+        let edit = self.drop_edited_photo();
         let spec = imp.photo_edit_spec.get();
         if spec.is_identity() {
-            imp.edited_photo_path.replace(None);
             imp.reset_edits_button.set_sensitive(false);
             let seq = self.next_texture_seq();
             self.show_texture_async(&imp.picture, &orig_path, seq);
             return;
         }
         imp.reset_edits_button.set_sensitive(true);
-        let seq = imp.edit_seq.get().wrapping_add(1);
-        imp.edit_seq.set(seq);
+        imp.photo_edit_running.set(true);
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let res = gio::spawn_blocking(move || {
                 media_editor::apply_photo_edits_to_temp(&orig_path, &spec)
             })
             .await;
-            if obj.imp().edit_seq.get() != seq {
+            if obj.imp().edit_seq.get() != edit {
                 return;
             }
+            obj.imp().photo_edit_running.set(false);
             match res {
-                Ok(Ok((edited_path, w, h))) => {
+                Ok(Ok((edited_path, _, _))) => {
                     let tex_seq = obj.next_texture_seq();
                     obj.show_texture_async(&obj.imp().picture, &edited_path, tex_seq);
-                    obj.imp().edited_photo_path.replace(Some((edited_path, w, h)));
+                    obj.imp().edited_photo_path.replace(Some(edited_path));
                 }
                 Ok(Err(err)) => {
-                    obj.imp().toast_overlay.add_toast(adw::Toast::new(&err));
+                    obj.imp().toast_overlay.add_toast(utils::toast(&err));
                 }
                 Err(_) => {}
             }
@@ -538,7 +560,8 @@ impl SendMediaWindow {
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
             let p = path.clone();
             let probed = gio::spawn_blocking(move || {
-                let info = video_transcode::probe_source(Path::new(&p))?;
+                let info = video_transcode::probe_source(Path::new(&p), None)
+                    .filter(|info| info.duration > 0.0)?;
                 let encoder = video_transcode::available_encoders().first()?.label();
                 let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 Some((info, encoder, size))
@@ -696,7 +719,7 @@ impl SendMediaWindow {
                 imp.compress_state.set(CompressState::Failed);
                 imp.video_quality_status_label
                     .set_label(&imp.encoder_label.borrow());
-                imp.toast_overlay.add_toast(adw::Toast::new(&gettext(
+                imp.toast_overlay.add_toast(utils::toast(&gettext(
                     "Compression failed, sending the original",
                 )));
             }
@@ -1133,8 +1156,8 @@ impl SendMediaWindow {
         self.action_set_enabled("send-media-window.send-message", false);
         self.action_set_enabled("send-media-window.send-as-file", false);
 
-        // Sending waits for a compression that is still running.
-        while imp.compress_state.get() == CompressState::Running {
+        // Sending waits for a compression or a photo edit that is still running.
+        while imp.compress_state.get() == CompressState::Running || imp.photo_edit_running.get() {
             glib::timeout_future(std::time::Duration::from_millis(100)).await;
         }
 
@@ -1160,6 +1183,16 @@ impl SendMediaWindow {
         } else {
             // Sent as a file after all: the compressed copy is not used.
             self.reset_compression();
+        }
+        // An edited photo replaces the original, also when it goes as a file: what was cut away
+        // must not go out. Without a result (the edit failed, and said so) nothing is sent.
+        if kinds == [media_probe::MediaKind::Photo] && !imp.photo_edit_spec.get().is_identity() {
+            let Some(edited) = imp.edited_photo_path.borrow().clone() else {
+                self.action_set_enabled("send-media-window.send-message", true);
+                self.action_set_enabled("send-media-window.send-as-file", true);
+                return;
+            };
+            upload_paths[0] = edited;
         }
 
         // Pre-probe all videos / photo dimensions before building contents.
@@ -1232,18 +1265,10 @@ impl SendMediaWindow {
                         })
                     }
                     media_probe::MediaKind::Photo => {
-                        let (photo_file, (w, h)) = if paths.len() == 1 {
-                            if let Some((ep, ew, eh)) = imp.edited_photo_path.borrow().clone() {
-                                (InputFile::Local(InputFileLocal { path: ep }), (ew, eh))
-                            } else {
-                                (file, photo_dims.get(path).copied().unwrap_or((0, 0)))
-                            }
-                        } else {
-                            (file, photo_dims.get(path).copied().unwrap_or((0, 0)))
-                        };
+                        let (w, h) = photo_dims.get(path).copied().unwrap_or((0, 0));
                         InputMessageContent::InputMessagePhoto(InputMessagePhoto {
                             photo: tdlib::types::InputPhoto {
-                                photo: photo_file,
+                                photo: file,
                                 thumbnail: None,
                                 video: None,
                                 added_sticker_file_ids: vec![],
@@ -1277,6 +1302,10 @@ impl SendMediaWindow {
         let reply_id = imp.reply_to.get();
         let reply_to = utils::reply_to_message(reply_id);
 
+        if imp.closed.get() {
+            return;
+        }
+        imp.sent.set(true);
         let result: Result<(), tdlib::types::Error> = if contents.len() == 1 {
             let content = contents.into_iter().next().expect("one content");
             tdlib::functions::send_message(
@@ -1304,20 +1333,17 @@ impl SendMediaWindow {
 
         match result {
             Ok(()) => {
-                imp.sent.set(true);
                 self.emit_by_name::<()>("sent", &[]);
                 self.close();
             }
             Err(e) => {
+                imp.sent.set(false);
                 self.action_set_enabled("send-media-window.send-message", true);
                 self.action_set_enabled("send-media-window.send-as-file", true);
-                imp.toast_overlay.add_toast(
-                    adw::Toast::builder()
-                        .title(e.message)
-                        .timeout(3)
-                        .priority(adw::ToastPriority::High)
-                        .build(),
-                );
+                let toast = utils::toast(&e.message);
+                toast.set_timeout(3);
+                toast.set_priority(adw::ToastPriority::High);
+                imp.toast_overlay.add_toast(toast);
             }
         }
     }

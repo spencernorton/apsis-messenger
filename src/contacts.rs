@@ -659,7 +659,8 @@ fn populate_contacts_list(
     }
 }
 
-/// Adds the user `contact.user_id` to the contact list and shares the own phone number.
+/// Adds the user `contact.user_id` to the contact list, or whoever has the contact's phone number
+/// when that is 0. They do not get to see the own number.
 pub(crate) async fn add_contact(
     contact: tdlib::types::Contact,
     client_id: i32,
@@ -679,7 +680,19 @@ pub(crate) async fn add_contact(
         last_name: contact.last_name,
         note,
     };
-    tdlib::functions::add_contact(contact.user_id, imported, true, client_id).await
+    if contact.user_id != 0 {
+        return tdlib::functions::add_contact(contact.user_id, imported, false, client_id).await;
+    }
+    let tdlib::enums::ImportedContacts::ImportedContacts(result) =
+        tdlib::functions::import_contacts(vec![imported], client_id).await?;
+    if result.user_ids.first().is_some_and(|&id| id != 0) {
+        Ok(())
+    } else {
+        Err(tdlib::types::Error {
+            code: 404,
+            message: gettext("no Telegram account was found for this phone number"),
+        })
+    }
 }
 
 fn user_to_contact(user: &model::User) -> tdlib::types::Contact {
@@ -894,10 +907,10 @@ fn build_share_contact_dialog(
                             phone_row.set_text(&parsed.phone);
                             email_row.set_text(&parsed.email);
                             org_row.set_text(&parsed.org);
-                            toast_overlay.add_toast(adw::Toast::new(&gettext("Contact imported")));
+                            toast_overlay.add_toast(utils::toast(&gettext("Contact imported")));
                         }
                         Err(error) => {
-                            toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                            toast_overlay.add_toast(utils::toast(&gettext_f(
                                 "Could not import contact: {error}",
                                 &[("error", &error)],
                             )));
@@ -917,7 +930,7 @@ fn build_share_contact_dialog(
             let org = org_row.text().trim().to_string();
 
             if first_name.is_empty() || phone_number.is_empty() {
-                toast_overlay.add_toast(adw::Toast::new(&gettext(
+                toast_overlay.add_toast(utils::toast(&gettext(
                     "First name and phone number are required",
                 )));
                 return;

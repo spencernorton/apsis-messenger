@@ -5,15 +5,8 @@ template $Content : Adw.Bin {
   Stack stack {
     Adw.ToolbarView unselected_chat_view {
       [top]
-      Overlay {
-        Adw.HeaderBar {
-          show-title: false;
-        }
-
-        [overlay]
-        $ApsisSnow ApsisSnow {
-          sensitive: false;
-        }
+      Adw.HeaderBar {
+        show-title: false;
       }
 
       content: Adw.StatusPage {

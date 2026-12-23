@@ -528,6 +528,7 @@ impl ClientStateSession {
             MessageInteractionInfo(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             MessageMentionRead(ref data) => self.with_chat(data.chat_id, |chat| chat.handle_update(update)),
             MessageSendSucceeded(ref data) => self.with_chat(data.message.chat_id, |chat| chat.handle_update(update)),
+            MessageSendFailed(ref data) => self.with_chat(data.message.chat_id, |chat| chat.handle_update(update)),
             NewMessage(ref data) => self.with_chat(data.message.chat_id, |chat| chat.handle_update(update)),
             BasicGroup(data) => {
                 // Never update while the map is borrowed: handlers look groups up.

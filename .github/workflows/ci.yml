@@ -37,7 +37,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             blueprint-compiler build-essential ca-certificates cargo clang cmake \
             curl debhelper desktop-file-utils dpkg-dev gettext git gperf lintian \
-            meson ninja-build patch pkg-config python3 rustc shellcheck \
+            meson ninja-build patch pkg-config python3 rust-clippy rustc shellcheck \
             libadwaita-1-dev libdrm-dev libgbm-dev libgio-2.0-dev-bin libgl-dev \
             libgles-dev libgraphene-1.0-dev libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev \
@@ -84,12 +84,12 @@ jobs:
             }
           fi
           scripts/build-deb.sh "$GITHUB_WORKSPACE/dist"
-          PKG_CONFIG_PATH="$WORK_DIR/tdlib-prefix/lib/pkgconfig:$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu/pkgconfig" \
-          LD_LIBRARY_PATH="$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu:$WORK_DIR/tdlib-prefix/lib" \
-          RUST_MIN_STACK=8388608 \
-          APSIS_BUILD_TG_API_ID="" \
-          APSIS_BUILD_TG_API_HASH="" \
+          export PKG_CONFIG_PATH="$WORK_DIR/tdlib-prefix/lib/pkgconfig:$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu/pkgconfig"
+          export LD_LIBRARY_PATH="$WORK_DIR/gtk-prefix/lib/x86_64-linux-gnu:$WORK_DIR/tdlib-prefix/lib"
+          export RUST_MIN_STACK=8388608 APSIS_BUILD_TG_API_ID="" APSIS_BUILD_TG_API_HASH=""
           cargo test --locked --quiet
+          # Fails on the lints that Cargo.toml denies; also compiles the QA code, which nothing else builds.
+          cargo clippy --locked --quiet --all-targets --features qa
       - name: Lintian
         run: lintian --fail-on error,warning dist/deb/*.deb
       - name: Install the package and smoke-test it through its RUNPATH

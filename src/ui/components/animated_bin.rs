@@ -53,13 +53,7 @@ mod imp {
 
             self.stack.connect_transition_running_notify(|stack| {
                 if !stack.is_transition_running() {
-                    let mut child = stack.first_child();
-                    while let Some(child_) = child {
-                        child = child_.next_sibling();
-                        if stack.visible_child().as_ref() != Some(&child_) {
-                            stack.remove(&child_);
-                        }
-                    }
+                    super::remove_hidden_children(stack);
                 }
             });
         }
@@ -90,7 +84,23 @@ impl AnimatedBin {
     }
 
     pub(crate) fn set_child<W: IsA<gtk::Widget>>(&self, child: &W) {
-        self.imp().stack.add_child(child);
-        self.imp().stack.set_visible_child(child);
+        let stack = &self.imp().stack;
+        stack.add_child(child);
+        stack.set_visible_child(child);
+        // No transition runs with animations off or in a hidden window, so none ends either.
+        if !stack.is_transition_running() {
+            remove_hidden_children(stack);
+        }
+    }
+}
+
+fn remove_hidden_children(stack: &gtk::Stack) {
+    let visible = stack.visible_child();
+    let mut next = stack.first_child();
+    while let Some(child) = next {
+        next = child.next_sibling();
+        if visible.as_ref() != Some(&child) {
+            stack.remove(&child);
+        }
     }
 }

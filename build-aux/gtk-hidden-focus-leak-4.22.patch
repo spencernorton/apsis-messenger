@@ -1,0 +1,22 @@
+GtkWindow: free a popover that is hidden and unparented while it has the focus.
+
+Backport of upstream GTK commit a6e1c8a57e523fcf734d5b81a5e1d49c70457f4b
+(GTK MR 9896, issue #8059; in GTK 4.24, not in gtk-4-22).
+
+Hiding a widget that has the keyboard focus takes a reference to it until the
+frame is drawn, and unparenting it takes the same reference again and forgets
+the first one. The app closes its menus and its emoji panel this way, so each
+of them stayed in memory with everything in it.
+
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -5379,7 +5379,7 @@ _gtk_window_unset_focus_and_default (GtkWindow *window,
+   child = priv->focus_widget;
+   if (child && (child == widget || gtk_widget_is_ancestor (child, widget)))
+     {
+-      priv->move_focus_widget = g_object_ref (widget);
++      g_set_object (&priv->move_focus_widget, widget);
+       priv->move_focus = TRUE;
+     }
+ 

@@ -586,6 +586,16 @@ async fn run_emoji_qa(
     if !wide_ok {
         failures.push(format!("emoji QA wide sizes: emoji/sticker {wide:?} jumbo_h={jumbo_h}"));
     }
+    // Pictures come from the renderer process.
+    let drawn_ok = [&emoji, &sticker].iter().all(|sticker| {
+        sticker
+            .first_child()
+            .and_downcast::<ui::LottieAnimation>()
+            .is_some_and(|animation| animation.qa_has_frame())
+    });
+    if !drawn_ok {
+        failures.push("emoji QA: an animated sticker has no picture".into());
+    }
     record(captures, failures, "emoji_01_rows_wide.png", capture_window_png(&win, &out_dir.join("emoji_01_rows_wide.png")));
 
     // Narrow pane: the 256 px sticker shrinks proportionally instead of overflowing.
@@ -674,7 +684,7 @@ async fn run_emoji_qa(
     checks.insert(
         "emoji_sizes_and_effect_overlay".into(),
         json!({
-            "passed": wide_ok && narrow_ok && effect_ok && lifecycle_ok,
+            "passed": wide_ok && drawn_ok && narrow_ok && effect_ok && lifecycle_ok,
             "wide_emoji_sticker": [wide.0, wide.1, wide.2, wide.3],
             "jumbo_label_height": jumbo_h,
             "narrow_sticker": [nw, nh],
@@ -2171,11 +2181,34 @@ async fn run_media_audio_isolation_probe(fixtures_dir: &Path) -> Value {
     })
 }
 
+/// Turns the desktop's Reduced Motion setting on until dropped. `None`: this GTK has no such setting.
+pub(crate) struct ReducedMotion(gtk::Settings);
+
+impl ReducedMotion {
+    const NAME: &'static str = "gtk-interface-reduced-motion";
+
+    pub(crate) fn on() -> Option<Self> {
+        let settings = gtk::Settings::default()?;
+        let kind = settings.find_property(Self::NAME)?.value_type();
+        let reduce = glib::EnumClass::with_type(kind)?.to_value_by_nick("reduce")?;
+        settings.set_property_from_value(Self::NAME, &reduce);
+        Some(Self(settings))
+    }
+}
+
+impl Drop for ReducedMotion {
+    fn drop(&mut self) {
+        self.0.reset_property(Self::NAME);
+    }
+}
+
 /// Verifies `ui::Sticker` playback state machine (v0.15.2 idle redraw fix):
 /// 1. Looping TGS pauses when scrolled off-screen and resumes when scrolled back into view.
 /// 2. Non-looping TGS loaded BEFORE mapping starts playing once mapped.
 /// 3. Two shared inline WebM stickers refcount active viewers cleanly (`2 -> 1 -> 0 -> 1 -> 0`)
 ///    and `play_animation()` on an off-screen shared sticker cannot bypass refcounting.
+/// 5. With Reduced Motion on, looping stickers and lone emoji rest on a frame; a sticker that
+///    plays once (a dice result) still plays, and an emoji does when asked.
 async fn run_sticker_viewport_pause_qa(tgs_path: &Path, out_dir: &Path) -> Value {
     // 1. Looping TGS viewport pause/resume + 2. Non-looping TGS loaded before mapping
     let oneshot = ui::Sticker::new();
@@ -2383,7 +2416,42 @@ async fn run_sticker_viewport_pause_qa(tgs_path: &Path, out_dir: &Path) -> Value
         settle_ui(150).await;
     }
 
-    let passed = playing_in_view
+    // 5. Reduced Motion
+    let mut reduced_motion = json!(null);
+    if let Some(_reduced) = ReducedMotion::on() {
+        let make = |id, looped, on_enter| {
+            let sticker = ui::Sticker::new();
+            sticker.set_longer_side_size(64);
+            sticker.set_replay_on_enter_view(on_enter);
+            sticker.update_sticker_local(emoji_qa_sticker(id, tgs_path), looped);
+            sticker
+        };
+        let looping = make(9394, true, false);
+        let once = make(9393, false, false);
+        let emoji = make(9392, false, true);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        for sticker in [&looping, &once, &emoji] {
+            row.append(sticker);
+        }
+        let window = gtk::Window::builder().title("Reduced Motion QA").child(&row).build();
+        window.present();
+        settle_ui(450).await;
+        let at_rest = !looping.qa_is_animating() && !emoji.qa_is_animating();
+        let once_plays = once.qa_is_animating();
+        emoji.play_animation();
+        settle_ui(150).await;
+        let plays_when_asked = emoji.qa_is_animating();
+        window.destroy();
+        reduced_motion = json!({
+            "passed": at_rest && once_plays && plays_when_asked,
+            "at_rest": at_rest,
+            "once_plays": once_plays,
+            "plays_when_asked": plays_when_asked,
+        });
+    }
+
+    let passed = reduced_motion["passed"] != json!(false)
+        && playing_in_view
         && oneshot_paused_unmapped
         && oneshot_started_on_map
         && paused_offscreen
@@ -2398,6 +2466,7 @@ async fn run_sticker_viewport_pause_qa(tgs_path: &Path, out_dir: &Path) -> Value
         && inactive_window_stays_paused;
     json!({
         "passed": passed,
+        "reduced_motion": reduced_motion,
         "inactive_window_stays_paused": inactive_window_stays_paused,
         "playing_in_view": playing_in_view,
         "oneshot_paused_unmapped": oneshot_paused_unmapped,
@@ -3690,6 +3759,10 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         settle_ui(350).await;
         let rejected_wrong = main_window.is_locked();
         let held_after_wrong = main_window.qa_held_uri().is_some();
+        // A message about a chat does not show over the lock page.
+        utils::show_toast(cmv, "qa: about a chat");
+        settle_ui(400).await;
+        let toast_on_lock_page = qa_shows_label(main_window.upcast_ref(), "qa: about a chat");
         record_capture(
             &mut captures,
             &mut failures,
@@ -3697,8 +3770,14 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
             capture_window_png(&main_window, &out_dir.join("18_passcode_lock_shield.png")),
         );
         main_window.qa_try_unlock_with("norvi-2026");
-        settle_ui(250).await;
+        settle_ui(400).await;
         let unlocked_right = !main_window.is_locked();
+        let toast_after_unlock = qa_shows_label(main_window.upcast_ref(), "qa: about a chat");
+        if toast_on_lock_page || !toast_after_unlock {
+            failures.push(format!(
+                "A chat's message and the lock: on the lock page={toast_on_lock_page}, after unlocking={toast_after_unlock}"
+            ));
+        }
         let _ = settings.set_string("app-lock-hash", "");
         interaction_checks.insert(
             "passcode_lock_roundtrip".into(),
@@ -4131,7 +4210,8 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         // Live WebKitGTK 6.0 NetworkSession proxy & Kill-Switch enforcement check
         let webkit_proxy_ok = {
             let ns = webkit6::NetworkSession::new_ephemeral();
-            proxy_bridge::clear_active_proxy();
+            proxy_bridge::shutdown_active_bridge();
+            proxy_bridge::sync_active_tdlib_proxy(None);
             proxy_bridge::set_kill_switch_override(Some(true));
             let ks_blocked = proxy_bridge::apply_webkit_proxy_to_session(&ns, "https://webapp.example.com").is_err();
             let ks_loopback_ok = proxy_bridge::apply_webkit_proxy_to_session(&ns, "http://127.0.0.1:8080/miniapp").is_ok();
@@ -5889,6 +5969,24 @@ fn qa_forum_topic(
     }
 }
 
+/// Whether a label with exactly this text is on screen somewhere under `root`.
+fn qa_shows_label(root: &gtk::Widget, text: &str) -> bool {
+    if !root.is_mapped() {
+        return false;
+    }
+    if root.downcast_ref::<gtk::Label>().is_some_and(|label| label.label() == text) {
+        return true;
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if qa_shows_label(&widget, text) {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    false
+}
+
 /// The entry's text and the MentionName entities it would send, as `text | label=user_id …`.
 fn qa_describe_mentions(entry: &ui::MessageEntry) -> String {
     let Some(text) = entry.formatted_text().map(|t| t.0) else {
@@ -7292,7 +7390,7 @@ async fn qa_upload_compression(
     let out_path = win.qa_compressed_path();
     let out_info = out_path
         .as_deref()
-        .and_then(|p| crate::video_transcode::probe_source(Path::new(p)));
+        .and_then(|p| crate::video_transcode::probe_source(Path::new(p), None));
     let out_len = out_path
         .as_deref()
         .and_then(|p| std::fs::metadata(p).ok())

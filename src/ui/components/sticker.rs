@@ -10,6 +10,7 @@ use gtk::gio;
 use gtk::glib;
 
 use crate::model;
+use crate::ui;
 use crate::utils;
 
 use super::LottieAnimation;
@@ -719,7 +720,13 @@ impl Sticker {
         let in_view_now = self.is_mapped() && self.in_view();
         let previously_in_view = imp.was_in_view.replace(in_view_now);
         let entered_view = in_view_now && !previously_in_view;
-        if entered_view && imp.replay_on_enter_view.get() && !looped && imp.finished.get() {
+        let motion = ui::motion::motion_allowed();
+        if entered_view
+            && motion
+            && imp.replay_on_enter_view.get()
+            && !looped
+            && imp.finished.get()
+        {
             imp.finished.set(false);
             imp.want_play.set(true);
             if imp.shared_video_key.borrow().is_none() {
@@ -740,7 +747,13 @@ impl Sticker {
                 }
             }
         }
-        let intended = looped || (imp.want_play.get() && !imp.finished.get());
+        // With motion off a sticker shows its first frame. One that plays once still does: the end
+        // of a dice animation is its result.
+        let intended = if looped {
+            motion
+        } else {
+            imp.want_play.get() && !imp.finished.get()
+        };
         let should_run = intended && visible_now;
 
         if let Some(key) = imp.shared_video_key.borrow().clone() {
@@ -941,7 +954,9 @@ impl Sticker {
         if imp.load.get() == load {
             imp.looped.set(looped);
             imp.finished.set(false);
-            imp.want_play.set(true);
+            // An emoji that plays each time it comes into view does so only with motion on.
+            imp.want_play
+                .set(!imp.replay_on_enter_view.get() || ui::motion::motion_allowed());
             imp.paused_by_visibility.set(false);
             if !looped {
                 self.watch_finished(&widget);
@@ -1202,7 +1217,7 @@ impl Sticker {
         size: i32,
         mirrored: bool,
     ) -> Option<EffectHandle> {
-        if ACTIVE_EFFECTS.get() >= MAX_EFFECTS {
+        if ACTIVE_EFFECTS.get() >= MAX_EFFECTS || !ui::motion::motion_allowed() {
             return None;
         }
         ACTIVE_EFFECTS.set(ACTIVE_EFFECTS.get() + 1);
@@ -1244,7 +1259,7 @@ impl Sticker {
         center_size: i32,
         around_size: i32,
     ) -> Option<EffectHandle> {
-        if gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations()) {
+        if !ui::motion::motion_allowed() {
             return None;
         }
         if center.is_none() && around.is_none() {

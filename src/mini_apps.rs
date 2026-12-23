@@ -15,6 +15,7 @@
 //! method parameter.
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -368,6 +369,10 @@ fn url_host_for_subtitle(url: &str) -> String {
     }
 }
 
+fn origin_of(url: &str) -> Option<String> {
+    crate::proxy_bridge::strict_http_url(url).map(|parsed| parsed.origin())
+}
+
 /// `url` without its `#fragment`. Mini App launch data (`tgWebAppData`) travels in the
 /// fragment, so it must not reach the clipboard or another browser.
 pub(crate) fn url_without_fragment(url: &str) -> String {
@@ -387,8 +392,8 @@ pub(crate) enum NavVerdict {
 /// origin during local testing) is ever loaded. Same-origin navigation is allowed. A
 /// link the user clicks, or a new window, that leads to another `https` site opens in the
 /// browser instead; every other scheme is blocked. Other cross-origin loads (frames,
-/// redirects) stay allowed here, and a main frame that ends up on another origin is
-/// sent back by the caller.
+/// redirects) stay allowed here; the caller refuses the answer when it is the main frame
+/// that goes to another origin.
 pub(crate) fn navigation_verdict(
     uri: &str,
     app_origin: Option<&str>,
@@ -789,8 +794,11 @@ fn push_viewport_changed(web_view: &webkit6::WebView, width: i32, height: i32, i
     eval_js(web_view, &js_receive_event("viewport_changed", &data));
 }
 
-fn add_mini_app_toast(overlay: &adw::ToastOverlay, title: &str) {
-    overlay.add_toast(adw::Toast::builder().title(title).timeout(3).build());
+fn add_mini_app_toast(overlay: &adw::ToastOverlay, title: &str) -> adw::Toast {
+    let toast = utils::toast(title);
+    toast.set_timeout(3);
+    overlay.add_toast(toast.clone());
+    toast
 }
 
 /// Applies validated Mini App main-button colors; invalid CSS colors from
@@ -879,6 +887,9 @@ pub(crate) fn present_mini_app_window(
         .vexpand(true)
         .build();
     apply_web_view_settings(&web_view);
+    // Hidden by the lock, the page runs on; it must not be heard.
+    web_view.connect_map(|page| page.set_is_muted(false));
+    web_view.connect_unmap(|page| page.set_is_muted(true));
 
     // Header bar.
     let header = adw::HeaderBar::new();
@@ -888,10 +899,8 @@ pub(crate) fn present_mini_app_window(
         .visible(false)
         .build();
     header.pack_start(&back_button);
-    header.set_title_widget(Some(&adw::WindowTitle::new(
-        &display_title,
-        &display_subtitle,
-    )));
+    let window_title = adw::WindowTitle::new(&display_title, &display_subtitle);
+    header.set_title_widget(Some(&window_title));
     let reload_button = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
         .tooltip_text(gettext("Reload"))
@@ -984,6 +993,7 @@ pub(crate) fn present_mini_app_window(
         &ucm,
         &toast_overlay,
         MiniAppControls {
+            window_title,
             back_button,
             reload_button,
             expand_button,
@@ -1017,7 +1027,8 @@ pub(crate) fn present_mini_app_window(
     };
     let baseline = route_of(&initial_url);
     let watcher = crate::connection::subscribe(clone!(#[weak] win, #[weak] web_view, #[strong] net_session, #[strong] initial_url, #[strong] window_state, move |_| {
-            if route_of(&initial_url) != baseline {
+            // Not known for a moment while another account comes on screen.
+            if crate::proxy_bridge::web_route_known() && route_of(&initial_url) != baseline {
                 let _ = crate::proxy_bridge::apply_webkit_proxy_to_session(&net_session, &initial_url);
                 log::info!("Closing a Mini App: the connection route changed");
                 shut_down_mini_app_now(&win, &web_view, &window_state);
@@ -1082,6 +1093,7 @@ fn load_mini_app(web_view: &webkit6::WebView, toast_overlay: &adw::ToastOverlay,
 }
 
 struct MiniAppControls {
+    window_title: adw::WindowTitle,
     back_button: gtk::Button,
     reload_button: gtk::Button,
     expand_button: gtk::Button,
@@ -1109,6 +1121,7 @@ fn wire_mini_app_window(
     on_event: Option<Rc<dyn Fn(WebAppBridgeEvent)>>,
 ) -> Rc<MiniAppState> {
     let MiniAppControls {
+        window_title,
         back_button,
         reload_button,
         expand_button,
@@ -1123,7 +1136,11 @@ fn wire_mini_app_window(
     let expanded: Rc<Cell<bool>> = Rc::new(Cell::new(false));
     let initial_url = initial_url.to_string();
     let button_text_owned = button_text.to_string();
-    let state: Rc<MiniAppState> = Rc::new(MiniAppState::default());
+    // The page's own origin: navigation is held to it and only its messages are accepted.
+    let state = Rc::new(MiniAppState {
+        origin: RefCell::new(origin_of(&initial_url)),
+        ..Default::default()
+    });
     // Clicks, taps and key presses in the page, so links it opens right after one count as
     // the user's (observed in the capture phase; nothing is consumed).
     let input = gtk::EventControllerLegacy::new();
@@ -1138,13 +1155,10 @@ fn wire_mini_app_window(
         glib::Propagation::Proceed
     }));
     web_view.add_controller(input);
-    // The page's own origin: navigation is held to it and only its messages are accepted.
-    let app_origin: Option<String> =
-        crate::proxy_bridge::strict_http_url(&initial_url).map(|u| u.origin());
 
     // Navigation policy: https only, the app's own origin in the window, other https links
     // in the user's browser, nothing else.
-    web_view.connect_decide_policy(clone!(#[weak] win, #[weak] toast_overlay, #[strong] state, #[strong] app_origin, #[upgrade_or] false, move |_, decision, kind| {
+    web_view.connect_decide_policy(clone!(#[weak] win, #[weak] toast_overlay, #[weak] window_title, #[strong] state, #[upgrade_or] false, move |_, decision, kind| {
             use webkit6::PolicyDecisionType as Kind;
             match kind {
                 Kind::NavigationAction | Kind::NewWindowAction => {
@@ -1161,7 +1175,7 @@ fn wire_mini_app_window(
                         .unwrap_or_default();
                     let link_clicked =
                         action.navigation_type() == webkit6::NavigationType::LinkClicked;
-                    match navigation_verdict(&uri, app_origin.as_deref(), new_window, link_clicked) {
+                    match navigation_verdict(&uri, state.origin.borrow().as_deref(), new_window, link_clicked) {
                         NavVerdict::Allow => decision.use_(),
                         NavVerdict::OpenExternal => {
                             decision.ignore();
@@ -1175,20 +1189,40 @@ fn wire_mini_app_window(
                         }
                         NavVerdict::Block => {
                             decision.ignore();
-                            log::warn!("Blocked a Mini App navigation");
-                            add_mini_app_toast(&toast_overlay, &gettext("Blocked a link in the Mini App"));
+                            state.notice(&toast_overlay, &gettext("Blocked a link in the Mini App"));
                         }
                     }
                     true
                 }
                 Kind::Response => {
+                    let Some(response) = decision.downcast_ref::<webkit6::ResponsePolicyDecision>()
+                    else {
+                        return false;
+                    };
                     // Anything the view cannot display would be a download.
-                    let unsupported = decision
-                        .downcast_ref::<webkit6::ResponsePolicyDecision>()
-                        .is_some_and(|r| !r.is_mime_type_supported());
-                    if unsupported {
+                    if !response.is_mime_type_supported() {
                         decision.ignore();
                         return true;
+                    }
+                    // The main frame stays on the app's origin even when a script or redirect
+                    // tries to leave: the page on screen keeps running. The first page decides
+                    // that origin, because the start address may forward to the app's real one.
+                    if response.is_main_frame_main_resource() {
+                        let uri = response.response().and_then(|r| r.uri()).unwrap_or_default();
+                        let origin = origin_of(&uri);
+                        if !state.started.replace(true) {
+                            if origin != *state.origin.borrow() {
+                                window_title.set_subtitle(&url_host_for_subtitle(&uri));
+                            }
+                            state.origin.replace(origin);
+                        } else if origin != *state.origin.borrow() {
+                            decision.ignore();
+                            state.notice(
+                                &toast_overlay,
+                                &gettext("The Mini App tried to open another site"),
+                            );
+                            return true;
+                        }
                     }
                     false
                 }
@@ -1204,23 +1238,6 @@ fn wire_mini_app_window(
         request.deny();
         true
     });
-    // The main frame stays on the app's origin even when a script or redirect tries to leave.
-    web_view.connect_uri_notify(clone!(#[weak] toast_overlay, #[strong] app_origin, #[strong] initial_url, move |view| {
-            let Some(current) = view.uri().map(|u| u.to_string()) else {
-                return;
-            };
-            if current.is_empty() || current == "about:blank" {
-                return;
-            }
-            let origin = crate::proxy_bridge::strict_http_url(&current).map(|u| u.origin());
-            if origin.as_deref() != app_origin.as_deref() {
-                log::warn!("A Mini App left its origin; going back");
-                view.stop_loading();
-                view.load_uri(&initial_url);
-                add_mini_app_toast(&toast_overlay, &gettext("The Mini App tried to open another site"));
-            }
-        }
-    ));
 
     back_button.connect_clicked(clone!(#[weak] web_view, move |_| {
             eval_js(&web_view, &js_receive_event("back_button_pressed", "{}"));
@@ -1312,15 +1329,12 @@ fn wire_mini_app_window(
 
     ucm.connect_script_message_received(
         Some("telegramProxy"),
-        clone!(#[weak] win, #[weak] web_view, #[weak] toast_overlay, #[weak] back_button, #[weak] main_button_bar, #[weak] main_button, #[weak] main_button_label, #[strong] main_button_provider, #[strong] expanded, #[strong] button_text_owned, #[strong] on_event, #[strong] state, #[strong] app_origin, move |_, value| {
+        clone!(#[weak] win, #[weak] web_view, #[weak] toast_overlay, #[weak] back_button, #[weak] main_button_bar, #[weak] main_button, #[weak] main_button_label, #[strong] main_button_provider, #[strong] expanded, #[strong] button_text_owned, #[strong] on_event, #[strong] state, move |_, value| {
                 // Only the app's own page may talk to the bridge: the handler lives in an
                 // isolated world of the top frame, and the page it came from must still be on
                 // the app's origin.
-                let on_origin = web_view
-                    .uri()
-                    .and_then(|u| crate::proxy_bridge::strict_http_url(&u))
-                    .map(|u| u.origin());
-                if on_origin.is_none() || on_origin != app_origin {
+                let on_origin = web_view.uri().and_then(|uri| origin_of(&uri));
+                if on_origin.is_none() || on_origin != *state.origin.borrow() {
                     log::debug!("Dropped a Mini App bridge message from another origin");
                     return;
                 }
@@ -1432,6 +1446,12 @@ fn shut_down_mini_app_now(
 /// State shared by the handlers of one Mini App window.
 #[derive(Default)]
 struct MiniAppState {
+    /// Where the app lives. Until its first page answers: the origin of the start address.
+    origin: RefCell<Option<String>>,
+    /// The first page has answered.
+    started: Cell<bool>,
+    /// The last word about something the page was not allowed to do.
+    last_notice: glib::WeakRef<adw::Toast>,
     /// `web_app_setup_closing_behavior` asked for a confirmation on close.
     confirm_close: Cell<bool>,
     /// The next close goes through without asking (the app, or the user, decided).
@@ -1443,6 +1463,17 @@ struct MiniAppState {
     last_input: Cell<Option<std::time::Instant>>,
     /// A link the page asked to open is waiting for the user's answer.
     link_prompt_open: Cell<bool>,
+}
+
+impl MiniAppState {
+    /// Tells the user what the page was not allowed to do. One at a time: a page can try
+    /// without end.
+    fn notice(&self, overlay: &adw::ToastOverlay, title: &str) {
+        if self.last_notice.upgrade().is_none() {
+            log::warn!("Mini App: {title}");
+            self.last_notice.set(Some(&add_mini_app_toast(overlay, title)));
+        }
+    }
 }
 
 /// How long after a click or key press in the page a link it opens still counts as the

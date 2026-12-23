@@ -207,14 +207,15 @@ mod imp {
                 "message-row.transcribe",
                 None,
                 |widget, _, _| async move {
-                    if let Some(audio) = widget
+                    // Its own `let`: the row may get other content while this waits.
+                    let audio = widget
                         .imp()
                         .content
                         .borrow()
                         .as_ref()
                         .and_then(|w| w.downcast_ref::<ui::MessageAudio>())
-                        .cloned()
-                    {
+                        .cloned();
+                    if let Some(audio) = audio {
                         audio.transcribe_now().await;
                     }
                 },
@@ -1032,9 +1033,7 @@ impl Row {
         emoji: &str,
         session: model::ClientStateSession,
     ) {
-        if gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations())
-            || crate::theme::current_bubble_animation() == crate::theme::BubbleAnimation::Off
-        {
+        if !ui::motion::animations_enabled() {
             return;
         }
         let client_id = session.client_().id();
@@ -1575,19 +1574,23 @@ impl Row {
         None
     }
 
+    /// The bubble, or the whole content of a message without one (a sticker).
+    fn bubble_or_content(&self) -> Option<gtk::Widget> {
+        self.find_bubble()
+            .map(Cast::upcast)
+            .or_else(|| self.imp().content.borrow().clone())
+    }
+
     pub(crate) fn pulse_bubble(&self, class: &'static str, ms: u64) {
-        if let Some(bubble) = self.find_bubble() {
-            ui::motion::pulse_css_class(&bubble, class, ms);
-        } else if let Some(content) = self.imp().content.borrow().as_ref() {
-            ui::motion::pulse_css_class(content, class, ms);
+        if let Some(target) = self.bubble_or_content() {
+            ui::motion::pulse_css_class(&target, class, ms);
         }
     }
 
+    /// Marks the message a jump led to, also without animations.
     pub(crate) fn trigger_jump_highlight(&self) {
-        if let Some(bubble) = self.find_bubble() {
-            bubble.trigger_jump_highlight();
-        } else if let Some(content) = self.imp().content.borrow().as_ref() {
-            ui::MessageBubble::play_jump_highlight_on_widget(content);
+        if let Some(target) = self.bubble_or_content() {
+            ui::motion::hold_css_class(&target, "jump-highlight", 1020);
         }
     }
 
@@ -1600,6 +1603,10 @@ impl Row {
 
         if imp.message.borrow().as_ref() == Some(&message) {
             return;
+        }
+        // The mark of a jump belongs to the message, not to the row that shows another one now.
+        if let Some(target) = self.bubble_or_content() {
+            target.remove_css_class("jump-highlight");
         }
 
         if let Some(old_message) = imp
@@ -1822,13 +1829,15 @@ impl Row {
                 "message-row.view-read-receipts",
                 is_sent && message.is_outgoing() && message.can_get_viewers(),
             );
-            let is_group_or_channel = matches!(
-                chat.chat_type(),
-                model::ChatType::BasicGroup(_) | model::ChatType::Supergroup(_)
-            );
+            // A post of a channel has a thread only where the channel has comments.
+            let is_group = match chat.chat_type() {
+                model::ChatType::BasicGroup(_) => true,
+                model::ChatType::Supergroup(group) => !group.is_channel(),
+                _ => false,
+            };
             self.action_set_enabled(
                 "message-row.view-thread",
-                is_sent && (message.can_get_message_thread() || is_group_or_channel),
+                is_sent && (message.can_get_message_thread() || is_group),
             );
             self.action_set_enabled("message-row.view-profile", true);
             self.action_set_enabled("message-row.export-vcard", is_contact);

@@ -113,6 +113,36 @@ struct ThreadTarget {
     root_message_id: i64,
 }
 
+/// Where a reply written in the thread goes. `None` while the comments of a channel's post are not
+/// loaded: sent to the channel, a comment would be a post for everyone.
+fn reply_target(
+    loaded: Option<ThreadTarget>,
+    is_channel: bool,
+    chat_id: i64,
+    root_message_id: i64,
+) -> Option<ThreadTarget> {
+    if is_channel {
+        return loaded.filter(|target| target.has_server_thread);
+    }
+    Some(loaded.unwrap_or(ThreadTarget {
+        has_server_thread: false,
+        thread_chat_id: chat_id,
+        thread_id: root_message_id,
+        root_message_id,
+    }))
+}
+
+/// What the strip and the thread were last drawn from.
+#[derive(Debug, PartialEq)]
+struct Drawn {
+    expanded: bool,
+    /// Telegram's number of replies and the id of the newest one.
+    server: (u32, i64),
+    loaded_ids: Vec<i64>,
+    newest: Option<(String, i32)>,
+    repliers: Vec<glib::Object>,
+}
+
 #[derive(Clone, Debug)]
 #[cfg(feature = "qa")]
 pub(crate) struct QaThreadReply {
@@ -134,6 +164,9 @@ mod imp {
             RefCell<Option<(glib::WeakRef<ui::ChatHistory>, glib::SignalHandlerId)>>,
         pub(super) load_seq: Cell<u64>,
         pub(super) expanded: Cell<bool>,
+        pub(super) drawn: RefCell<Option<Drawn>>,
+        /// The replies in `replies_box`.
+        pub(super) shown: RefCell<Vec<model::Message>>,
         pub(super) is_channel: Cell<bool>,
         pub(super) displayed_count: Cell<u32>,
         pub(super) active_target: RefCell<Option<ThreadTarget>>,
@@ -554,6 +587,8 @@ impl InlineThread {
             imp.active_target.replace(None);
             imp.empty_placeholder.replace(None);
             imp.expanded.set(false);
+            imp.drawn.take();
+            imp.shown.take();
             if let Some(rev) = imp.revealer.borrow().as_ref() {
                 rev.set_reveal_child(false);
             }
@@ -597,9 +632,9 @@ impl InlineThread {
         if expanded {
             self.ensure_ui();
         }
-        let msg_id = msg.id();
+        // Comes back as `sync_from_message`, which loads the replies.
         if let Some(history) = self.chat_history() {
-            history.set_thread_expanded(msg_id, expanded);
+            history.set_thread_expanded(msg.id(), expanded);
         }
         imp.expanded.set(expanded);
         if let Some(btn) = imp.collapsed_btn.borrow().as_ref() {
@@ -610,7 +645,6 @@ impl InlineThread {
         }
         if expanded {
             self.set_visible(true);
-            self.load_thread_replies(&msg);
             if focus_entry {
                 if let Some(entry) = imp.reply_entry.borrow().clone() {
                     glib::idle_add_local_once(move || {
@@ -647,12 +681,52 @@ impl InlineThread {
         let local_summary = history
             .as_ref()
             .and_then(|h| h.local_reply_summary_for(msg.id()));
-        let local_count = local_summary.as_ref().map_or(0, |s| s.count);
+        let local_count = local_summary.as_ref().map_or(0, |s| s.ids.len() as u32);
         let count = server_count.max(local_count);
 
         let should_be_expanded = history
             .as_ref()
             .is_some_and(|h| h.is_thread_expanded(msg.id()));
+
+        // Who replied and the newest reply: Telegram's answer is better for the first, a loaded
+        // message for the second.
+        let session = chat.session_();
+        let mut repliers: Vec<model::MessageSender> = info
+            .recent_replier_ids()
+            .iter()
+            .take(3)
+            .map(|sender| model::MessageSender::new(&session, sender))
+            .collect();
+        if repliers.is_empty() {
+            repliers = local_summary.as_ref().map(|s| s.repliers.clone()).unwrap_or_default();
+        }
+        let repliers: Vec<glib::Object> = repliers
+            .into_iter()
+            .map(|sender| match sender {
+                model::MessageSender::User(user) => user.upcast(),
+                model::MessageSender::Chat(chat) => chat.upcast(),
+            })
+            .collect();
+        let last_reply_id = info.last_reply_message_id();
+        let newest = match &local_summary {
+            Some(s) => Some((s.latest_preview.clone(), s.latest_date)),
+            None => chat
+                .message(last_reply_id)
+                .map(|m| (strings::message_content(&m), m.date())),
+        };
+
+        // Every reply anywhere in the chat gets here. Only a change to this thread has work to do.
+        let drawn = Some(Drawn {
+            expanded: should_be_expanded,
+            server: (server_count, last_reply_id),
+            loaded_ids: local_summary.map(|s| s.ids).unwrap_or_default(),
+            newest: newest.clone(),
+            repliers: repliers.clone(),
+        });
+        if *imp.drawn.borrow() == drawn {
+            return;
+        }
+        imp.drawn.replace(drawn);
 
         let show = should_be_expanded
             || count > 0
@@ -682,96 +756,49 @@ impl InlineThread {
             lbl.set_label(&format!("{count_text} · {}", gettext("Hide thread")));
         }
 
-        // Update replier mini-avatars (prefer TDLib recent_replier_ids, fall back to local chain)
-        let session = chat.session_();
-        let td_repliers = info.recent_replier_ids();
-        if !td_repliers.is_empty() {
-            let items: Vec<glib::Object> = td_repliers
-                .iter()
-                .take(3)
-                .map(|sender| match sender {
-                    tdlib::enums::MessageSender::User(u) => model::user_or_placeholder(&session, u.user_id).upcast(),
-                    tdlib::enums::MessageSender::Chat(c) => model::chat_or_placeholder(&session, c.chat_id).upcast(),
-                })
-                .collect();
-            if let Some(b) = imp.collapsed_avatars.borrow().as_ref() {
-                populate_model_avatars(b, &items);
-            }
-            if let Some(b) = imp.spine_avatars.borrow().as_ref() {
-                populate_model_avatars(b, &items);
-            }
-        } else if let Some(ref summary) = local_summary {
-            let items: Vec<glib::Object> = summary
-                .repliers
-                .iter()
-                .take(3)
-                .map(|sender| match sender {
-                    model::MessageSender::User(u) => u.clone().upcast(),
-                    model::MessageSender::Chat(c) => c.clone().upcast(),
-                })
-                .collect();
-            if let Some(b) = imp.collapsed_avatars.borrow().as_ref() {
-                populate_model_avatars(b, &items);
-            }
-            if let Some(b) = imp.spine_avatars.borrow().as_ref() {
-                populate_model_avatars(b, &items);
-            }
-        } else {
-            if let Some(b) = imp.collapsed_avatars.borrow().as_ref() {
-                clear_box(b);
-                b.set_visible(false);
-            }
-            if let Some(b) = imp.spine_avatars.borrow().as_ref() {
-                clear_box(b);
-                b.set_visible(false);
+        for avatars in [&imp.collapsed_avatars, &imp.spine_avatars] {
+            if let Some(b) = avatars.borrow().as_ref() {
+                populate_model_avatars(b, &repliers);
             }
         }
 
-        // Update latest snippet & timestamp
-        if let Some(ref summary) = local_summary {
-            let snippet = format_reply_snippet(&summary.latest_preview);
-            if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
-                lbl.set_label(&snippet);
-                lbl.set_visible(!snippet.is_empty());
-            }
-            let time_str = format_short_time(summary.latest_date);
-            if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
-                if !time_str.is_empty() {
-                    lbl.set_label(&gettext_f("Last reply {time}", &[("time", &time_str)]));
-                    lbl.set_visible(true);
-                } else {
-                    lbl.set_visible(false);
-                }
-            }
-        } else if let Some(cached_last) = chat.message(info.last_reply_message_id()) {
-            let snippet = format_reply_snippet(&strings::message_content(&cached_last));
-            if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
-                lbl.set_label(&snippet);
-                lbl.set_visible(!snippet.is_empty());
-            }
-            let time_str = format_short_time(cached_last.date());
-            if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
-                if !time_str.is_empty() {
-                    lbl.set_label(&gettext_f("Last reply {time}", &[("time", &time_str)]));
-                    lbl.set_visible(true);
-                } else {
-                    lbl.set_visible(false);
-                }
-            }
+        if let Some((text, date)) = newest {
+            self.show_newest_reply(&text, date);
         } else if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
             lbl.set_visible(false);
         }
 
-        let was_expanded = imp.expanded.replace(should_be_expanded);
+        imp.expanded.set(should_be_expanded);
         if let Some(btn) = imp.collapsed_btn.borrow().as_ref() {
             btn.set_visible(!should_be_expanded);
         }
         if let Some(rev) = imp.revealer.borrow().as_ref() {
             rev.set_reveal_child(should_be_expanded);
         }
-        if should_be_expanded && (!was_expanded || local_count > 0) {
+        if should_be_expanded {
             self.load_thread_replies(&msg);
         }
+    }
+
+    fn show_newest_reply(&self, text: &str, date: i32) {
+        let imp = self.imp();
+        if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
+            let snippet = format_reply_snippet(text);
+            lbl.set_label(&snippet);
+            lbl.set_visible(!snippet.is_empty());
+        }
+        if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
+            let time = format_short_time(date);
+            lbl.set_label(&gettext_f("Last reply {time}", &[("time", &time)]));
+            lbl.set_visible(!time.is_empty());
+        }
+    }
+
+    /// The loaded messages that answer `root_message_id`, directly or through other replies.
+    fn local_replies(&self, root_message_id: i64) -> Vec<model::Message> {
+        self.chat_history()
+            .map(|h| h.local_reply_chain_for(root_message_id))
+            .unwrap_or_default()
     }
 
     fn load_thread_replies(&self, root_msg: &model::Message) {
@@ -786,22 +813,30 @@ impl InlineThread {
         let client_id = session.client_().id();
         let is_channel = imp.is_channel.get();
 
-        // Show immediate local replies (or subtle loading cue for server threads)
-        let local_replies = self
-            .chat_history()
-            .map(|h| h.local_reply_chain_for(root_message_id))
-            .unwrap_or_default();
-
-        if !local_replies.is_empty() {
-            self.render_replies(&local_replies, chat_id, chat_id, root_message_id, is_channel);
-        } else if let Some(replies_box) = imp.replies_box.borrow().as_ref() {
-            if replies_box.first_child().is_none() {
-                let loading = gtk::Label::builder()
-                    .label(gettext("Loading replies…"))
-                    .xalign(0.0)
-                    .build();
-                loading.add_css_class("inline-thread-empty");
-                replies_box.append(&loading);
+        // Draw at once what is known here: the replies on show and the loaded ones. The comments
+        // on a channel post are in another chat, and stay as they are until the answer comes.
+        let comments_on_show = imp
+            .active_target
+            .borrow()
+            .as_ref()
+            .is_some_and(|target| target.thread_chat_id != chat_id);
+        if !comments_on_show {
+            let mut known = imp.shown.borrow().clone();
+            // One of our own that was on its way may have been sent, under another id, and any
+            // may have been deleted.
+            known.retain(|m| m.sending_state().is_none() && chat.message(m.id()).is_some());
+            add_missing(&mut known, self.local_replies(root_message_id));
+            if !known.is_empty() || !imp.shown.borrow().is_empty() {
+                self.render_replies(&known, chat_id, chat_id, root_message_id, is_channel);
+            } else if let Some(replies_box) = imp.replies_box.borrow().as_ref() {
+                if replies_box.first_child().is_none() {
+                    let loading = gtk::Label::builder()
+                        .label(gettext("Loading replies…"))
+                        .xalign(0.0)
+                        .build();
+                    loading.add_css_class("inline-thread-empty");
+                    replies_box.append(&loading);
+                }
             }
         }
 
@@ -813,6 +848,8 @@ impl InlineThread {
                     Ok(tdlib::enums::MessageThreadInfo::MessageThreadInfo(info)) => {
                         (true, info.chat_id, info.message_thread_id)
                     }
+                    // No answer this time: the thread stays what it is known to be.
+                    Err(_) if obj.imp().active_target.borrow().is_some() => return,
                     Err(_) => (false, chat_id, root_message_id),
                 };
 
@@ -828,7 +865,7 @@ impl InlineThread {
             }));
 
             let thread_chat = model::chat_or_placeholder(&session, thread_chat_id);
-            let fetched: Vec<model::Message> = if has_server_thread {
+            let mut replies: Vec<model::Message> = if has_server_thread {
                 match tdlib::functions::get_message_thread_history(
                     thread_chat_id,
                     thread_id,
@@ -839,55 +876,44 @@ impl InlineThread {
                 )
                 .await
                 {
-                    Ok(tdlib::enums::Messages::Messages(data)) => {
-                        let mut msgs: Vec<model::Message> = data
-                            .messages
-                            .into_iter()
-                            .flatten()
-                            .map(|m| thread_chat.upsert_td_message(m))
-                            .collect();
-                        msgs.reverse();
-                        msgs
-                    }
-                    Err(_) => obj
-                        .chat_history()
-                        .map(|h| h.local_reply_chain_for(root_message_id))
-                        .unwrap_or_default(),
+                    Ok(tdlib::enums::Messages::Messages(data)) => data
+                        .messages
+                        .into_iter()
+                        .flatten()
+                        .map(|m| thread_chat.upsert_td_message(m))
+                        .collect(),
+                    // No answer: what is on show stays.
+                    Err(_) => obj.imp().shown.borrow().clone(),
                 }
             } else {
-                obj.chat_history()
-                    .map(|h| h.local_reply_chain_for(root_message_id))
-                    .unwrap_or_default()
+                vec![]
             };
+            // Telegram does not know a reply that is still on its way out.
+            add_missing(
+                &mut replies,
+                if thread_chat_id == chat_id {
+                    obj.local_replies(root_message_id)
+                } else {
+                    vec![]
+                },
+            );
 
             // The server thread is this message's own only for a channel post (its
             // comments) or a message that starts the thread. A message inside a forum topic
             // or inside another message's thread belongs to that topic or thread, whose
             // history is everything posted there before and around it: show only the
             // messages that answer this one, directly or through other replies.
-            let thread_is_own =
-                has_server_thread && (thread_chat_id != chat_id || thread_id == root_message_id);
-            let fetched = if has_server_thread && !thread_is_own {
-                let mut candidates = fetched;
-                for local in obj
-                    .chat_history()
-                    .map(|h| h.local_reply_chain_for(root_message_id))
-                    .unwrap_or_default()
-                {
-                    if !candidates.iter().any(|m| m.id() == local.id()) {
-                        candidates.push(local);
-                    }
-                }
-                replies_to_resolving_ancestors(root_message_id, chat_id, client_id, candidates).await
-            } else {
-                fetched
-            };
+            if thread_chat_id == chat_id && thread_id != root_message_id {
+                replies =
+                    replies_to_resolving_ancestors(root_message_id, chat_id, client_id, replies)
+                        .await;
+            }
 
             if obj.imp().load_seq.get() != seq {
                 return;
             }
 
-            obj.render_replies(&fetched, chat_id, thread_chat_id, root_message_id, is_channel);
+            obj.render_replies(&replies, chat_id, thread_chat_id, root_message_id, is_channel);
         }));
     }
 
@@ -905,6 +931,7 @@ impl InlineThread {
         };
         clear_box(&replies_box);
         imp.empty_placeholder.replace(None);
+        imp.shown.replace(messages.to_vec());
 
         let thread_id = imp
             .active_target
@@ -946,18 +973,7 @@ impl InlineThread {
         }
 
         if let Some(last) = visible_replies.last() {
-            let snippet = format_reply_snippet(&strings::message_content(last));
-            if let Some(lbl) = imp.collapsed_preview.borrow().as_ref() {
-                lbl.set_label(&snippet);
-                lbl.set_visible(!snippet.is_empty());
-            }
-            let last_t = format_short_time(last.date());
-            if let Some(lbl) = imp.spine_last_time.borrow().as_ref() {
-                if !last_t.is_empty() {
-                    lbl.set_label(&gettext_f("Last reply {time}", &[("time", &last_t)]));
-                    lbl.set_visible(true);
-                }
-            }
+            self.show_newest_reply(&strings::message_content(last), last.date());
         }
 
         for reply in visible_replies {
@@ -1009,12 +1025,15 @@ impl InlineThread {
         };
         let chat = root_msg.chat_();
         let client_id = chat.session_().client_().id();
-        let target = imp.active_target.borrow().clone().unwrap_or(ThreadTarget {
-            has_server_thread: false,
-            thread_chat_id: chat.id(),
-            thread_id: root_msg.id(),
-            root_message_id: root_msg.id(),
-        });
+        let loaded = imp.active_target.borrow().clone();
+        let Some(target) = reply_target(loaded, imp.is_channel.get(), chat.id(), root_msg.id()) else {
+            utils::show_toast(
+                self,
+                gettext("Nothing was sent: the comments of this post have not loaded"),
+            );
+            self.load_thread_replies(&root_msg);
+            return;
+        };
 
         entry.set_text("");
 
@@ -1218,6 +1237,16 @@ fn build_sub_bubble_widget(
     bubble
 }
 
+/// Adds the ones of `loaded` that `replies` lacks, and sorts them all oldest first.
+fn add_missing(replies: &mut Vec<model::Message>, loaded: Vec<model::Message>) {
+    for reply in loaded {
+        if !replies.iter().any(|m| m.id() == reply.id()) {
+            replies.push(reply);
+        }
+    }
+    replies.sort_unstable_by_key(model::Message::id);
+}
+
 /// The id of the message `message` replies to in the same chat, if any.
 fn replied_message_id(message: &model::Message, chat_id: i64) -> Option<i64> {
     message.reply_to().and_then(|r| match r.0 {
@@ -1354,6 +1383,26 @@ mod tests {
         assert!(missing.is_empty());
     }
     use super::*;
+
+    #[test]
+    fn a_comment_never_becomes_a_post_of_the_channel() {
+        let (channel, comments, post) = (-1001, -1002, 77);
+        let thread = |has_server_thread, thread_chat_id| ThreadTarget {
+            has_server_thread,
+            thread_chat_id,
+            thread_id: 5,
+            root_message_id: post,
+        };
+        let goes_to = |loaded, is_channel| {
+            reply_target(loaded, is_channel, channel, post).map(|target| target.thread_chat_id)
+        };
+        assert_eq!(goes_to(None, true), None);
+        assert_eq!(goes_to(Some(thread(false, channel)), true), None);
+        assert_eq!(goes_to(Some(thread(true, comments)), true), Some(comments));
+        // In a group the chat of the message is the place for a reply to it.
+        assert_eq!(goes_to(None, false), Some(channel));
+        assert_eq!(goes_to(Some(thread(false, channel)), false), Some(channel));
+    }
 
     #[test]
     fn thread_count_labels_handle_singular_plural_and_empty() {

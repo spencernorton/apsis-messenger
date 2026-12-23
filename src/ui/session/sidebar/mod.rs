@@ -68,8 +68,6 @@ mod imp {
         #[template_child]
         pub(super) archive_unread_label: TemplateChild<gtk::Label>,
         #[template_child]
-        pub(super) snow: TemplateChild<ui::Snow>,
-        #[template_child]
         pub(super) proxy_badge_button: TemplateChild<gtk::MenuButton>,
         #[template_child]
         pub(super) folder_bar: TemplateChild<ui::SidebarChatFolderBar>,
@@ -295,7 +293,7 @@ impl Sidebar {
             });
         }
         utils::spawn(async move {
-            crate::connection::restore_after_restart(client_id).await;
+            crate::connection::show_account(client_id).await;
         });
     }
 

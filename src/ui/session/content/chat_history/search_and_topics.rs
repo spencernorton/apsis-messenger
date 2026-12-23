@@ -498,6 +498,8 @@ impl ChatHistory {
 
     pub(super) fn select_forum_topic(&self, thread_id: i64) {
         let imp = self.imp();
+        // What is selected would stay so out of sight, and Delete would remove it.
+        self.exit_selection_mode();
         imp.is_auto_scrolling.set(false);
         imp.last_scroll_value.set(0.0);
         // A message without a topic goes to General.

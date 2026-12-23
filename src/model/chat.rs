@@ -188,6 +188,10 @@ mod imp {
                     Signal::builder("deleted-message")
                         .param_types([model::Message::static_type()])
                         .build(),
+                    // The server refused a message; the text says why.
+                    Signal::builder("send-failed")
+                        .param_types([String::static_type()])
+                        .build(),
                     // TDLib's deletion flags were re-read and differ (menus recompute).
                     Signal::builder("deletion-flags-changed").build(),
                     Signal::builder("pinned-message-changed").build(),
@@ -370,24 +374,13 @@ impl Chat {
                     message.handle_update(update);
                 }
             }
-            MessageSendSucceeded(data) => {
-                let mut messages = imp.messages.borrow_mut();
-                let old_message = messages.remove(&data.old_message_id);
-
-                let message_id = data.message.id;
-                let message = model::Message::new(self, data.message);
-                messages.insert(message_id, message.clone());
-
-                drop(messages);
-                // Listeners that keep a list (the chat history) swap the pending message
-                // for the confirmed one in place instead of removing and re-adding it.
-                imp.replacing_message_id.set(data.old_message_id);
-                if let Some(old_message) = old_message {
-                    self.emit_by_name::<()>("deleted-message", &[&old_message]);
-                }
-                self.emit_by_name::<()>("new-message", &[&message]);
-                imp.replacing_message_id.set(0);
+            MessageSendSucceeded(data) => self.replace_pending(data.old_message_id, data.message),
+            MessageSendFailed(data) => {
+                self.replace_pending(data.old_message_id, data.message);
+                self.emit_by_name::<()>("send-failed", &[&data.error.message]);
             }
+            // A scheduled message has no date yet. The composer lists those on their own.
+            NewMessage(data) if data.message.scheduling_state.is_some() => {}
             NewMessage(data) => {
                 let is_pin_event = matches!(
                     data.message.content,
@@ -412,6 +405,30 @@ impl Chat {
         }
     }
 
+    /// Puts `message`, sent or refused by the server, in the place of the pending one.
+    fn replace_pending(&self, old_message_id: MessageId, message: tdlib::types::Message) {
+        let imp = self.imp();
+        let old_message = imp.messages.borrow_mut().remove(&old_message_id);
+        if message.scheduling_state.is_some() {
+            // It was scheduled instead of sent: not part of the history yet.
+            if let Some(old_message) = old_message {
+                self.emit_by_name::<()>("deleted-message", &[&old_message]);
+            }
+            return;
+        }
+        let message = model::Message::new(self, message);
+        imp.messages.borrow_mut().insert(message.id(), message.clone());
+
+        // Listeners that keep a list (the chat history) swap the pending message for the
+        // new one in place instead of removing and re-adding it.
+        imp.replacing_message_id.set(old_message_id);
+        if let Some(old_message) = old_message {
+            self.emit_by_name::<()>("deleted-message", &[&old_message]);
+        }
+        self.emit_by_name::<()>("new-message", &[&message]);
+        imp.replacing_message_id.set(0);
+    }
+
     /// `(can_be_deleted_only_for_self, can_be_deleted_for_all_users)` as last known.
     pub(crate) fn deletion_flags(&self) -> (bool, bool) {
         self.imp().deletion_flags.get()
@@ -433,7 +450,7 @@ impl Chat {
         })
     }
 
-    /// While a confirmed sent message is announced: the pending id it replaces.
+    /// While a sent or refused message is announced: the pending id it replaces.
     pub(crate) fn replacing_message_id(&self) -> MessageId {
         self.imp().replacing_message_id.get()
     }

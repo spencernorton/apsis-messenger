@@ -183,11 +183,11 @@ impl ChatInfoWindow {
                                 confirmed.set(choice);
                                 obj.imp()
                                     .toast_overlay
-                                    .add_toast(adw::Toast::new(&gettext("Auto-delete timer updated")));
+                                    .add_toast(utils::toast(&gettext("Auto-delete timer updated")));
                             }
                             Err(e) => {
                                 wanted.set(confirmed.get());
-                                obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                                obj.imp().toast_overlay.add_toast(utils::toast(
                                     &gettext_f(
                                         "Could not set auto-delete timer: {error}",
                                         &[("error", &e.message)],
@@ -324,7 +324,7 @@ impl ChatInfoWindow {
                 if is_title && value.is_empty() {
                     obj.imp()
                         .toast_overlay
-                        .add_toast(adw::Toast::new(&gettext("Title cannot be empty")));
+                        .add_toast(utils::toast(&gettext("Title cannot be empty")));
                     return;
                 }
                 dialog.close();
@@ -336,14 +336,14 @@ impl ChatInfoWindow {
                     };
                     match result {
                         Ok(()) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&if is_title {
+                            obj.imp().toast_overlay.add_toast(utils::toast(&if is_title {
                                 gettext("Title updated")
                             } else {
                                 gettext("Description updated")
                             }));
                         }
                         Err(e) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&e.message));
+                            obj.imp().toast_overlay.add_toast(utils::toast(&e.message));
                         }
                     }
                 }));
@@ -425,7 +425,7 @@ impl ChatInfoWindow {
                 if input.is_empty() {
                     obj.imp()
                         .toast_overlay
-                        .add_toast(adw::Toast::new(&gettext("Enter a username or user ID")));
+                        .add_toast(utils::toast(&gettext("Enter a username or user ID")));
                     return;
                 }
                 dialog.close();
@@ -458,17 +458,18 @@ impl ChatInfoWindow {
                                 Ok(tdlib::enums::FailedToAddMembers::FailedToAddMembers(failed))
                                     if !failed.failed_to_add_members.is_empty() =>
                                 {
-                                    obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext(
+                                    obj.imp().toast_overlay.add_toast(utils::toast(&gettext(
                                         "Their privacy settings don't allow adding them",
                                     )));
                                 }
                                 Ok(_) => {
                                     obj.imp()
                                         .toast_overlay
-                                        .add_toast(adw::Toast::new(&gettext("Member added")));
+                                        .add_toast(utils::toast(&gettext("Member added")));
+                                    obj.reload_members();
                                 }
                                 Err(e) => {
-                                    obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                                    obj.imp().toast_overlay.add_toast(utils::toast(
                                         &gettext_f(
                                             "Could not add member: {error}",
                                             &[("error", &e.message)],
@@ -480,7 +481,7 @@ impl ChatInfoWindow {
                         Err(message) => {
                             obj.imp()
                                 .toast_overlay
-                                .add_toast(adw::Toast::new(&message));
+                                .add_toast(utils::toast(&message));
                         }
                     }
                 }));
@@ -593,7 +594,7 @@ impl ChatInfoWindow {
             }
 
             let invites_row = adw::ActionRow::builder()
-                .title(gettext("Invite Links & QR…"))
+                .title(utils::escape(&gettext("Invite Links & QR…")))
                 .subtitle(gettext("Create, share and revoke invite links"))
                 .activatable(true)
                 .build();
@@ -653,7 +654,7 @@ impl ChatInfoWindow {
                         .await
                         {
                             Ok(()) => {
-                                obj.imp().toast_overlay.add_toast(adw::Toast::new(&if desired {
+                                obj.imp().toast_overlay.add_toast(utils::toast(&if desired {
                                     gettext("Topics enabled for this group")
                                 } else {
                                     gettext("Topics disabled for this group")
@@ -663,7 +664,7 @@ impl ChatInfoWindow {
                                 applying.set(true);
                                 switch_row.set_active(!desired);
                                 applying.set(false);
-                                obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                                obj.imp().toast_overlay.add_toast(utils::toast(
                                     &gettext_f(
                                         "Could not update Topics: {error}",
                                         &[("error", &e.message)],
@@ -728,7 +729,7 @@ impl ChatInfoWindow {
                                         }
                                     }
                                     Err(e) => {
-                                        obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                                        obj.imp().toast_overlay.add_toast(utils::toast(
                                             &gettext_f(
                                                 "Group upgraded, but could not enable Topics: {error}",
                                                 &[("error", &e.message)],
@@ -739,7 +740,7 @@ impl ChatInfoWindow {
                             }
                         }
                         Err(e) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                            obj.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                                 "Could not enable Topics: {error}",
                                 &[("error", &e.message)],
                             )));
@@ -771,10 +772,10 @@ impl ChatInfoWindow {
                         Ok(()) => {
                             obj.imp()
                                 .toast_overlay
-                                .add_toast(adw::Toast::new(&gettext("Slow mode updated")));
+                                .add_toast(utils::toast(&gettext("Slow mode updated")));
                         }
                         Err(e) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                            obj.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                                 "Could not set slow mode: {error}",
                                 &[("error", &e.message)],
                             )));
@@ -791,7 +792,7 @@ impl ChatInfoWindow {
         };
         let chat_id = chat.id();
         let client_id = chat.session_().client_().id();
-        let current = chat.permissions().0.clone();
+        let mut current = chat.permissions().0.clone();
 
         let dialog = adw::Window::builder()
             .title(gettext("Member Permissions"))
@@ -835,67 +836,14 @@ impl ChatInfoWindow {
         content.append(&hint);
 
         let group = adw::PreferencesGroup::new();
-        let basic_row = adw::SwitchRow::builder()
-            .title(gettext("Send Messages"))
-            .active(current.can_send_basic_messages)
-            .build();
-        let photos_row = adw::SwitchRow::builder()
-            .title(gettext("Send Photos"))
-            .active(current.can_send_photos)
-            .build();
-        let videos_row = adw::SwitchRow::builder()
-            .title(gettext("Send Videos"))
-            .active(current.can_send_videos)
-            .build();
-        let documents_row = adw::SwitchRow::builder()
-            .title(gettext("Send Documents"))
-            .active(current.can_send_documents)
-            .build();
-        let voice_row = adw::SwitchRow::builder()
-            .title(gettext("Send Voice Notes"))
-            .active(current.can_send_voice_notes)
-            .build();
-        let polls_row = adw::SwitchRow::builder()
-            .title(gettext("Send Polls"))
-            .active(current.can_send_polls)
-            .build();
-        let other_row = adw::SwitchRow::builder()
-            .title(gettext("Send Stickers, GIFs & Games"))
-            .active(current.can_send_other_messages)
-            .build();
-        let previews_row = adw::SwitchRow::builder()
-            .title(gettext("Add Link Previews"))
-            .active(current.can_add_link_previews)
-            .build();
-        let invite_row = adw::SwitchRow::builder()
-            .title(gettext("Invite Users"))
-            .active(current.can_invite_users)
-            .build();
-        let pin_row = adw::SwitchRow::builder()
-            .title(gettext("Pin Messages"))
-            .active(current.can_pin_messages)
-            .build();
-        let info_row = adw::SwitchRow::builder()
-            .title(gettext("Change Chat Info"))
-            .active(current.can_change_info)
-            .build();
-        let topics_row = adw::SwitchRow::builder()
-            .title(gettext("Create Topics"))
-            .active(current.can_create_topics)
-            .build();
-
-        group.add(&basic_row);
-        group.add(&photos_row);
-        group.add(&videos_row);
-        group.add(&documents_row);
-        group.add(&voice_row);
-        group.add(&polls_row);
-        group.add(&other_row);
-        group.add(&previews_row);
-        group.add(&invite_row);
-        group.add(&pin_row);
-        group.add(&info_row);
-        group.add(&topics_row);
+        let rows = member_permissions().map(|(title, permission)| {
+            let row = adw::SwitchRow::builder()
+                .title(utils::escape(&title))
+                .active(*permission(&mut current))
+                .build();
+            group.add(&row);
+            (row, permission)
+        });
         content.append(&group);
 
         let scrolled = gtk::ScrolledWindow::builder()
@@ -907,20 +855,12 @@ impl ChatInfoWindow {
         toast_overlay.set_child(Some(&toolbar_view));
         dialog.set_content(Some(&toast_overlay));
 
-        save_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] basic_row, #[weak] photos_row, #[weak] videos_row, #[weak] documents_row, #[weak] voice_row, #[weak] polls_row, #[weak] other_row, #[weak] previews_row, #[weak] invite_row, #[weak] pin_row, #[weak] info_row, #[weak] topics_row, move |_| {
-                let mut permissions = current.clone();
-                permissions.can_send_basic_messages = basic_row.is_active();
-                permissions.can_send_photos = photos_row.is_active();
-                permissions.can_send_videos = videos_row.is_active();
-                permissions.can_send_documents = documents_row.is_active();
-                permissions.can_send_voice_notes = voice_row.is_active();
-                permissions.can_send_polls = polls_row.is_active();
-                permissions.can_send_other_messages = other_row.is_active();
-                permissions.can_add_link_previews = previews_row.is_active();
-                permissions.can_invite_users = invite_row.is_active();
-                permissions.can_pin_messages = pin_row.is_active();
-                permissions.can_change_info = info_row.is_active();
-                permissions.can_create_topics = topics_row.is_active();
+        save_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] chat, move |_| {
+                let permissions = with_moved_switches(
+                    chat.permissions().0,
+                    current.clone(),
+                    rows.iter().map(|(row, permission)| (row.is_active(), *permission)),
+                );
 
                 dialog.close();
                 utils::spawn(clone!(#[weak] obj, async move {
@@ -930,10 +870,10 @@ impl ChatInfoWindow {
                         Ok(()) => {
                             obj.imp()
                                 .toast_overlay
-                                .add_toast(adw::Toast::new(&gettext("Permissions updated")));
+                                .add_toast(utils::toast(&gettext("Permissions updated")));
                         }
                         Err(e) => {
-                            obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                            obj.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                                 "Could not update permissions: {error}",
                                 &[("error", &e.message)],
                             )));
@@ -1087,7 +1027,7 @@ impl ChatInfoWindow {
                         {
                             Ok(_) => {
                                 toast_overlay
-                                    .add_toast(adw::Toast::new(&gettext("Invite link created")));
+                                    .add_toast(utils::toast(&gettext("Invite link created")));
                                 obj.load_invite_links_into(
                                     links_list.clone(),
                                     chat_id,
@@ -1097,7 +1037,7 @@ impl ChatInfoWindow {
                                 );
                             }
                             Err(e) => {
-                                toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                                toast_overlay.add_toast(utils::toast(&gettext_f(
                                     "Could not create invite link: {error}",
                                     &[("error", &e.message)],
                                 )));
@@ -1235,7 +1175,7 @@ impl ChatInfoWindow {
             button.clipboard().set_text(&url_copy);
             obj.imp()
                 .toast_overlay
-                .add_toast(adw::Toast::new(&gettext("Copied invite link")));
+                .add_toast(utils::toast(&gettext("Copied invite link")));
         }));
         row.add_suffix(&copy_button);
 
@@ -1285,7 +1225,7 @@ impl ChatInfoWindow {
                                     Ok(_) => {
                                         obj.imp()
                                             .toast_overlay
-                                            .add_toast(adw::Toast::new(&gettext("Invite link revoked")));
+                                            .add_toast(utils::toast(&gettext("Invite link revoked")));
                                         if let Some(list) = list_for_reload.upgrade() {
                                             obj.load_invite_links_into(
                                                 list,
@@ -1297,7 +1237,7 @@ impl ChatInfoWindow {
                                         }
                                     }
                                     Err(e) => {
-                                        obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                                        obj.imp().toast_overlay.add_toast(utils::toast(
                                             &gettext_f(
                                                 "Could not revoke invite link: {error}",
                                                 &[("error", &e.message)],
@@ -1393,8 +1333,11 @@ impl ChatInfoWindow {
         dialog.set_content(Some(&toast_overlay));
 
         for (button, approve) in [(&approve_all_button, true), (&decline_all_button, false)] {
-            button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] toast_overlay, #[weak] requests_list, move |_| {
-                    utils::spawn(clone!(#[weak] obj, #[weak] toast_overlay, #[weak] requests_list, async move {
+            button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] toast_overlay, #[weak] requests_list, move |_| {
+                    utils::spawn(clone!(#[weak] obj, #[weak] dialog, #[weak] toast_overlay, #[weak] requests_list, async move {
+                            if !confirm_all_join_requests(&dialog, &toast_overlay, chat_id, approve, client_id).await {
+                                return;
+                            }
                             match tdlib::functions::process_chat_join_requests(
                                 chat_id,
                                 String::new(),
@@ -1404,11 +1347,14 @@ impl ChatInfoWindow {
                             .await
                             {
                                 Ok(()) => {
-                                    toast_overlay.add_toast(adw::Toast::new(&if approve {
+                                    toast_overlay.add_toast(utils::toast(&if approve {
                                         gettext("All join requests approved")
                                     } else {
                                         gettext("All join requests declined")
                                     }));
+                                    if approve {
+                                        obj.reload_members();
+                                    }
                                     obj.load_join_requests_into(
                                         requests_list.clone(),
                                         chat_id,
@@ -1417,7 +1363,7 @@ impl ChatInfoWindow {
                                     );
                                 }
                                 Err(e) => {
-                                    toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                                    toast_overlay.add_toast(utils::toast(&gettext_f(
                                         "Could not process join requests: {error}",
                                         &[("error", &e.message)],
                                     )));
@@ -1455,7 +1401,7 @@ impl ChatInfoWindow {
         let Some(session) = self.chat().map(|chat| chat.session_()) else {
             return;
         };
-        utils::spawn(clone!(#[weak] list, #[strong] session, #[weak] toast_overlay, async move {
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] list, #[strong] session, #[weak] toast_overlay, async move {
             let result = tdlib::functions::get_chat_join_requests(
                 chat_id,
                 String::new(),
@@ -1486,6 +1432,7 @@ impl ChatInfoWindow {
                     }
                     for request in requests.requests {
                         append_join_request_row(
+                            &obj,
                             &list,
                             &session,
                             request,
@@ -1632,12 +1579,12 @@ impl ChatInfoWindow {
                                             {
                                                 Ok(()) => {
                                                     pinned_list.remove(&row);
-                                                    toast_overlay.add_toast(adw::Toast::new(
+                                                    toast_overlay.add_toast(utils::toast(
                                                         &gettext("Message unpinned"),
                                                     ));
                                                 }
                                                 Err(e) => {
-                                                    toast_overlay.add_toast(adw::Toast::new(
+                                                    toast_overlay.add_toast(utils::toast(
                                                         &gettext_f(
                                                             "Could not unpin message: {error}",
                                                             &[("error", &e.message)],
@@ -1758,9 +1705,10 @@ impl ChatInfoWindow {
             ban_button.add_css_class("flat");
             ban_button.add_css_class("error");
             ban_button.set_halign(gtk::Align::Fill);
+            let ban_name = name.clone();
             ban_button.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] popover, #[weak] row, move |_| {
                 popover.popdown();
-                obj.show_ban_member_dialog(user_id, &row);
+                obj.show_ban_member_dialog(user_id, &ban_name, &row);
             }));
             box_.append(&ban_button);
         }
@@ -1891,7 +1839,7 @@ impl ChatInfoWindow {
                 set_admin_right(&mut rights, *right, row.is_active());
             }
             if !any_admin_right(&rights) {
-                obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext(
+                obj.imp().toast_overlay.add_toast(utils::toast(&gettext(
                     "Choose at least one right, or demote the member instead",
                 )));
                 return;
@@ -1958,11 +1906,12 @@ impl ChatInfoWindow {
         }));
     }
 
-    pub(super) fn show_ban_member_dialog(&self, user_id: i64, row: &adw::ActionRow) {
+    pub(super) fn show_ban_member_dialog(&self, user_id: i64, name: &str, row: &adw::ActionRow) {
         let dialog = adw::MessageDialog::builder()
             .heading(gettext("Ban Member?"))
-            .body(gettext(
-                "This user will be removed from the chat and will not be able to rejoin unless unbanned.",
+            .body(gettext_f(
+                "{name} will be removed from the chat and will not be able to rejoin unless unbanned.",
+                &[("name", name)],
             ))
             .transient_for(self)
             .build();
@@ -2023,10 +1972,10 @@ impl ChatInfoWindow {
                     obj.reload_members();
                     obj.imp()
                         .toast_overlay
-                        .add_toast(adw::Toast::new(&gettext("Member updated")));
+                        .add_toast(utils::toast(&gettext("Member updated")));
                 }
                 Err(e) => {
-                    obj.imp().toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                    obj.imp().toast_overlay.add_toast(utils::toast(&gettext_f(
                         "Could not update member: {error}",
                         &[("error", &e.message)],
                     )));
@@ -2148,7 +2097,7 @@ impl ChatInfoWindow {
                     let members = match result {
                         Ok(tdlib::enums::ChatMembers::ChatMembers(m)) => m.members,
                         Err(e) => {
-                            toast_overlay.add_toast(adw::Toast::new(&e.message));
+                            toast_overlay.add_toast(utils::toast(&e.message));
                             return;
                         }
                     };
@@ -2215,7 +2164,7 @@ impl ChatInfoWindow {
                                     }
                                     Err(e) => {
                                         button.set_sensitive(true);
-                                        obj.imp().toast_overlay.add_toast(adw::Toast::new(&e.message));
+                                        obj.imp().toast_overlay.add_toast(utils::toast(&e.message));
                                     }
                                 }
                             }));
@@ -2388,6 +2337,113 @@ pub(super) fn read_only_permissions() -> tdlib::types::ChatPermissions {
     tdlib::types::ChatPermissions::default()
 }
 
+/// Asks before every waiting request is answered at once: the list shows only the first ones, and
+/// nothing takes the answer back.
+async fn confirm_all_join_requests(
+    parent: &adw::Window,
+    toast_overlay: &adw::ToastOverlay,
+    chat_id: i64,
+    approve: bool,
+    client_id: i32,
+) -> bool {
+    let waiting = match tdlib::functions::get_chat_join_requests(
+        chat_id,
+        String::new(),
+        String::new(),
+        None,
+        1,
+        client_id,
+    )
+    .await
+    {
+        Ok(tdlib::enums::ChatJoinRequests::ChatJoinRequests(requests)) => requests.total_count,
+        Err(e) => {
+            toast_overlay.add_toast(utils::toast(&gettext_f(
+                "Could not process join requests: {error}",
+                &[("error", &e.message)],
+            )));
+            return false;
+        }
+    };
+    if waiting <= 0 {
+        toast_overlay.add_toast(utils::toast(&gettext("No pending join requests")));
+        return false;
+    }
+
+    let num = waiting.to_string();
+    let args = [("num", num.as_str())];
+    let (heading, body, label, appearance) = if approve {
+        (
+            gettext("Approve All Requests?"),
+            ngettext_f(
+                "{num} person will join this chat.",
+                "{num} people will join this chat, also those not listed here.",
+                waiting as u32,
+                &args,
+            ),
+            gettext("_Approve All"),
+            adw::ResponseAppearance::Suggested,
+        )
+    } else {
+        (
+            gettext("Decline All Requests?"),
+            ngettext_f(
+                "{num} person will be turned away.",
+                "{num} people will be turned away, also those not listed here.",
+                waiting as u32,
+                &args,
+            ),
+            gettext("_Decline All"),
+            adw::ResponseAppearance::Destructive,
+        )
+    };
+    let dialog = adw::AlertDialog::new(Some(&heading), Some(&body));
+    dialog.add_responses(&[("cancel", &gettext("_Cancel")), ("all", &label)]);
+    dialog.set_response_appearance("all", appearance);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.choose_future(parent).await == "all" && !crate::ui::app_is_locked()
+}
+
+type Permission = fn(&mut tdlib::types::ChatPermissions) -> &mut bool;
+
+/// Everything a group can let its members do, by the name of its switch.
+fn member_permissions() -> [(String, Permission); 16] {
+    [
+        (gettext("Send Messages"), |p| &mut p.can_send_basic_messages),
+        (gettext("Send Photos"), |p| &mut p.can_send_photos),
+        (gettext("Send Videos"), |p| &mut p.can_send_videos),
+        (gettext("Send Video Messages"), |p| &mut p.can_send_video_notes),
+        (gettext("Send Music"), |p| &mut p.can_send_audios),
+        (gettext("Send Voice Notes"), |p| &mut p.can_send_voice_notes),
+        (gettext("Send Documents"), |p| &mut p.can_send_documents),
+        (gettext("Send Polls"), |p| &mut p.can_send_polls),
+        (gettext("Send Stickers, GIFs & Games"), |p| &mut p.can_send_other_messages),
+        (gettext("Add Link Previews"), |p| &mut p.can_add_link_previews),
+        (gettext("Add Reactions"), |p| &mut p.can_react_to_messages),
+        (gettext("Change Own Tag"), |p| &mut p.can_edit_tag),
+        (gettext("Invite Users"), |p| &mut p.can_invite_users),
+        (gettext("Pin Messages"), |p| &mut p.can_pin_messages),
+        (gettext("Change Chat Info"), |p| &mut p.can_change_info),
+        (gettext("Create Topics"), |p| &mut p.can_create_topics),
+    ]
+}
+
+/// `now` with the switches moved since the dialog showed `opened_with`: another administrator
+/// may have changed the others meanwhile.
+fn with_moved_switches(
+    mut now: tdlib::types::ChatPermissions,
+    mut opened_with: tdlib::types::ChatPermissions,
+    switches: impl Iterator<Item = (bool, Permission)>,
+) -> tdlib::types::ChatPermissions {
+    for (on, permission) in switches {
+        if on != *permission(&mut opened_with) {
+            *permission(&mut now) = on;
+        }
+    }
+    now
+}
+
 const RESTRICTION_SECONDS: [i32; 5] = [0, 3_600, 86_400, 604_800, 2_592_000];
 
 fn restriction_labels() -> Vec<String> {
@@ -2455,6 +2511,49 @@ mod tests {
 
     fn member() -> S {
         S::Member(T::ChatMemberStatusMember::default())
+    }
+
+    #[test]
+    fn saving_permissions_keeps_what_another_admin_changed() {
+        let with = |photos, polls| T::ChatPermissions {
+            can_send_photos: photos,
+            can_send_polls: polls,
+            ..Default::default()
+        };
+        // Opened with both on; polls were switched off here, photos elsewhere.
+        let switches: [(bool, Permission); 2] =
+            [(true, |p| &mut p.can_send_photos), (false, |p| &mut p.can_send_polls)];
+        let saved = with_moved_switches(with(false, true), with(true, true), switches.into_iter());
+        assert_eq!(saved, with(false, false));
+    }
+
+    #[test]
+    fn every_permission_has_its_own_switch() {
+        // Named one by one, so that a permission Telegram adds later stops this from compiling.
+        let all = T::ChatPermissions {
+            can_send_basic_messages: true,
+            can_send_audios: true,
+            can_send_documents: true,
+            can_send_photos: true,
+            can_send_videos: true,
+            can_send_video_notes: true,
+            can_send_voice_notes: true,
+            can_send_polls: true,
+            can_send_other_messages: true,
+            can_add_link_previews: true,
+            can_react_to_messages: true,
+            can_edit_tag: true,
+            can_change_info: true,
+            can_invite_users: true,
+            can_pin_messages: true,
+            can_create_topics: true,
+        };
+        let mut permissions = T::ChatPermissions::default();
+        for (title, permission) in member_permissions() {
+            assert!(!*permission(&mut permissions), "{title} shares its permission");
+            *permission(&mut permissions) = true;
+        }
+        assert_eq!(permissions, all);
     }
 
     #[test]
@@ -2581,7 +2680,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
                 .get(slow_row.selected() as usize)
                 .copied()
                 .unwrap_or(0);
-            toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+            toast_overlay.add_toast(utils::toast(&gettext_f(
                 "Demo: slow mode set to {seconds}s",
                 &[("seconds", &seconds.to_string())],
             )));
@@ -2593,7 +2692,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
     // Member permissions
     let permissions_group = adw::PreferencesGroup::builder()
         .title(utils::escape(&gettext("Member Permissions")))
-        .description(gettext("Demo toggles — the live dialog edits all 12 permissions"))
+        .description(gettext("Demo toggles — the live dialog edits all permissions"))
         .build();
     for (title, active) in [
         (gettext("Send Messages"), true),
@@ -2638,7 +2737,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
         let url_copy = url.to_string();
         copy_button.connect_clicked(clone!(#[weak] toast_overlay, move |button| {
             button.clipboard().set_text(&url_copy);
-            toast_overlay.add_toast(adw::Toast::new(&gettext("Copied invite link")));
+            toast_overlay.add_toast(utils::toast(&gettext("Copied invite link")));
         }));
         row.add_suffix(&copy_button);
 
@@ -2705,7 +2804,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
             button.set_valign(gtk::Align::Center);
             button.connect_clicked(clone!(#[weak] join_list, #[weak] toast_overlay, #[weak] row, move |_| {
                     join_list.remove(&row);
-                    toast_overlay.add_toast(adw::Toast::new(&if approve {
+                    toast_overlay.add_toast(utils::toast(&if approve {
                         gettext("Demo: join request approved")
                     } else {
                         gettext("Demo: join request declined")
@@ -2728,7 +2827,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
                     break;
                 }
             }
-            toast_overlay.add_toast(adw::Toast::new(&if approve {
+            toast_overlay.add_toast(utils::toast(&if approve {
                 gettext("Demo: all join requests approved")
             } else {
                 gettext("Demo: all join requests declined")
@@ -2760,7 +2859,7 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
         unpin_button.set_valign(gtk::Align::Center);
         unpin_button.connect_clicked(clone!(#[weak] pinned_list, #[weak] toast_overlay, #[weak] row, move |_| {
                 pinned_list.remove(&row);
-                toast_overlay.add_toast(adw::Toast::new(&gettext("Demo: message unpinned")));
+                toast_overlay.add_toast(utils::toast(&gettext("Demo: message unpinned")));
             }
         ));
         row.add_suffix(&unpin_button);

@@ -67,25 +67,25 @@ impl PreferencesWindow {
         save_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] current_row, #[weak] new_row, #[weak] confirm_row, move |_| {
                 if let Some(existing) = security::configured_passcode_record() {
                     if !security::verify_passcode(&current_row.text(), &existing) {
-                        obj.add_toast(adw::Toast::new(&gettext("Current passcode is incorrect")));
+                        obj.add_toast(utils::toast(&gettext("Current passcode is incorrect")));
                         return;
                     }
                 }
                 let p1 = new_row.text().to_string();
                 let p2 = confirm_row.text().to_string();
                 if p1.chars().count() < 4 {
-                    obj.add_toast(adw::Toast::new(&gettext("Passcode must be at least 4 characters")));
+                    obj.add_toast(utils::toast(&gettext("Passcode must be at least 4 characters")));
                     return;
                 }
                 if p1 != p2 {
-                    obj.add_toast(adw::Toast::new(&gettext("New passcodes do not match")));
+                    obj.add_toast(utils::toast(&gettext("New passcodes do not match")));
                     return;
                 }
                 let record = match security::derive_passcode_record(&p1) {
                     Ok(record) => record,
                     Err(e) => {
                         log::error!("Could not derive the passcode record: {e}");
-                        obj.add_toast(adw::Toast::new(&gettext(
+                        obj.add_toast(utils::toast(&gettext(
                             "Could not set the passcode: no secure random source is available",
                         )));
                         return;
@@ -97,7 +97,7 @@ impl PreferencesWindow {
                 }
                 dialog.close();
                 obj.refresh_passcode_status();
-                obj.add_toast(adw::Toast::new(&gettext("App passcode enabled (press Ctrl+L to lock)")));
+                obj.add_toast(utils::toast(&gettext("App passcode enabled (press Ctrl+L to lock)")));
             }
         ));
 
@@ -146,7 +146,7 @@ impl PreferencesWindow {
 
         rm_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] cur_row, move |_| {
             if !security::verify_passcode(&cur_row.text(), &existing) {
-                obj.add_toast(adw::Toast::new(&gettext("Incorrect passcode")));
+                obj.add_toast(utils::toast(&gettext("Incorrect passcode")));
                 return;
             }
             let s = gio::Settings::new(config::APP_ID);
@@ -155,7 +155,7 @@ impl PreferencesWindow {
             }
             dialog.close();
             obj.refresh_passcode_status();
-            obj.add_toast(adw::Toast::new(&gettext("App passcode removed")));
+            obj.add_toast(utils::toast(&gettext("App passcode removed")));
         }));
 
         tv.set_content(Some(&vbox));
@@ -258,7 +258,7 @@ impl PreferencesWindow {
                                 current.set(choice);
                             }
                             Err(e) => {
-                                obj.add_toast(adw::Toast::new(&e.message));
+                                obj.add_toast(utils::toast(&e.message));
                                 wanted.set(current.get());
                                 break;
                             }
@@ -356,10 +356,10 @@ impl PreferencesWindow {
                             utils::spawn(clone!(#[weak] obj, async move {
                                 match tdlib::functions::terminate_session(sid, client_id).await {
                                     Ok(_) => {
-                                        obj.add_toast(adw::Toast::new(&gettext("Terminated remote session")));
+                                        obj.add_toast(utils::toast(&gettext("Terminated remote session")));
                                         obj.refresh_active_sessions().await;
                                     }
-                                    Err(e) => obj.add_toast(adw::Toast::new(&e.message)),
+                                    Err(e) => obj.add_toast(utils::toast(&e.message)),
                                 }
                             }));
                         }),
@@ -384,10 +384,10 @@ impl PreferencesWindow {
                 utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::terminate_all_other_sessions(client_id).await {
                         Ok(()) => {
-                            obj.add_toast(adw::Toast::new(&gettext("Terminated all other sessions")));
+                            obj.add_toast(utils::toast(&gettext("Terminated all other sessions")));
                             obj.refresh_active_sessions().await;
                         }
-                        Err(e) => obj.add_toast(adw::Toast::new(&e.message)),
+                        Err(e) => obj.add_toast(utils::toast(&e.message)),
                     }
                 }));
             }),

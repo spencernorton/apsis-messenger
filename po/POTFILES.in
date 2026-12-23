@@ -71,7 +71,6 @@ src/ui/components/message_entry.rs
 src/ui/components/mod.rs
 src/ui/components/phone_number_input.blp
 src/ui/components/phone_number_input.rs
-src/ui/components/snow.rs
 src/ui/components/sticker.rs
 src/ui/helpers.rs
 src/ui/login/code.blp

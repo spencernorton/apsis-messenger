@@ -2,7 +2,7 @@
 //!
 //! [`ChatArt`] wraps the session (chat list and conversation). When the open
 //! chat has its own background (an image, a gradient, a colour or Telegram's
-//! animated gradient), it draws that background across the whole window and
+//! gradient), it draws that background across the whole window and
 //! adds the `chat-art` class to the window, which makes the chat list, the
 //! topics column and the title bars transparent. [`FrostBin`]s around those
 //! regions then draw their part of one cached, blurred copy of the background

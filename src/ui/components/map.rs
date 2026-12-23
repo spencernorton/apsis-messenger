@@ -54,8 +54,9 @@ mod imp {
         pub(super) license_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub(super) no_tiles_label: TemplateChild<gtk::Label>,
-        /// The tile layer while tiles may load, and the route watcher that removes it.
+        /// There while the route allows tiles, see `update_tiles`.
         pub(super) tile_layer: std::cell::RefCell<Option<shumate::MapLayer>>,
+        pub(super) marker_layer: std::cell::OnceCell<shumate::MarkerLayer>,
         pub(super) route_watcher: std::cell::Cell<Option<u64>>,
     }
 
@@ -120,34 +121,19 @@ mod imp {
                 .unwrap();
             self.map.set_map_source(&map_source);
 
-            let viewport = obj.viewport();
-
-            // libshumate fetches tiles with its own HTTP session, outside the
-            // proxy / Tor / kill switch, so only draw them when a direct
-            // connection is what the user's route allows anyway.
-            if tiles_allowed_now() {
-                let map_layer = shumate::MapLayer::new(&map_source, &viewport);
-                self.map.add_layer(&map_layer);
-                self.tile_layer.replace(Some(map_layer));
-                // A map already on screen stops fetching as soon as the route forbids it
-                // (Tor, a proxy or Never connect directly switched on while it is shown).
-                let weak = obj.downgrade();
-                let watcher = crate::connection::subscribe(move |_| {
-                    if let Some(map) = weak.upgrade() {
-                        if !tiles_allowed_now() {
-                            map.imp().drop_tiles();
-                        }
-                    }
-                });
-                self.route_watcher.set(Some(watcher));
-            } else {
-                self.no_tiles_label.set_visible(true);
-                self.license_label.set_visible(false);
-            }
-
-            let marker_layer = shumate::MarkerLayer::new(&viewport);
+            let marker_layer = shumate::MarkerLayer::new(&obj.viewport());
             marker_layer.add_marker(&self.marker);
             self.map.add_layer(&marker_layer);
+            self.marker_layer.set(marker_layer).unwrap();
+
+            self.update_tiles();
+            let weak = obj.downgrade();
+            let watcher = crate::connection::subscribe(move |_| {
+                if let Some(map) = weak.upgrade() {
+                    map.imp().update_tiles();
+                }
+            });
+            self.route_watcher.set(Some(watcher));
         }
 
         fn dispose(&self) {
@@ -159,17 +145,24 @@ mod imp {
     }
 
     impl Map {
-        /// Removes the tile layer for good: no further tile is fetched.
-        pub(super) fn drop_tiles(&self) {
+        /// libshumate fetches tiles with its own HTTP session, outside the proxy, Tor and Never
+        /// connect directly, so the tile layer is only there while the route is a direct one.
+        fn update_tiles(&self) {
+            let allowed = tiles_allowed_now();
+            self.no_tiles_label.set_visible(!allowed);
+            self.license_label.set_visible(allowed);
+            if allowed == self.tile_layer.borrow().is_some() {
+                return;
+            }
             if let Some(layer) = self.tile_layer.take() {
                 self.map.remove_layer(&layer);
-                self.no_tiles_label.set_visible(true);
-                self.license_label.set_visible(false);
-                log::info!("Map tiles dropped: the connection route no longer allows them");
+                return;
             }
-            if let Some(watcher) = self.route_watcher.take() {
-                crate::connection::unsubscribe(watcher);
-            }
+            let viewport = self.obj().viewport();
+            let source = viewport.reference_map_source().unwrap();
+            let layer = shumate::MapLayer::new(&source, &viewport);
+            self.map.insert_layer_behind(&layer, self.marker_layer.get());
+            self.tile_layer.replace(Some(layer));
         }
     }
 
@@ -281,6 +274,9 @@ impl Map {
 
     pub(crate) fn set_custom_marker(&self, marker: Option<gtk::Widget>) {
         let imp = self.imp();
+        if marker.is_none() && imp.marker_image.parent().is_some() {
+            return; // The default marker is already shown.
+        }
         imp.marker.set_child(Some(&ui::MapMarker::from(
             &marker.unwrap_or_else(|| imp.marker_image.get().upcast()),
         )));

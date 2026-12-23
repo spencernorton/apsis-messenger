@@ -8,83 +8,74 @@
         <child type="top">
           <object class="ApsisFrostBin">
             <property name="child">
-              <object class="GtkOverlay">
-                <child>
-                  <object class="AdwHeaderBar">
-                    <child type="title">
-                      <object class="AdwWindowTitle" id="window_title"/>
-                    </child>
-                    <child type="end">
-                      <object class="GtkMenuButton" id="chat_menu_button">
-                        <property name="icon-name">view-more-symbolic</property>
-                        <property name="menu-model">chat-menu-model</property>
-                        <property name="tooltip-text" translatable="yes">Chat Actions and Export</property>
-                        <accessibility>
-                          <property name="label" translatable="yes">Chat Actions and Export</property>
-                        </accessibility>
-                      </object>
-                    </child>
-                    <child type="end">
-                      <object class="GtkToggleButton" id="search_button">
-                        <property name="icon-name">system-search-symbolic</property>
-                        <property name="tooltip-text" translatable="yes">Search in Chat (Ctrl+F)</property>
-                      </object>
-                    </child>
-                    <child type="end">
-                      <object class="GtkButton" id="topics_toggle_button">
-                        <property name="icon-name">view-list-symbolic</property>
-                        <property name="action-name">chat-history.toggle-topics-panel</property>
-                        <property name="tooltip-text" translatable="yes">Show or Hide Topics</property>
-                        <property name="visible">False</property>
-                      </object>
-                    </child>
-                    <child type="end">
-                      <object class="GtkButton" id="voice_call_button">
-                        <property name="icon-name">call-start-symbolic</property>
-                        <property name="tooltip-text" translatable="yes">Voice Call</property>
-                        <property name="visible">False</property>
-                      </object>
-                    </child>
-                    <child type="end">
-                      <object class="GtkButton" id="video_call_button">
-                        <property name="icon-name">camera-video-symbolic</property>
-                        <property name="tooltip-text" translatable="yes">Video Call</property>
-                        <property name="visible">False</property>
-                      </object>
-                    </child>
-                    <child type="end">
-                      <object class="GtkButton" id="secret_ttl_button">
-                        <property name="label">⏱ Off</property>
-                        <property name="tooltip-text" translatable="yes">Secret Chat Self-Destruct Timer</property>
-                        <property name="visible">False</property>
-                        <style>
-                          <class name="flat"/>
-                          <class name="secret-ttl-pill"/>
-                        </style>
-                      </object>
-                    </child>
-                    <child type="end">
-                      <object class="GtkLabel" id="secret_e2ee_badge">
-                        <property name="label">🔒 E2EE</property>
-                        <property name="tooltip-text" translatable="yes">End-to-End Encrypted Secret Chat</property>
-                        <property name="visible">False</property>
-                        <style>
-                          <class name="secret-e2ee-pill"/>
-                        </style>
-                      </object>
-                    </child>
-                    <child type="end">
-                      <object class="GtkButton" id="group_call_button">
-                        <property name="icon-name">audio-headset-symbolic</property>
-                        <property name="tooltip-text" translatable="yes">Start or Join Video Chat</property>
-                        <property name="visible">False</property>
-                      </object>
-                    </child>
+              <object class="AdwHeaderBar">
+                <child type="title">
+                  <object class="AdwWindowTitle" id="window_title"/>
+                </child>
+                <child type="end">
+                  <object class="GtkMenuButton" id="chat_menu_button">
+                    <property name="icon-name">view-more-symbolic</property>
+                    <property name="menu-model">chat-menu-model</property>
+                    <property name="tooltip-text" translatable="yes">Chat Actions and Export</property>
+                    <accessibility>
+                      <property name="label" translatable="yes">Chat Actions and Export</property>
+                    </accessibility>
                   </object>
                 </child>
-                <child type="overlay">
-                  <object class="ApsisSnow" id="ApsisSnow">
-                    <property name="sensitive">False</property>
+                <child type="end">
+                  <object class="GtkToggleButton" id="search_button">
+                    <property name="icon-name">system-search-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Search in Chat (Ctrl+F)</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="topics_toggle_button">
+                    <property name="icon-name">view-list-symbolic</property>
+                    <property name="action-name">chat-history.toggle-topics-panel</property>
+                    <property name="tooltip-text" translatable="yes">Show or Hide Topics</property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="voice_call_button">
+                    <property name="icon-name">call-start-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Voice Call</property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="video_call_button">
+                    <property name="icon-name">camera-video-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Video Call</property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="secret_ttl_button">
+                    <property name="label">⏱ Off</property>
+                    <property name="tooltip-text" translatable="yes">Secret Chat Self-Destruct Timer</property>
+                    <property name="visible">False</property>
+                    <style>
+                      <class name="flat"/>
+                      <class name="secret-ttl-pill"/>
+                    </style>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkLabel" id="secret_e2ee_badge">
+                    <property name="label">🔒 E2EE</property>
+                    <property name="tooltip-text" translatable="yes">End-to-End Encrypted Secret Chat</property>
+                    <property name="visible">False</property>
+                    <style>
+                      <class name="secret-e2ee-pill"/>
+                    </style>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="group_call_button">
+                    <property name="icon-name">audio-headset-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Start or Join Video Chat</property>
+                    <property name="visible">False</property>
                   </object>
                 </child>
               </object>

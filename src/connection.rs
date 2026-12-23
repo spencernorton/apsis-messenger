@@ -11,10 +11,11 @@
 //! - **Never connect directly** (`proxy-kill-switch`) puts TDLib's network type
 //!   to "none" whenever Direct is the route, so Telegram stays offline instead
 //!   of connecting from the user's own address.
+//! - A bridge that stopped (its program ended, or another account replaced it) is started
+//!   again once the route has been stuck for [`FAILOVER_AFTER`].
 //! - **Switch to the next fastest** (`proxy-auto-failover`) watches TDLib's
-//!   connection state and, when the route has been stuck for
-//!   [`FAILOVER_AFTER`], moves to the fastest other saved connection (Tor
-//!   last). It never moves to Direct.
+//!   connection state and, when that did not help, moves to the fastest other
+//!   saved connection (Tor last). It never moves to Direct.
 //!
 //! Tor's own progress ("Bootstrapped 45%") and every change of route or
 //! connection state are announced to the main thread through [`subscribe`].
@@ -51,6 +52,8 @@ pub(crate) const FAILOVER_AFTER: Duration = Duration::from_secs(25);
 /// Minimum time between two automatic switches, so a bad network does not
 /// make Messenger hop around its list.
 const FAILOVER_COOLDOWN: Duration = Duration::from_secs(90);
+/// Longest wait between two tries of a bridge that does not start.
+const RESTART_WAIT_MAX: Duration = Duration::from_secs(10 * 60);
 /// Longest wait for a TDLib request made inside the gate lane.
 const LANE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for one ping.
@@ -508,16 +511,53 @@ impl ConnState {
 #[derive(Default)]
 struct ClientConn {
     state: Option<ConnState>,
-    /// Bumped on every state change; a pending failover check gives up when
-    /// it moved.
+    /// Bumped when the account gets stuck, gets through or changes its route; a
+    /// pending failover check gives up when it moved.
     generation: u64,
     /// Whether TDLib's network type is "none" (Never connect directly).
     gated: Option<bool>,
+    /// The route [`reconcile`] last read.
+    route: Option<EntryId>,
     last_failover: Option<Instant>,
+}
+
+impl ClientConn {
+    /// Takes over a new state. Returns `None` when nothing changed, else the generation
+    /// for a failover check when the account has just got stuck.
+    ///
+    /// Behind a proxy that answers but forwards nothing, "connecting" and "connecting to
+    /// the proxy" take turns with every try: that is one wait, not many.
+    fn enter(&mut self, state: ConnState) -> Option<Option<u64>> {
+        let before = self.state.replace(state);
+        if before == Some(state) {
+            return None;
+        }
+        if before.is_some_and(ConnState::is_stuck) == state.is_stuck() {
+            return Some(None);
+        }
+        self.generation += 1;
+        Some(state.is_stuck().then_some(self.generation))
+    }
+
+    /// Takes over the route. A stuck account that has changed it gets the whole wait again
+    /// for the new one: returns the generation for that check.
+    fn follow(&mut self, route: EntryId) -> Option<u64> {
+        let changed = self.route.as_ref().is_some_and(|old| *old != route);
+        self.route = Some(route);
+        if !changed || !self.state.is_some_and(ConnState::is_stuck) {
+            return None;
+        }
+        self.generation += 1;
+        Some(self.generation)
+    }
 }
 
 thread_local! {
     static CLIENTS: RefCell<HashMap<i32, ClientConn>> = RefCell::new(HashMap::new());
+    /// The account on screen. Mini Apps, maps and GIF sources follow its route.
+    static SHOWN: Cell<Option<i32>> = const { Cell::new(None) };
+    /// The account that failover is switching right now.
+    static FAILING_OVER: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
 /// Selections in progress (user choices and failover). Failover waits while
@@ -555,28 +595,26 @@ pub(crate) fn qa_gate_states() -> Vec<(i32, Option<bool>)> {
 }
 
 pub(crate) fn forget_client(client_id: i32) {
-    CLIENTS.with(|c| c.borrow_mut().remove(&client_id));
+    let client = CLIENTS.with(|c| c.borrow_mut().remove(&client_id));
+    if client.is_some_and(|c| matches!(c.route, Some(EntryId::Tor | EntryId::Bridge(_)))) {
+        // Left running, it would keep the other accounts from starting theirs.
+        release_bridge(client_id);
+    }
 }
 
 /// TDLib's `updateConnectionState`.
 pub(crate) fn on_connection_state(client_id: i32, state: &tdlib::enums::ConnectionState) {
     let state = ConnState::from(state);
-    let generation = CLIENTS.with(|c| {
-        let mut clients = c.borrow_mut();
-        let entry = clients.entry(client_id).or_default();
-        if entry.state == Some(state) {
-            return None;
-        }
-        entry.state = Some(state);
-        entry.generation += 1;
-        Some(entry.generation)
-    });
-    let Some(generation) = generation else {
+    let Some(newly_stuck) = CLIENTS.with(|c| c.borrow_mut().entry(client_id).or_default().enter(state))
+    else {
         return;
     };
     emit(&Event::Changed);
-    if state.is_stuck() {
-        arm_failover(client_id, generation);
+    if let Some(generation) = newly_stuck {
+        arm_failover(client_id, generation, FAILOVER_AFTER);
+    } else if state.is_connected() && FAILING_OVER.get() == Some(client_id) {
+        // The old route came back while failover was still starting another one: keep it.
+        proxy_manager::note_proxy_selection();
     }
 }
 
@@ -588,21 +626,43 @@ fn still_stuck(client_id: i32, generation: u64) -> bool {
     })
 }
 
-/// Checks again every [`FAILOVER_AFTER`] for as long as the route stays
-/// stuck: a check that could not switch (failover off, Tor connecting,
-/// cooldown, nothing answered) is retried, not dropped.
-fn arm_failover(client_id: i32, generation: u64) {
-    glib::timeout_add_local_once(FAILOVER_AFTER, move || {
+/// Checks after `wait`, and then again for as long as the route stays stuck: a
+/// check that could not repair or switch (failover off, Tor connecting,
+/// cooldown, nothing answered) is retried, not dropped. When a bridge did
+/// not start, the wait doubles: a server that refuses the login would block
+/// this computer after too many tries.
+fn arm_failover(client_id: i32, generation: u64, wait: Duration) {
+    glib::timeout_add_local_once(wait, move || {
         if !still_stuck(client_id, generation) {
             return;
         }
         utils::spawn(async move {
-            failover(client_id).await;
+            let mut next = wait;
+            // Without a network no route can work: leave it as it is and wait.
+            if gio::NetworkMonitor::default().is_network_available() && !route_work_in_progress() {
+                match restore_after_restart(client_id).await {
+                    // It runs again: give Telegram time to connect through it.
+                    Some(Ok(_)) => next = FAILOVER_AFTER,
+                    own => {
+                        let other_failed = failover(client_id).await;
+                        if own.is_some() || other_failed {
+                            next = (wait * 2).min(RESTART_WAIT_MAX);
+                        }
+                    }
+                }
+            }
             if still_stuck(client_id, generation) {
-                arm_failover(client_id, generation);
+                arm_failover(client_id, generation, next);
             }
         });
     });
+}
+
+/// A choice, failover or the start of a bridge is under way.
+fn route_work_in_progress() -> bool {
+    SELECTING.load(Ordering::SeqCst) > 0
+        || matches!(tor_status(), TorStatus::Starting { .. })
+        || proxy_manager::bridge_work_in_progress()
 }
 
 pub(crate) fn kill_switch_enabled() -> bool {
@@ -746,8 +806,22 @@ pub(crate) async fn on_client_starting(client_id: i32) {
     reconcile(client_id).await;
 }
 
-/// Reads the route, applies the network gate and the unified egress proxy,
-/// and tells the listeners. Call after any change of route or setting.
+/// Makes TDLib drop the connections of the network that is gone. It wants to hear of every
+/// change of network, also to one of the same type, and otherwise waits for its own timeouts.
+async fn reopen_connections(client_id: i32) {
+    let _turn = enter_gate_lane().await;
+    // Only an account whose network is known to be open; the gate decides about the others.
+    if CLIENTS.with(|c| c.borrow().get(&client_id).and_then(|s| s.gated)) == Some(false) {
+        let _ = glib::future_with_timeout(
+            LANE_REQUEST_TIMEOUT,
+            tdlib::functions::set_network_type(Some(tdlib::enums::NetworkType::Other), client_id),
+        )
+        .await;
+    }
+}
+
+/// Reads the route, applies the network gate and, for the account on screen, the unified
+/// egress proxy, and tells the listeners. Call after any change of route or setting.
 pub(crate) async fn reconcile(client_id: i32) {
     let turn = enter_gate_lane().await;
     // Bounded: a client that never answers must not hold the lane for every
@@ -769,8 +843,14 @@ pub(crate) async fn reconcile(client_id: i32) {
     };
     let active = active_id(&data.proxies);
     migrate_once(&active);
+    let new_route = CLIENTS.with(|c| c.borrow_mut().get_mut(&client_id)?.follow(active.clone()));
+    if let Some(generation) = new_route {
+        arm_failover(client_id, generation, FAILOVER_AFTER);
+    }
     set_gate(client_id, should_gate(kill_switch_enabled(), &active)).await;
-    proxy_bridge::sync_active_tdlib_proxy(data.proxies.iter().find(|p| p.is_enabled));
+    if SHOWN.get() == Some(client_id) {
+        proxy_bridge::sync_active_tdlib_proxy(data.proxies.iter().find(|p| p.is_enabled));
+    }
     drop(turn);
     emit(&Event::Changed);
 }
@@ -809,8 +889,7 @@ pub(crate) async fn select(id: &EntryId, client_id: i32) -> Result<String, Strin
                 ))
             } else {
                 proxy_manager::note_proxy_selection();
-                proxy_bridge::clear_active_proxy();
-                set_tor_status(TorStatus::Idle);
+                release_bridge(client_id);
                 tdlib::functions::disable_proxy(client_id)
                     .await
                     .map(|()| gettext("Connected directly"))
@@ -823,9 +902,7 @@ pub(crate) async fn select(id: &EntryId, client_id: i32) -> Result<String, Strin
                 .await
                 .map_err(|e| e.message);
             if result.is_ok() {
-                // The bridge (Tor, SSH, …) that was the route is no longer needed.
-                proxy_bridge::clear_active_proxy();
-                set_tor_status(TorStatus::Idle);
+                release_bridge(client_id);
             }
             result.map(|()| gettext("Switched proxy"))
         }
@@ -853,6 +930,15 @@ pub(crate) async fn select(id: &EntryId, client_id: i32) -> Result<String, Strin
     };
     reconcile(client_id).await;
     result
+}
+
+/// Stops the bridge (Tor, SSH, …) that was the route of `client_id`, unless another account is
+/// online through it.
+pub(crate) fn release_bridge(client_id: i32) {
+    if !bridge_carries_another_account(client_id) {
+        proxy_bridge::shutdown_active_bridge();
+        set_tor_status(TorStatus::Idle);
+    }
 }
 
 /// Bumped by each Tor start; an older start that ends never touches the
@@ -910,14 +996,25 @@ async fn select_tor(client_id: i32) -> Result<String, String> {
     }
 }
 
-/// After a restart, starts the bridge (Tor included) that was the route,
-/// showing Tor's progress, then applies the route. Once per account and run.
-pub(crate) async fn restore_after_restart(client_id: i32) {
+/// Call when `client_id` comes on screen: from now on Mini Apps, maps and GIF sources follow
+/// its route, which is applied at once and, when it is a bridge that is gone, started again.
+pub(crate) async fn show_account(client_id: i32) {
     watch_settings();
+    if SHOWN.replace(Some(client_id)) != Some(client_id) {
+        proxy_bridge::forget_web_route();
+        emit(&Event::Changed);
+    }
+    reconcile(client_id).await;
+    restore_after_restart(client_id).await;
+}
+
+/// Starts the bridge (Tor included) that is the route but does not run, showing
+/// Tor's progress, then applies the route. Returns `None` when there was nothing to start.
+async fn restore_after_restart(client_id: i32) -> Option<Result<String, String>> {
     let Ok(tdlib::enums::AddedProxies::AddedProxies(data)) =
         tdlib::functions::get_proxies(client_id).await
     else {
-        return;
+        return None;
     };
     let tor = active_id(&data.proxies) == EntryId::Tor;
     if tor && proxy_bridge::active_bridge_handle().is_none() {
@@ -941,6 +1038,7 @@ pub(crate) async fn restore_after_restart(client_id: i32) {
         set_tor_status(status);
     }
     reconcile(client_id).await;
+    result
 }
 
 thread_local! {
@@ -948,7 +1046,7 @@ thread_local! {
 }
 
 /// Re-applies every account's route when Never connect directly or
-/// failover is switched.
+/// failover is switched, and tells TDLib when the computer changes networks.
 fn watch_settings() {
     WATCHED_SETTINGS.with(|cell| {
         cell.get_or_init(|| {
@@ -962,6 +1060,25 @@ fn watch_settings() {
                     utils::spawn(async move { reconcile(client_id).await });
                 }
                 emit(&Event::Changed);
+            });
+            let changes = Rc::new(Cell::new(0u64));
+            gio::NetworkMonitor::default().connect_network_changed(move |_, available| {
+                // One change arrives as several signals: act when they have settled.
+                let change = changes.get() + 1;
+                changes.set(change);
+                if !available {
+                    return;
+                }
+                let changes = changes.clone();
+                glib::timeout_add_local_once(Duration::from_secs(1), move || {
+                    if changes.get() != change {
+                        return;
+                    }
+                    let clients: Vec<i32> = CLIENTS.with(|c| c.borrow().keys().copied().collect());
+                    for client_id in clients {
+                        utils::spawn(reopen_connections(client_id));
+                    }
+                });
             });
             settings
         });
@@ -998,7 +1115,7 @@ pub(crate) async fn remove(entry: &Entry, client_id: i32) -> Result<(), String> 
         EntryId::Bridge(profile_id) => {
             if was_active {
                 proxy_manager::note_proxy_selection();
-                proxy_bridge::clear_active_proxy();
+                proxy_bridge::shutdown_active_bridge();
                 // Messenger's loopback entry for it goes too.
                 for p in td
                     .iter()
@@ -1033,9 +1150,11 @@ fn ms_of(seconds: f64) -> i64 {
 
 /// True when a test or probe that dials a server from this computer would
 /// leave the user's route: Never connect directly is on, or Messenger's own
-/// Tor is the route.
+/// Tor is the route of an account (also while it starts or when it failed).
 pub(crate) fn direct_probe_blocked() -> bool {
-    kill_switch_enabled() || proxy_bridge::active_bridge_handle().is_some_and(|b| b.managed_tor)
+    CLIENTS.with(|c| c.borrow().values().any(|s| s.route == Some(EntryId::Tor)))
+        || tor_running()
+        || kill_switch_enabled()
 }
 
 async fn ping_td(proxy: Option<tdlib::types::Proxy>, client_id: i32) -> Ping {
@@ -1230,8 +1349,6 @@ pub(crate) enum InstallView {
 
 // Failover
 
-/// The order failover tries: saved connections that answered, fastest first,
-/// then Tor (when installed); never Direct, never the current route.
 /// Whether failover may move to `candidate`. A route that is encrypted (Tor or a bridge)
 /// never falls back to a plain proxy on its own: that would quietly weaken the user's
 /// choice. A plain proxy may still fail over to anything saved.
@@ -1240,36 +1357,61 @@ pub(crate) fn failover_allowed(active: &EntryId, candidate: &Entry) -> bool {
     !(from_encrypted && matches!(candidate.source, EntrySource::Proxy(_)))
 }
 
+/// Whether another account is online through the bridge that runs now. Only one can run, so
+/// failover must not put another (Tor included) in its place.
+fn bridge_carries_another_account(client_id: i32) -> bool {
+    CLIENTS.with(|c| {
+        c.borrow().iter().any(|(id, s)| {
+            *id != client_id
+                && matches!(s.route, Some(EntryId::Tor | EntryId::Bridge(_)))
+                && s.state.is_some_and(ConnState::is_connected)
+        })
+    })
+}
+
+/// The order failover tries: saved connections that answered, fastest first; then those that
+/// could not be measured (pings are off under Never connect directly and next to Tor), from
+/// the current route onwards so that two dead ones do not take turns; Tor (when installed)
+/// where that list starts over. Never Direct, never the current route.
 pub(crate) fn failover_order(
     entries: &[Entry],
     active: &EntryId,
     pings: &HashMap<EntryId, Ping>,
     tor_available: bool,
 ) -> Vec<EntryId> {
-    let mut answered: Vec<(i64, EntryId)> = entries
-        .iter()
-        .filter(|e| e.is_saved() && e.id != *active)
-        .filter_map(|e| match pings.get(&e.id) {
-            Some(Ping::Ms(ms)) => Some((*ms, e.id.clone())),
+    let others = |part: &[Entry]| -> Vec<EntryId> {
+        part.iter()
+            .filter(|e| e.is_saved() && e.id != *active)
+            .map(|e| e.id.clone())
+            .collect()
+    };
+    let unmeasured = |part: &[Entry]| {
+        let mut ids = others(part);
+        ids.retain(|id| matches!(pings.get(id), Some(Ping::Blocked | Ping::NotRunning)));
+        ids
+    };
+    let mut answered: Vec<(i64, EntryId)> = others(entries)
+        .into_iter()
+        .filter_map(|id| match pings.get(&id) {
+            Some(Ping::Ms(ms)) => Some((*ms, id)),
             _ => None,
         })
         .collect();
     answered.sort_by_key(|(ms, _)| *ms);
     let mut order: Vec<EntryId> = answered.into_iter().map(|(_, id)| id).collect();
+    let current = entries.iter().position(|e| e.id == *active).unwrap_or(0);
+    order.extend(unmeasured(&entries[current..]));
     if tor_available && *active != EntryId::Tor {
         order.push(EntryId::Tor);
     }
+    order.extend(unmeasured(&entries[..current]));
     order
 }
 
-async fn failover(client_id: i32) {
-    if !failover_enabled() || SELECTING.load(Ordering::SeqCst) > 0 {
-        return;
-    }
-    if matches!(tor_status(), TorStatus::Starting { .. })
-        || proxy_manager::bridge_work_in_progress()
-    {
-        return;
+/// Moves a stuck account to another saved connection. Returns whether a bridge did not start.
+async fn failover(client_id: i32) -> bool {
+    if !failover_enabled() || route_work_in_progress() {
+        return false;
     }
     let recent = CLIENTS.with(|c| {
         c.borrow()
@@ -1278,12 +1420,12 @@ async fn failover(client_id: i32) {
             .is_some_and(|t| t.elapsed() < FAILOVER_COOLDOWN)
     });
     if recent || is_gated(client_id) {
-        return;
+        return false;
     }
     let Ok(tdlib::enums::AddedProxies::AddedProxies(data)) =
         tdlib::functions::get_proxies(client_id).await
     else {
-        return;
+        return false;
     };
     let entries = collect_entries(&data.proxies, &proxy_bridge::list_bridge_profiles());
     let active = active_id(&data.proxies);
@@ -1293,34 +1435,40 @@ async fn failover(client_id: i32) {
         .map(|e| e.title.clone())
         .unwrap_or_else(|| gettext("The connection"));
 
-    let mut pings = HashMap::new();
-    for entry in entries
-        .iter()
-        .filter(|e| e.is_saved() && e.id != active && failover_allowed(&active, e))
-    {
-        pings.insert(
-            entry.id.clone(),
-            ping(entry, &data.proxies, client_id).await,
-        );
-    }
+    let bridge_taken = bridge_carries_another_account(client_id);
+    let candidates = entries.iter().filter(|e| {
+        e.is_saved()
+            && e.id != active
+            && failover_allowed(&active, e)
+            && !(bridge_taken && matches!(e.id, EntryId::Bridge(_)))
+    });
+    let td_proxies = &data.proxies;
+    let pings: HashMap<EntryId, Ping> = futures::future::join_all(candidates.map(|entry| async move {
+        (entry.id.clone(), ping(entry, td_proxies, client_id).await)
+    }))
+    .await
+    .into_iter()
+    .collect();
     // Still the same route, still stuck, still wanted, nobody choosing? The
     // checks follow the last await, right before switching.
     match tdlib::functions::get_proxies(client_id).await {
         Ok(tdlib::enums::AddedProxies::AddedProxies(now)) if active_id(&now.proxies) == active => {}
-        _ => return,
+        _ => return false,
     }
-    if connection_state(client_id).is_some_and(ConnState::is_connected)
-        || SELECTING.load(Ordering::SeqCst) > 0
-        || !failover_enabled()
-        || matches!(tor_status(), TorStatus::Starting { .. })
-        || proxy_manager::bridge_work_in_progress()
-    {
-        return;
+    let connected = || connection_state(client_id).is_some_and(ConnState::is_connected);
+    if connected() || !failover_enabled() || route_work_in_progress() {
+        return false;
     }
     CLIENTS.with(|c| {
         c.borrow_mut().entry(client_id).or_default().last_failover = Some(Instant::now())
     });
-    for id in failover_order(&entries, &active, &pings, tor_installed()) {
+    FAILING_OVER.set(Some(client_id));
+    let mut switched_to = None;
+    let mut start_failed = false;
+    for id in failover_order(&entries, &active, &pings, tor_installed() && !bridge_taken) {
+        if connected() {
+            break; // The old route came back.
+        }
         let to = entries
             .iter()
             .find(|e| e.id == id)
@@ -1328,17 +1476,23 @@ async fn failover(client_id: i32) {
             .unwrap_or_default();
         log::info!("Failover: {from} is stuck, trying {to}");
         if select(&id, client_id).await.is_ok() {
-            emit(&Event::Notice(
-                Some(client_id),
-                crate::i18n::gettext_f(
-                    "{from} stopped working, so Messenger switched to {to}",
-                    &[("from", &from), ("to", &to)],
-                ),
-            ));
-            return;
+            switched_to = Some(to);
+            break;
         }
+        start_failed |= matches!(id, EntryId::Tor | EntryId::Bridge(_));
     }
-    log::info!("Failover: {from} is stuck and no other connection answered");
+    FAILING_OVER.set(None);
+    match switched_to {
+        Some(to) => emit(&Event::Notice(
+            Some(client_id),
+            crate::i18n::gettext_f(
+                "{from} stopped working, so Messenger switched to {to}",
+                &[("from", &from), ("to", &to)],
+            ),
+        )),
+        None => log::info!("Failover: {from} is stuck and no other connection answered"),
+    }
+    start_failed
 }
 
 // Snapshot for the views
@@ -1807,6 +1961,89 @@ mod tests {
         let from_tor = failover_order(&entries, &EntryId::Tor, &pings, true);
         assert!(!from_tor.contains(&EntryId::Tor));
         assert!(!from_tor.contains(&EntryId::Direct));
+    }
+
+    /// Under Never connect directly, and next to Tor, nothing is pinged.
+    #[test]
+    fn failover_tries_saved_connections_that_could_not_be_measured() {
+        let td = vec![
+            added(1, "192.0.2.1", false, "", socks("", "")),
+            added(2, "192.0.2.2", true, "", socks("", "")),
+            added(3, "192.0.2.3", false, "", socks("", "")),
+        ];
+        let entries = collect_entries(&td, &[]);
+        let mut pings: HashMap<EntryId, Ping> =
+            entries.iter().map(|e| (e.id.clone(), Ping::Blocked)).collect();
+        // Onwards from the route in use, and Tor before the list starts over: two dead
+        // proxies must not take turns forever.
+        assert_eq!(
+            failover_order(&entries, &EntryId::Proxy(2), &pings, true),
+            vec![EntryId::Proxy(3), EntryId::Tor, EntryId::Proxy(1)]
+        );
+        // One that answered goes first.
+        pings.insert(EntryId::Proxy(1), Ping::Ms(80));
+        assert_eq!(
+            failover_order(&entries, &EntryId::Proxy(2), &pings, false),
+            vec![EntryId::Proxy(1), EntryId::Proxy(3)]
+        );
+    }
+
+    /// Tor as the route forbids direct probes from the start, not only once it runs.
+    #[test]
+    fn an_account_on_tor_blocks_direct_probes() {
+        let account_on = |route: EntryId| {
+            let conn = ClientConn { route: Some(route), ..Default::default() };
+            CLIENTS.with(|c| c.borrow_mut().insert(7, conn));
+        };
+        let on_tor = || CLIENTS.with(|c| c.borrow().values().any(|s| s.route == Some(EntryId::Tor)));
+        account_on(EntryId::Direct);
+        assert!(!on_tor());
+        account_on(EntryId::Tor);
+        assert!(direct_probe_blocked());
+        forget_client(7);
+        assert!(!on_tor());
+    }
+
+    /// Each try behind a proxy that answers but forwards nothing passes through both
+    /// connecting states; the wait for failover must not start over with it.
+    #[test]
+    fn a_stuck_account_waits_once_per_route() {
+        let mut account = ClientConn::default();
+        assert_eq!(account.follow(EntryId::Proxy(1)), None);
+        let Some(Some(first)) = account.enter(ConnState::ConnectingToProxy) else {
+            panic!("no check armed");
+        };
+        assert_eq!(account.enter(ConnState::Connecting), Some(None));
+        assert_eq!(account.enter(ConnState::ConnectingToProxy), Some(None));
+        assert_eq!(account.enter(ConnState::ConnectingToProxy), None);
+        assert_eq!(account.follow(EntryId::Proxy(1)), None);
+        assert_eq!(account.generation, first);
+        // Another route gets the whole wait, and so does the next time it gets stuck.
+        let second = account.follow(EntryId::Proxy(2)).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(account.enter(ConnState::Ready), Some(None));
+        assert_ne!(account.generation, second);
+        assert_eq!(account.follow(EntryId::Proxy(1)), None);
+        assert!(matches!(account.enter(ConnState::Connecting), Some(Some(_))));
+    }
+
+    #[test]
+    fn failover_leaves_the_bridge_of_another_online_account_alone() {
+        let conn = |route: EntryId, state: ConnState| ClientConn {
+            route: Some(route),
+            state: Some(state),
+            ..Default::default()
+        };
+        CLIENTS.with(|c| {
+            let mut clients = c.borrow_mut();
+            clients.insert(1, conn(EntryId::Tor, ConnState::Ready));
+            clients.insert(2, conn(EntryId::Proxy(4), ConnState::Connecting));
+        });
+        assert!(bridge_carries_another_account(2));
+        assert!(!bridge_carries_another_account(1));
+        CLIENTS.with(|c| c.borrow_mut().insert(1, conn(EntryId::Tor, ConnState::ConnectingToProxy)));
+        assert!(!bridge_carries_another_account(2));
+        CLIENTS.with(|c| c.borrow_mut().clear());
     }
 
     #[test]

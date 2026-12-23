@@ -459,7 +459,7 @@ impl ChatInfoWindow {
             let result = tdlib::functions::get_basic_group_full_info(basic_group_id, client_id).await;
             match result {
                 Ok(tdlib::enums::BasicGroupFullInfo::BasicGroupFullInfo(full_info)) => {
-                    obj.setup_basic_group_full_info(full_info);
+                    obj.setup_basic_group_full_info(basic_group_id, full_info);
                 }
                 Err(e) => {
                     log::warn!("Failed to get basic group full info: {e:?}");
@@ -468,7 +468,11 @@ impl ChatInfoWindow {
         }));
     }
 
-    pub(super) fn setup_basic_group_full_info(&self, basic_group_full_info: tdlib::types::BasicGroupFullInfo) {
+    pub(super) fn setup_basic_group_full_info(
+        &self,
+        basic_group_id: i64,
+        basic_group_full_info: tdlib::types::BasicGroupFullInfo,
+    ) {
         let imp = self.imp();
         let description = basic_group_full_info.description.clone();
 
@@ -481,7 +485,7 @@ impl ChatInfoWindow {
 
         self.append_group_admin_section(description);
         self.append_group_management_rows(None);
-        self.start_member_browser(MemberSource::BasicGroup(basic_group_full_info.members));
+        self.start_member_browser(MemberSource::BasicGroup(basic_group_id));
         self.update_info_list_visibility();
     }
 
@@ -584,7 +588,7 @@ impl ChatInfoWindow {
             if pager.loading {
                 return;
             }
-            let Some(source) = pager.source.clone() else {
+            let Some(source) = pager.source else {
                 return;
             };
             pager.loading = true;
@@ -595,27 +599,33 @@ impl ChatInfoWindow {
 
         utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] chat, async move {
             let page: Result<Vec<tdlib::types::ChatMember>, String> = match source {
-                MemberSource::BasicGroup(all) => {
+                MemberSource::BasicGroup(basic_group_id) => {
                     let session = chat.session_();
                     let q = query.to_lowercase();
-                    Ok(all
-                        .into_iter()
-                        .filter(|m| {
-                            q.is_empty()
-                                || match &m.member_id {
-                                    tdlib::enums::MessageSender::User(u) => session
-                                        .try_user(u.user_id)
-                                        .is_some_and(|user| {
-                                            strings::user_display_name(&user, true)
-                                                .to_lowercase()
-                                                .contains(&q)
-                                        }),
-                                    _ => false,
+                    let matches = |m: &tdlib::types::ChatMember| {
+                        q.is_empty()
+                            || match &m.member_id {
+                                tdlib::enums::MessageSender::User(u) => {
+                                    session.try_user(u.user_id).is_some_and(|user| {
+                                        strings::user_display_name(&user, true)
+                                            .to_lowercase()
+                                            .contains(&q)
+                                    })
                                 }
+                                _ => false,
+                            }
+                    };
+                    tdlib::functions::get_basic_group_full_info(basic_group_id, client_id)
+                        .await
+                        .map(|tdlib::enums::BasicGroupFullInfo::BasicGroupFullInfo(info)| {
+                            info.members
+                                .into_iter()
+                                .filter(matches)
+                                .skip(offset as usize)
+                                .take(MEMBER_PAGE_SIZE as usize)
+                                .collect()
                         })
-                        .skip(offset as usize)
-                        .take(MEMBER_PAGE_SIZE as usize)
-                        .collect())
+                        .map_err(|e| e.message)
                 }
                 MemberSource::Supergroup(supergroup_id) => {
                     let filter = if query.is_empty() {
@@ -666,7 +676,7 @@ impl ChatInfoWindow {
                     imp.members_more_button.set_visible(offset > 0);
                     obj.imp()
                         .toast_overlay
-                        .add_toast(adw::Toast::new(&message));
+                        .add_toast(utils::toast(&message));
                 }
             }
         }));
@@ -777,6 +787,14 @@ impl ChatInfoWindow {
         self.imp().info_list.append(&row);
     }
 
+    fn start_call(&self, user_id: i64, is_video: bool) {
+        if let Some(chat) = self.chat() {
+            let parent = self.transient_for();
+            ui::CallWindow::start_outgoing(parent.as_ref(), &chat.session_(), user_id, is_video);
+            self.close();
+        }
+    }
+
     pub(super) fn append_call_user_row(&self, user_id: i64) {
         let row = adw::ActionRow::builder()
             .title(gettext("Start Voice Call"))
@@ -785,14 +803,7 @@ impl ChatInfoWindow {
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("call-start-symbolic"));
         row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
-            let Some(chat) = obj.chat() else {
-                return;
-            };
-            let session = chat.session_();
-            let parent = obj.transient_for();
-            let cw = ui::CallWindow::start_outgoing(parent.as_ref(), &session, user_id, false);
-            cw.present();
-            obj.close();
+            obj.start_call(user_id, false);
         }));
         self.imp().info_list.append(&row);
     }
@@ -805,14 +816,7 @@ impl ChatInfoWindow {
             .build();
         row.add_suffix(&gtk::Image::from_icon_name("camera-video-symbolic"));
         row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |_| {
-            let Some(chat) = obj.chat() else {
-                return;
-            };
-            let session = chat.session_();
-            let parent = obj.transient_for();
-            let cw = ui::CallWindow::start_outgoing(parent.as_ref(), &session, user_id, true);
-            cw.present();
-            obj.close();
+            obj.start_call(user_id, true);
         }));
         self.imp().info_list.append(&row);
     }
@@ -840,7 +844,7 @@ impl ChatInfoWindow {
                         }
                     }
                     Err(e) => {
-                        obj.imp().toast_overlay.add_toast(adw::Toast::new(
+                        obj.imp().toast_overlay.add_toast(utils::toast(
                             &gettext_f(
                                 "Could not start secret chat: {error}",
                                 &[("error", &e.message)],
@@ -994,7 +998,7 @@ impl ChatInfoWindow {
         action_row.connect_activated(clone!(#[weak(rename_to = obj)] self, move |action_row| {
             action_row.clipboard().set_text(&copy_val);
 
-            let toast = adw::Toast::new(&gettext("Copied to clipboard"));
+            let toast = utils::toast(&gettext("Copied to clipboard"));
             obj.imp().toast_overlay.add_toast(toast);
         }));
     }
@@ -1108,6 +1112,7 @@ const INVITE_EXPIRY_SECONDS: [i32; 5] = [0, 3600, 86_400, 604_800, 2_592_000];
 use crate::ui::helpers::icon_only_button;
 
 pub(super) fn append_join_request_row(
+    obj: &ChatInfoWindow,
     list: &gtk::ListBox,
     session: &model::ClientStateSession,
     request: tdlib::types::ChatJoinRequest,
@@ -1155,8 +1160,8 @@ pub(super) fn append_join_request_row(
             button.add_css_class("destructive-action");
         }
         button.set_valign(gtk::Align::Center);
-        button.connect_clicked(clone!(#[weak] list, #[weak] toast_overlay, #[weak] row, move |_| {
-                utils::spawn(clone!(#[weak] list, #[weak] toast_overlay, #[weak] row, async move {
+        button.connect_clicked(clone!(#[weak] obj, #[weak] list, #[weak] toast_overlay, #[weak] row, move |_| {
+                utils::spawn(clone!(#[weak] obj, #[weak] list, #[weak] toast_overlay, #[weak] row, async move {
                         match tdlib::functions::process_chat_join_request(
                             chat_id,
                             user_id,
@@ -1167,14 +1172,17 @@ pub(super) fn append_join_request_row(
                         {
                             Ok(()) => {
                                 list.remove(&row);
-                                toast_overlay.add_toast(adw::Toast::new(&if approve {
+                                toast_overlay.add_toast(utils::toast(&if approve {
                                     gettext("Join request approved")
                                 } else {
                                     gettext("Join request declined")
                                 }));
+                                if approve {
+                                    obj.reload_members();
+                                }
                             }
                             Err(e) => {
-                                toast_overlay.add_toast(adw::Toast::new(&gettext_f(
+                                toast_overlay.add_toast(utils::toast(&gettext_f(
                                     "Could not process join request: {error}",
                                     &[("error", &e.message)],
                                 )));
@@ -1198,11 +1206,11 @@ pub(super) fn show_demo_qr_dialog(parent: &gtk::Window, url: &str, _toast_overla
 
 const MEMBER_PAGE_SIZE: i32 = 40;
 
-/// Where the member list comes from: a basic group sends them all with its full info, a
-/// supergroup is paged from the server.
-#[derive(Clone, Debug)]
+/// Where the member list comes from: a basic group sends them all with its full info, which
+/// TDLib keeps up to date; a supergroup is paged from the server.
+#[derive(Clone, Copy, Debug)]
 pub(super) enum MemberSource {
-    BasicGroup(Vec<tdlib::types::ChatMember>),
+    BasicGroup(i64),
     Supergroup(i64),
 }
 

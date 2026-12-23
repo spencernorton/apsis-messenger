@@ -151,13 +151,13 @@ pub(crate) enum EngineEvent {
     LocalGroupJoinPayload {
         audio_source_id: i32,
         payload_json: String,
-        #[allow(dead_code)]
-        local_sdp: String,
     },
     /// Live local camera preview frame for the PiP view.
     LocalVideoFrame(gdk::MemoryTexture),
-    /// The camera preview (not the call) failed and stopped; the camera is free again.
-    PreviewFailed(String),
+    /// The camera failed, in the preview or in the call. The sound goes on without it.
+    CameraFailed(String),
+    /// The screen share failed. The call goes on without it.
+    ScreenShareFailed(String),
     /// Live remote video frame for the main stage.
     RemoteVideoFrame(gdk::MemoryTexture),
     /// Human-readable transport state, e.g. "Connected (DTLS-SRTP)".
@@ -471,6 +471,9 @@ struct RawVideoFrame {
 
 struct RecordingState {
     path: PathBuf,
+    /// What records it. A group call builds such a branch for every speaker, so by the time it
+    /// stops, the newest one can be another.
+    branch: Vec<gst::Element>,
 }
 
 struct Inner {
@@ -487,8 +490,9 @@ struct Inner {
     mic_dsp: Option<gst::Element>,
     mic_opus: gst::Element,
     mic_volume: gst::Element,
-    speaker_sink: Mutex<Option<gst::Element>>,
-    speaker_volume: Mutex<Option<gst::Element>>,
+    /// Volume and sound card output of each remote audio stream; a group call has one stream
+    /// per speaker.
+    speakers: Mutex<Vec<(gst::Element, gst::Element)>>,
     speaker_muted: AtomicBool,
     audio_output_device: Mutex<Option<String>>,
     video_device: Mutex<Option<String>>,
@@ -530,9 +534,8 @@ struct Inner {
     remote_description_set: AtomicBool,
     group_payload_emitted: AtomicBool,
     group_local_sdp: Mutex<Option<String>>,
-    record_valve: Mutex<Option<gst::Element>>,
-    record_tail: Mutex<Vec<gst::Element>>,
-    record_filesink: Mutex<Option<gst::Element>>,
+    /// The newest stream's recording branch, from its valve to its file sink.
+    record_branch: Mutex<Option<Vec<gst::Element>>>,
     recording: Mutex<Option<RecordingState>>,
     /// Recording was asked for before the other person's audio arrived; it
     /// starts with that audio.
@@ -610,18 +613,42 @@ fn sync_all(elements: &[&gst::Element]) {
 /// leaves our offers, as an official client's does: left in, the peer would
 /// keep a channel for it and could pick it over a live one.
 fn remove_sender(inner: &Inner, elements: Vec<gst::Element>) {
-    let transceiver = elements
+    let pad = elements
         .iter()
         .filter_map(|element| element.static_pad("src")?.peer())
-        .find(|pad| pad.parent().is_some_and(|parent| parent == inner.webrtcbin))
-        .and_then(|pad| pad.property::<Option<gst_webrtc::WebRTCRTPTransceiver>>("transceiver"));
+        .find(|pad| pad.parent().is_some_and(|parent| parent == inner.webrtcbin));
     teardown_elements(&inner.pipeline, elements);
-    if let Some(transceiver) = transceiver.filter(|_| inner.mode == EngineMode::P2p) {
+    let Some(pad) = pad else {
+        return;
+    };
+    // webrtcbin offers nothing, the sound neither, while one of its pads has no caps: a camera
+    // that never gave a picture leaves such a pad.
+    let nothing_came = pad.current_caps().is_none();
+    if inner.mode == EngineMode::Group {
+        if nothing_came {
+            inner.webrtcbin.release_request_pad(&pad);
+        }
+        return;
+    }
+    if let Some(transceiver) = pad.property::<Option<gst_webrtc::WebRTCRTPTransceiver>>("transceiver") {
         // webrtcbin asks for a new offer when a direction changes.
         transceiver.set_property(
             "direction",
             gst_webrtc::WebRTCRTPTransceiverDirection::Inactive,
         );
+    }
+    if nothing_came {
+        // Not given back here: webrtcbin keeps the section and would ask for an offer forever.
+        // With any format it is like that of a camera that ran and was stopped.
+        let (encoding, payload) = signaling::VIDEO_RECEIVE_CODECS[0];
+        let caps = gst::Caps::builder("application/x-rtp")
+            .field("media", "video")
+            .field("encoding-name", encoding)
+            .field("clock-rate", 90_000i32)
+            .field("payload", payload)
+            .build();
+        pad.send_event(gst::event::StreamStart::new("call-no-picture"));
+        pad.send_event(gst::event::Caps::new(&caps));
     }
 }
 
@@ -782,13 +809,22 @@ fn make_send_gate(
     let name = format!("{SEND_GATE_PREFIX}{name}");
     // A sender added mid-call opens only once the far end's certificate passed
     // (`open_send_gates` decides that for every gate).
-    gst::ElementFactory::make("valve")
+    let gate = gst::ElementFactory::make("valve")
         .property("drop", !connected || !verified || gate_follows_offers(mode, &name))
         .name(name)
         // Caps still have to reach webrtcbin, or it never starts negotiating.
         .property_from_str("drop-mode", "forward-sticky-events")
         .build()
-        .map_err(|_| "GStreamer element valve is not available".to_string())
+        .map_err(|_| "GStreamer element valve is not available".to_string())?;
+    // A device that fails ends its stream. webrtcbin takes that for the end of the whole call: it
+    // says goodbye for every stream in it, and none can start on this pad again.
+    if let Some(pad) = gate.static_pad("sink") {
+        pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, |_pad, info| match info.event() {
+            Some(event) if event.type_() == gst::EventType::Eos => gst::PadProbeReturn::Drop,
+            _ => gst::PadProbeReturn::Ok,
+        });
+    }
+    Ok(gate)
 }
 
 const SEND_GATE_PREFIX: &str = "call-send-gate-";
@@ -1010,6 +1046,9 @@ fn make_frame_appsink(
     let element = gst::ElementFactory::make("appsink")
         .name(name)
         .property("emit-signals", false)
+        // A sink that waits for its first picture holds up the whole pipeline, and one a failed
+        // camera leaves waiting cannot be taken down: the window would freeze.
+        .property("async", false)
         .property("sync", false)
         .property("max-buffers", 2u32)
         .property("drop", true)
@@ -1367,39 +1406,37 @@ fn configure_webrtc_transceivers(webrtcbin: &gst::Element) {
 
 /// Builds, adds and links the camera sender chain, returning its elements
 /// so the chain can be torn down when the camera is toggled off.
-/// The camera source for `device` (a `/dev/videoN` path, "videotestsrc", or none for the first
-/// capture device), with a label for the logs.
+/// The camera source for `device` (a `/dev/videoN` path, or none for the first capture device),
+/// with a label for the logs. A test picture only for the QA sandbox, which asks for it by name:
+/// nobody without a camera sends one.
 fn camera_source(device: Option<&str>, name: &str) -> Result<(gst::Element, String), String> {
-    let v4l2 = |path: &str| {
-        gst::ElementFactory::make("v4l2src")
-            .name(name)
-            .property("device", path)
-            .build()
-            .map_err(|_| "GStreamer element v4l2src is not available".to_string())
-    };
-    let test = || {
-        gst::ElementFactory::make("videotestsrc")
-            .name(name)
-            .property("is-live", true)
-            .build()
-            .map_err(|_| "no camera device or videotestsrc is available".to_string())
-    };
-    match device {
-        Some("videotestsrc") => Ok((test()?, "videotestsrc".into())),
-        Some(path) if Path::new(path).exists() => Ok((v4l2(path)?, path.to_string())),
+    let (path, label) = match device {
+        Some("videotestsrc") => {
+            let test = make_element("videotestsrc", name)?;
+            test.set_property("is-live", true);
+            return Ok((test, "videotestsrc".into()));
+        }
+        // It opens and then fails without a picture, as one that another program holds.
+        #[cfg(test)]
+        Some("busy") => {
+            let busy = "fakesrc is-live=true name=call-camera-busy ! identity error-after=1 name=call-camera-fails";
+            let bin = gst::parse::bin_from_description_with_name(busy, true, name).unwrap();
+            return Ok((bin.upcast(), "busy".into()));
+        }
+        Some(path) if Path::new(path).exists() => (path.to_string(), path.to_string()),
         configured => {
             if let Some(path) = configured {
                 log::warn!("call camera: configured device {path} is missing, using the first camera");
             }
-            match CallEngine::enumerate_video_devices().into_iter().next() {
-                Some((path, label)) => Ok((v4l2(&path)?, format!("{path} ({label})"))),
-                None => {
-                    log::warn!("call engine: no V4L2 camera device found, falling back to videotestsrc");
-                    Ok((test()?, "videotestsrc (no camera found)".into()))
-                }
-            }
+            let first = CallEngine::enumerate_video_devices().into_iter().next();
+            let (path, label) = first.ok_or("no camera was found")?;
+            let label = format!("{path} ({label})");
+            (path, label)
         }
-    }
+    };
+    let source = make_element("v4l2src", name)?;
+    source.set_property("device", path);
+    Ok((source, label))
 }
 
 /// Turns the RGBA frames an appsink hands over into textures on the GTK main thread and sends
@@ -1480,7 +1517,7 @@ impl CameraPreview {
                     if let Some(pipeline) = weak_pipeline.upgrade() {
                         let _ = pipeline.set_state(gst::State::Null);
                     }
-                    let _ = event_tx.try_send(EngineEvent::PreviewFailed(err.error().to_string()));
+                    let _ = event_tx.try_send(EngineEvent::CameraFailed(err.error().to_string()));
                     return glib::ControlFlow::Break;
                 }
                 glib::ControlFlow::Continue
@@ -1551,6 +1588,11 @@ fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
     let refs: Vec<&gst::Element> = elements.iter().collect();
     let wire_result = (|| -> Result<(), String> {
         add_all(&inner.pipeline, &refs)?;
+        // Opened before it is offered: a camera that cannot be opened stops here, and not the
+        // pipeline with the sound in it.
+        elements[0]
+            .set_state(gst::State::Ready)
+            .map_err(|_| format!("{label} could not be opened"))?;
         link_all(&refs[0..5])?;
         link_all(&[&elements[4], &elements[5], &elements[6], &elements[7], &elements[8]])?;
         let mut enc_refs: Vec<&gst::Element> = vec![&tee];
@@ -2021,7 +2063,6 @@ fn build_remote_audio(inner: &Arc<Inner>, pad: &gst::Pad) -> Result<(), String> 
     let convert = make_element("audioconvert", &format!("call-remote-audio-convert-{seq}"))?;
     let resample = make_element("audioresample", &format!("call-remote-audio-resample-{seq}"))?;
     let volume = make_element("volume", &format!("call-speaker-volume-{seq}"))?;
-    volume.set_property("mute", inner.speaker_muted.load(Ordering::Relaxed));
     let tee = gst::ElementFactory::make("tee")
         .name(format!("call-remote-audio-tee-{seq}"))
         .property("allow-not-linked", true)
@@ -2062,10 +2103,21 @@ fn build_remote_audio(inner: &Arc<Inner>, pad: &gst::Pad) -> Result<(), String> 
     }
     pre_tee.push(tee.clone());
 
-    *inner
-        .speaker_sink
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(sink.clone());
+    {
+        let mut speakers = inner.speakers.lock().unwrap_or_else(|p| p.into_inner());
+        volume.set_property("mute", inner.speaker_muted.load(Ordering::Relaxed));
+        // The output may have been changed while this sink was made; the next change finds it
+        // in the list.
+        let current = inner
+            .audio_output_device
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if current != output_device && sink.find_property("device").is_some() {
+            sink.set_property("device", non_empty(&current).as_deref());
+        }
+        speakers.push((volume, sink.clone()));
+    }
     // The echo canceller's reference is taken from the tee on a branch of its
     // own (link_aec_reference), never from this one.
     let play_branch: Vec<gst::Element> = vec![play_queue, sink.clone()];
@@ -2103,27 +2155,11 @@ fn build_remote_audio(inner: &Arc<Inner>, pad: &gst::Pad) -> Result<(), String> 
     all_elements.extend(pre_tee.iter().cloned());
     all_elements.extend(play_branch.iter().cloned());
     if let Some(ref branch) = record_branch {
-        *inner
-            .record_valve
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(branch[0].clone());
-        *inner
-            .record_tail
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = vec![
-            // The queue and the converter carry the end-of-stream mark of the
-            // last recording until they are reset with the rest.
-            branch[1].clone(),
-            branch[2].clone(),
-            branch[3].clone(),
-            branch[4].clone(),
-            branch[5].clone(),
-        ];
-        *inner
-            .record_filesink
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(branch[5].clone());
         all_elements.extend(branch.iter().cloned());
+        *inner
+            .record_branch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(branch.clone());
     }
 
     let refs: Vec<&gst::Element> = all_elements.iter().collect();
@@ -2141,11 +2177,6 @@ fn build_remote_audio(inner: &Arc<Inner>, pad: &gst::Pad) -> Result<(), String> 
         branch_refs.extend(branch.iter());
         link_all(&branch_refs)?;
     }
-
-    *inner
-        .speaker_volume
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(volume);
 
     sync_all(&refs);
     // Losing the reference costs echo cancelling, never the call's audio.
@@ -2273,7 +2304,6 @@ fn on_local_description_set(inner: &Arc<Inner>, sdp_text: String) {
                     inner.send(EngineEvent::LocalGroupJoinPayload {
                         audio_source_id,
                         payload_json,
-                        local_sdp: sdp_text,
                     });
                 }
                 Err(error) => {
@@ -2750,8 +2780,7 @@ impl CallEngine {
             mic_dsp: mic_dsp.clone(),
             mic_opus: mic_encoder.clone(),
             mic_volume: mic_volume.clone(),
-            speaker_sink: Mutex::new(None),
-            speaker_volume: Mutex::new(None),
+            speakers: Mutex::new(Vec::new()),
             speaker_muted: AtomicBool::new(false),
             audio_output_device: Mutex::new(audio_output_device.clone()),
             video_device: Mutex::new(video_device.clone()),
@@ -2782,9 +2811,7 @@ impl CallEngine {
             remote_description_set: AtomicBool::new(false),
             group_payload_emitted: AtomicBool::new(false),
             group_local_sdp: Mutex::new(None),
-            record_valve: Mutex::new(None),
-            record_tail: Mutex::new(Vec::new()),
-            record_filesink: Mutex::new(None),
+            record_branch: Mutex::new(None),
             recording: Mutex::new(None),
             record_armed: AtomicBool::new(false),
             record_op: Mutex::new(()),
@@ -2859,7 +2886,8 @@ impl CallEngine {
         // offer already carries a video section.
         if with_video {
             if let Err(error) = engine.set_camera_enabled(true) {
-                inner.send_error(format!("camera unavailable, continuing audio-only: {error}"));
+                log::warn!("call engine: camera unavailable, continuing audio-only: {error}");
+                inner.send(EngineEvent::CameraFailed(error));
             }
         }
 
@@ -3035,6 +3063,25 @@ fn watch_bus(inner: &Arc<Inner>) {
         };
         use gst::MessageView;
         match message.view() {
+            MessageView::Error(error)
+                if message.src().is_some_and(|src| src.name().starts_with("call-camera")) =>
+            {
+                log::warn!("call camera: {} ({:?})", error.error(), error.debug());
+                // Not for what a camera says while it is switched off.
+                if bus_inner.camera_enabled.load(Ordering::SeqCst) {
+                    bus_inner.send(EngineEvent::CameraFailed(error.error().to_string()));
+                }
+                glib::ControlFlow::Continue
+            }
+            MessageView::Error(error)
+                if message.src().is_some_and(|src| src.name().starts_with("call-screen")) =>
+            {
+                log::warn!("call screen share: {} ({:?})", error.error(), error.debug());
+                if bus_inner.screen_enabled.load(Ordering::SeqCst) {
+                    bus_inner.send(EngineEvent::ScreenShareFailed(error.error().to_string()));
+                }
+                glib::ControlFlow::Continue
+            }
             MessageView::Error(error) if errors_reported >= 8 => {
                 log::debug!("call engine: further pipeline error: {}", error.error());
                 glib::ControlFlow::Continue
@@ -3110,12 +3157,12 @@ impl CallEngine {
 
     pub(crate) fn set_speaker_muted(&self, muted: bool) {
         self.inner.speaker_muted.store(muted, Ordering::Relaxed);
-        if let Some(volume) = self
+        for (volume, _) in self
             .inner
-            .speaker_volume
+            .speakers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
+            .iter()
         {
             volume.set_property("mute", muted);
         }
@@ -3163,21 +3210,16 @@ impl CallEngine {
             .audio_output_device
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = output.clone();
-        let sink_opt = self
-            .inner
-            .speaker_sink
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(sink) = sink_opt {
-            if sink.find_property("device").is_some() {
-                std::thread::spawn(move || {
+        let speakers = self.inner.speakers.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        std::thread::spawn(move || {
+            for (_, sink) in speakers {
+                if sink.find_property("device").is_some() {
                     let _ = sink.set_state(gst::State::Ready);
                     sink.set_property("device", output.as_deref());
                     let _ = sink.sync_state_with_parent();
-                });
+                }
             }
-        }
+        });
         *self
             .inner
             .video_device
@@ -3426,15 +3468,6 @@ impl CallEngine {
             .emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
     }
 
-    /// The local offer SDP most recently set on `webrtcbin` in group mode.
-    pub(crate) fn local_sdp(&self) -> Option<String> {
-        self.inner
-            .group_local_sdp
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
     /// Starts or stops recording the other person's call audio to a private
     /// `0600` Ogg/Opus file (the local microphone is not mixed in). Returns
     /// the file's path when it starts and when it is finished. Asked before
@@ -3453,8 +3486,9 @@ impl CallEngine {
             let Some(state) = state else {
                 return Ok(None);
             };
-            finish_recording(inner, || {});
-            return Ok(Some(state.path.to_string_lossy().into_owned()));
+            let path = state.path.to_string_lossy().into_owned();
+            finish_recording(inner, state, || {});
+            return Ok(Some(path));
         }
         Ok(start_recording(inner)?.map(|path| path.to_string_lossy().into_owned()))
     }
@@ -3567,9 +3601,9 @@ impl CallEngine {
         let stop_pipeline = move || {
             let _ = pipeline.set_state(gst::State::Null);
         };
-        if recording.is_some() {
+        if let Some(recording) = recording {
             // The pipeline keeps running until the recording's end is in its file.
-            finish_recording(&self.inner, stop_pipeline);
+            finish_recording(&self.inner, recording, stop_pipeline);
         } else {
             let finishing = self.inner.record_finishing.clone();
             std::thread::spawn(move || {
@@ -3613,17 +3647,12 @@ fn start_recording(inner: &Arc<Inner>) -> Result<Option<PathBuf>, String> {
     {
         return Ok(Some(state.path.clone()));
     }
-    let valve = inner
-        .record_valve
+    let branch = inner
+        .record_branch
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
-    let filesink = inner
-        .record_filesink
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let (Some(valve), Some(filesink)) = (valve, filesink) else {
+    let Some(branch) = branch else {
         // Never a fallback that records whatever the sound card plays.
         inner.record_armed.store(true, Ordering::Release);
         return Ok(None);
@@ -3631,51 +3660,51 @@ fn start_recording(inner: &Arc<Inner>) -> Result<Option<PathBuf>, String> {
     if inner.record_finishing.load(Ordering::Acquire) {
         return Err("The previous recording is still being saved".to_string());
     }
-    let tail = inner
-        .record_tail
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
     let path = new_recording_path()?;
+    // The queue and the converter carry the end-of-stream mark of the last recording until
+    // they are reset with the rest.
+    let [valve, tail @ .., filesink] = branch.as_slice() else {
+        return Err("recording is not available".to_string());
+    };
     valve.set_property("drop", true);
+    set_recording_file(filesink, &path.to_string_lossy());
     for elem in tail.iter().rev() {
         let _ = elem.set_state(gst::State::Null);
     }
-    filesink.set_property("location", path.to_string_lossy().as_ref());
-    for elem in &tail {
+    for elem in tail.iter().chain([filesink]) {
         let _ = elem.sync_state_with_parent();
     }
     valve.set_property("drop", false);
     *inner
         .recording
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(RecordingState { path: path.clone() });
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some(RecordingState { path: path.clone(), branch });
     Ok(Some(path))
+}
+
+/// Points a recording's file sink at `location`. Its state is locked meanwhile: the pipeline
+/// starts it again when, say, a camera joins, and a file sink empties its file when it starts.
+fn set_recording_file(filesink: &gst::Element, location: &str) {
+    filesink.set_locked_state(true);
+    let _ = filesink.set_state(gst::State::Null);
+    filesink.set_property("location", location);
+    filesink.set_locked_state(false);
 }
 
 /// How long the end of a recording may take to reach its file.
 const RECORDING_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Ends the recording stream, waits (off the main thread) until the file has
-/// seen the end of it, then releases the tail elements.
-fn finish_recording(inner: &Arc<Inner>, then: impl FnOnce() + Send + 'static) {
-    let valve = inner
-        .record_valve
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let filesink = inner
-        .record_filesink
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    let tail = inner
-        .record_tail
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+/// seen the end of it, then releases the elements behind the valve.
+fn finish_recording(
+    inner: &Arc<Inner>,
+    recording: RecordingState,
+    then: impl FnOnce() + Send + 'static,
+) {
+    let branch = recording.branch;
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let sink_pad = filesink.as_ref().and_then(|sink| sink.static_pad("sink"));
+    let sink_pad = branch.last().and_then(|filesink| filesink.static_pad("sink"));
     if let Some(sink_pad) = sink_pad.clone() {
         let done_tx = Mutex::new(done_tx);
         sink_pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_pad, info| {
@@ -3690,7 +3719,7 @@ fn finish_recording(inner: &Arc<Inner>, then: impl FnOnce() + Send + 'static) {
             gst::PadProbeReturn::Ok
         });
     }
-    if let Some(valve) = valve {
+    if let Some(valve) = branch.first() {
         valve.set_property("drop", true);
         if let Some(peer_sink) = valve.static_pad("src").and_then(|pad| pad.peer()) {
             let _ = peer_sink.send_event(gst::event::Eos::new());
@@ -3708,8 +3737,11 @@ fn finish_recording(inner: &Arc<Inner>, then: impl FnOnce() + Send + 'static) {
             // the sink earlier aborts that last write and loses the recording.
             let _complete = pad.stream_lock();
         }
-        for elem in tail.iter().rev() {
-            let _ = elem.set_state(gst::State::Null);
+        if let [_valve, tail @ .., filesink] = branch.as_slice() {
+            set_recording_file(filesink, "/dev/null");
+            for elem in tail.iter().rev() {
+                let _ = elem.set_state(gst::State::Null);
+            }
         }
         finishing.store(false, Ordering::Release);
         then();
@@ -4123,6 +4155,257 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(std::fs::read(&first).unwrap(), b"earlier call");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// In a group call every speaker is a stream of their own. The buttons have to reach all of
+    /// them, and a finished recording has to outlive the streams that join later.
+    #[test]
+    fn buttons_reach_every_speaker_and_a_recording_stays() {
+        gst::init().expect("gstreamer init");
+        if ["webrtcbin", "rtpopuspay", "opusenc", "oggmux"]
+            .iter()
+            .any(|name| gst::ElementFactory::find(name).is_none())
+        {
+            eprintln!("skipped: this machine has no GStreamer call plugins");
+            return;
+        }
+        let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let config = GroupCallConfig {
+                    with_video: false,
+                    audio_input_device: Some("audiotestsrc".to_string()),
+                    audio_output_device: Some("fakesink".to_string()),
+                    video_device: None,
+                    dsp: AudioDspConfig::default(),
+                };
+                let engine =
+                    CallEngine::start_group(config, async_channel::unbounded().0).unwrap();
+                let inner = &engine.inner;
+                let play = |chain: &[(&str, &str)], sink: Option<gst::Element>| {
+                    let elements: Vec<_> = chain
+                        .iter()
+                        .map(|(factory, name)| make_element(factory, name).unwrap())
+                        .chain(sink)
+                        .collect();
+                    elements[0].set_property("is-live", true);
+                    let refs: Vec<_> = elements.iter().collect();
+                    add_all(&inner.pipeline, &refs).unwrap();
+                    link_all(&refs).unwrap();
+                    (refs.last().unwrap().static_pad("src"), elements)
+                };
+                let speak = |names: [&str; 3]| {
+                    let chain =
+                        [("audiotestsrc", names[0]), ("opusenc", names[1]), ("rtpopuspay", names[2])];
+                    let (pad, elements) = play(&chain, None);
+                    build_remote_audio(inner, &pad.unwrap()).unwrap();
+                    sync_all(&elements.iter().collect::<Vec<_>>());
+                };
+
+                speak(["a1", "a2", "a3"]);
+                pause(200);
+                let path = engine.toggle_recording(true).unwrap().expect("someone speaks");
+                pause(700);
+                speak(["b1", "b2", "b3"]);
+                pause(200);
+                engine.toggle_recording(false).unwrap();
+                while inner.record_finishing.load(Ordering::Acquire) {
+                    pause(20);
+                }
+                for seq in 0..2 {
+                    let valve = inner.pipeline.by_name(&format!("call-record-valve-{seq}"));
+                    assert!(valve.unwrap().property::<bool>("drop"), "speaker {seq} is recorded on");
+                }
+                let saved = std::fs::metadata(&path).unwrap().len();
+                assert!(saved > 1000, "{saved} bytes");
+
+                let camera = make_frame_appsink("c3", false, inner.raw_frame_tx.clone()).unwrap();
+                let chain = [("videotestsrc", "c1"), ("videoconvert", "c2")];
+                let (_, elements) = play(&chain, Some(camera));
+                sync_all(&elements.iter().collect::<Vec<_>>());
+                pause(700);
+                let kept = std::fs::metadata(&path).unwrap().len();
+                let _ = std::fs::remove_file(&path);
+                assert_eq!(kept, saved, "a camera that joined emptied the recording");
+
+                engine.set_speaker_muted(true);
+                speak(["d1", "d2", "d3"]);
+                for seq in 0..3 {
+                    let volume = inner.pipeline.by_name(&format!("call-speaker-volume-{seq}"));
+                    assert!(volume.unwrap().property::<bool>("mute"), "speaker {seq} is still heard");
+                }
+                engine.stop();
+            })
+            .unwrap();
+    }
+
+    /// A camera another program holds, or that is gone, must not take the sound with it, and the
+    /// window has to hear of it.
+    #[test]
+    fn a_camera_that_cannot_be_opened_leaves_the_sound_on() {
+        gst::init().expect("gstreamer init");
+        if ["webrtcbin", "rtpopuspay", "opusenc", "v4l2src"]
+            .iter()
+            .any(|name| gst::ElementFactory::find(name).is_none())
+        {
+            eprintln!("skipped: this machine has no GStreamer call plugins");
+            return;
+        }
+        glib::MainContext::new()
+            .with_thread_default(|| {
+                let (events, heard) = async_channel::unbounded();
+                let config = GroupCallConfig {
+                    with_video: true,
+                    audio_input_device: Some("audiotestsrc".to_string()),
+                    audio_output_device: Some("fakesink".to_string()),
+                    // It exists, and is no camera.
+                    video_device: Some("/dev/null".to_string()),
+                    dsp: AudioDspConfig::default(),
+                };
+                let engine = CallEngine::start_group(config, events).expect("the sound goes on");
+                let told = std::iter::from_fn(|| heard.try_recv().ok())
+                    .any(|event| matches!(event, EngineEvent::CameraFailed(_)));
+                assert!(told, "the window does not know that the camera is off");
+                assert!(!engine.inner.camera_enabled.load(Ordering::SeqCst));
+
+                // The same for a screen share that the desktop takes away.
+                engine.inner.screen_enabled.store(true, Ordering::SeqCst);
+                let share = make_element("fakesrc", "call-screen").unwrap();
+                let error = gst::message::Error::builder(gst::ResourceError::Read, "gone");
+                let bus = engine.inner.pipeline.bus().unwrap();
+                bus.post(error.src(&share).build()).unwrap();
+                while glib::MainContext::ref_thread_default().iteration(false) {}
+                let told = std::iter::from_fn(|| heard.try_recv().ok())
+                    .any(|event| matches!(event, EngineEvent::ScreenShareFailed(_)));
+                assert!(told, "the window does not know that the screen share is off");
+                engine.stop();
+            })
+            .unwrap();
+    }
+
+    /// A camera that another program holds opens and then fails without a picture. The call may
+    /// not wait for that picture, and the window not freeze when the camera is switched off.
+    #[test]
+    fn a_camera_without_a_picture_does_not_hold_up_the_call() {
+        use std::time::{Duration, Instant};
+
+        gst::init().expect("gstreamer init");
+        if ["webrtcbin", "rtpopuspay", "opusenc", "vp8enc", "fakesrc", "nicesrc"]
+            .iter()
+            .any(|name| gst::ElementFactory::find(name).is_none())
+        {
+            eprintln!("skipped: this machine has no GStreamer call plugins");
+            return;
+        }
+        let name = |name: &str| Some(name.to_string());
+        let start = move |group: bool, events| {
+            let (audio_input_device, audio_output_device) = (name("audiotestsrc"), name("fakesink"));
+            let (video_device, dsp) = (name("busy"), AudioDspConfig::default());
+            if group {
+                return CallEngine::start_group(
+                    GroupCallConfig {
+                        with_video: true,
+                        audio_input_device,
+                        audio_output_device,
+                        video_device,
+                        dsp,
+                    },
+                    events,
+                );
+            }
+            CallEngine::start_p2p(
+                P2pCallConfig {
+                    servers: vec![],
+                    is_outgoing: true,
+                    with_video: true,
+                    audio_input_device,
+                    audio_output_device,
+                    video_device,
+                    dsp,
+                    prefer_hw_h264: false,
+                    impairment: None,
+                    route: Default::default(),
+                    allow_p2p: true,
+                },
+                events,
+            )
+        };
+        let (done, finished) = std::sync::mpsc::channel();
+        for group in [true, false] {
+            let done = done.clone();
+            // A frozen call must fail the test, not hold it.
+            std::thread::spawn(move || {
+                let context = glib::MainContext::new();
+                context
+                    .with_thread_default(|| {
+                        let (events, heard) = async_channel::unbounded();
+                        let engine = start(group, events).expect("the call starts");
+                        let until = Instant::now() + Duration::from_secs(10);
+                        let (mut failed, mut offered) = (false, false);
+                        while !(failed && offered) && Instant::now() < until {
+                            context.iteration(false);
+                            match heard.try_recv() {
+                                Ok(EngineEvent::CameraFailed(_)) => {
+                                    failed = true;
+                                    engine.set_camera_enabled(false).unwrap();
+                                }
+                                Ok(
+                                    EngineEvent::LocalGroupJoinPayload { .. }
+                                    | EngineEvent::LocalSignaling(_),
+                                ) => offered = true,
+                                Ok(_) => {}
+                                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                            }
+                        }
+                        engine.stop();
+                        let _ = done.send((group, failed, offered));
+                    })
+                    .unwrap();
+            });
+        }
+        for _ in 0..2 {
+            let (group, failed, offered) = finished
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the call hangs");
+            assert!(failed, "group={group}: the window does not know that the camera failed");
+            assert!(offered, "group={group}: the call never makes its offer");
+        }
+    }
+
+    /// webrtcbin takes the end of one stream for the end of the call.
+    #[test]
+    fn the_end_of_a_camera_does_not_reach_the_call() {
+        gst::init().expect("gstreamer init");
+        let Ok(webrtcbin) = make_element("webrtcbin", "webrtc") else {
+            eprintln!("skipped: this machine has no GStreamer call plugins");
+            return;
+        };
+        let gate = make_send_gate(&webrtcbin, EngineMode::P2p, "camera", true).unwrap();
+        let passed = Arc::new(Mutex::new(Vec::new()));
+        let seen = passed.clone();
+        gate.static_pad("src").unwrap().add_probe(
+            gst::PadProbeType::EVENT_DOWNSTREAM,
+            move |_pad, info| {
+                seen.lock().unwrap().extend(info.event().map(|event| event.type_()));
+                gst::PadProbeReturn::Ok
+            },
+        );
+        gate.set_state(gst::State::Playing).unwrap();
+        let sink = gate.static_pad("sink").unwrap();
+        sink.send_event(gst::event::StreamStart::new("camera"));
+        sink.send_event(gst::event::Caps::new(&gst::Caps::new_empty_simple("application/x-rtp")));
+        sink.send_event(gst::event::Eos::new());
+        gate.set_state(gst::State::Null).unwrap();
+        let passed = passed.lock().unwrap();
+        assert_eq!(*passed, [gst::EventType::StreamStart, gst::EventType::Caps]);
+    }
+
+    #[test]
+    fn no_camera_is_not_a_test_picture() {
+        gst::init().expect("gstreamer init");
+        if let Ok((source, _)) = camera_source(Some("/dev/no-such-camera"), "camera") {
+            assert_eq!(source.factory().unwrap().name(), "v4l2src");
+        }
     }
 
     #[test]

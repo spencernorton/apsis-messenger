@@ -79,7 +79,7 @@ const FORUM_TOPICS_LAYOUT_OPTIONS: &[(&str, &str)] =
 
 const WALLPAPER_MODE_OPTIONS: &[(&str, &str)] = &[
     ("norvi-opaque", "Norvi Opaque"),
-    ("telegram-gradient", "Telegram Animated"),
+    ("telegram-gradient", "Telegram Gradient"),
     ("custom-image", "Custom Image"),
     ("custom-gradient", "Custom Gradient"),
     ("solid-color", "Solid Color"),
@@ -134,8 +134,6 @@ mod imp {
         #[template_child]
         pub(super) max_video_mb_spin: TemplateChild<gtk::SpinButton>,
         #[template_child]
-        pub(super) max_file_mb_spin: TemplateChild<gtk::SpinButton>,
-        #[template_child]
         pub(super) storage_chats_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub(super) asr_url_row: TemplateChild<adw::EntryRow>,
@@ -171,8 +169,6 @@ mod imp {
         pub(super) folders_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub(super) send_ctrl_enter_row: TemplateChild<adw::SwitchRow>,
-        #[template_child]
-        pub(super) notification_sound_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub(super) call_audio_input_row: TemplateChild<adw::EntryRow>,
         #[template_child]
@@ -293,27 +289,15 @@ mod imp {
                     || {},
                 );
             });
-            klass.install_action_async(
-                "preferences.preset-low",
-                None,
-                |widget, _, _| async move {
-                    widget.apply_auto_download_preset("low").await;
-                },
-            );
-            klass.install_action_async(
-                "preferences.preset-medium",
-                None,
-                |widget, _, _| async move {
-                    widget.apply_auto_download_preset("medium").await;
-                },
-            );
-            klass.install_action_async(
-                "preferences.preset-high",
-                None,
-                |widget, _, _| async move {
-                    widget.apply_auto_download_preset("high").await;
-                },
-            );
+            klass.install_action("preferences.preset-low", None, |widget, _, _| {
+                widget.apply_auto_download_preset("low", 2, 5);
+            });
+            klass.install_action("preferences.preset-medium", None, |widget, _, _| {
+                widget.apply_auto_download_preset("medium", 10, 50);
+            });
+            klass.install_action("preferences.preset-high", None, |widget, _, _| {
+                widget.apply_auto_download_preset("high", 20, 100);
+            });
             klass.install_action("preferences.set-passcode", None, move |widget, _, _| {
                 widget.show_set_passcode_dialog();
             });
@@ -449,7 +433,6 @@ mod imp {
                     obj.load_profile_fields().await;
                     obj.refresh_privacy_rules().await;
                     obj.refresh_active_sessions().await;
-                    obj.refresh_notification_sounds().await;
                 }));
             }
         }
@@ -625,7 +608,7 @@ impl PreferencesWindow {
                     if sw.is_active() {
                         let _ = s.set_string("chat-background-mode", "norvi-opaque");
                     } else if current == "norvi-opaque" {
-                        // Only fall back to the animated gradient when
+                        // Only fall back to Telegram's gradient when
                         // leaving opaque mode; never clobber a custom
                         // wallpaper mode chosen on the Appearance page.
                         let _ = s.set_string("chat-background-mode", "telegram-gradient");
@@ -643,27 +626,18 @@ impl PreferencesWindow {
             ("auto-lock-minutes", &*imp.auto_lock_spin),
             ("auto-download-max-photo-mb", &*imp.max_photo_mb_spin),
             ("auto-download-max-video-mb", &*imp.max_video_mb_spin),
-            ("auto-download-max-file-mb", &*imp.max_file_mb_spin),
         ] {
             if utils::has_setting_key(&settings, key) {
                 spin.set_value(settings.int(key) as f64);
                 let key_owned = key.to_string();
-                spin.connect_value_changed(clone!(#[weak(rename_to = obj)] self, move |sp| {
+                spin.connect_value_changed(move |sp| {
                     let s = gio::Settings::new(config::APP_ID);
                     let _ = s.set_int(&key_owned, sp.value_as_int());
-                    if key_owned.starts_with("auto-download-") {
-                        obj.sync_tdlib_auto_download();
-                    }
-                }));
+                });
             } else {
                 spin.set_sensitive(false);
             }
         }
-
-        imp.auto_download_switch
-            .connect_active_notify(clone!(#[weak(rename_to = obj)] self, move |_| {
-                obj.sync_tdlib_auto_download();
-            }));
 
         if utils::has_setting_key(&settings, "translate-language") {
             imp.translate_lang_row
@@ -674,7 +648,7 @@ impl PreferencesWindow {
                     let code = if code.is_empty() { "en".to_string() } else { code };
                     let s = gio::Settings::new(config::APP_ID);
                     let _ = s.set_string("translate-language", &code);
-                    obj.add_toast(adw::Toast::new(&gettext_f(
+                    obj.add_toast(utils::toast(&gettext_f(
                         "Translation language set to {lang}",
                         &[("lang", &code)],
                     )));
@@ -696,7 +670,7 @@ impl PreferencesWindow {
                     };
                     let s = gio::Settings::new(config::APP_ID);
                     let _ = s.set_string("local-asr-url", &url);
-                    obj.add_toast(adw::Toast::new(&gettext("Saved Local ASR endpoint")));
+                    obj.add_toast(utils::toast(&gettext("Saved Local ASR endpoint")));
                 }));
         } else {
             imp.asr_url_row
@@ -712,7 +686,7 @@ impl PreferencesWindow {
                     let lang = row.text().trim().to_ascii_lowercase();
                     let s = gio::Settings::new(config::APP_ID);
                     let _ = s.set_string("local-asr-language", &lang);
-                    obj.add_toast(adw::Toast::new(&gettext("Saved Speech language preference")));
+                    obj.add_toast(utils::toast(&gettext("Saved Speech language preference")));
                 }));
         } else {
             imp.asr_lang_row.set_sensitive(false);
@@ -731,8 +705,8 @@ impl PreferencesWindow {
                 let Some(cid) = obj.client_id() else { return; };
                 utils::spawn(clone!(#[weak] obj, async move {
                     match tdlib::functions::set_bio(bio, cid).await {
-                        Ok(_) => obj.add_toast(adw::Toast::new(&gettext("Updated bio"))),
-                        Err(e) => obj.add_toast(adw::Toast::new(&e.message)),
+                        Ok(_) => obj.add_toast(utils::toast(&gettext("Updated bio"))),
+                        Err(e) => obj.add_toast(utils::toast(&e.message)),
                     }
                 }));
             }));
@@ -756,7 +730,7 @@ impl PreferencesWindow {
                     let res = gio::spawn_blocking(move || set_autostart_enabled(active)).await;
                     if !matches!(res, Ok(Ok(()))) {
                         log::warn!("Failed to update autostart desktop entry: {res:?}");
-                        obj.add_toast(adw::Toast::new(&gettext("Failed to update login autostart")));
+                        obj.add_toast(utils::toast(&gettext("Failed to update login autostart")));
                     }
                 }));
             }));
@@ -896,7 +870,7 @@ impl PreferencesWindow {
                 let value = row.text().trim().to_string();
                 let s = gio::Settings::new(config::APP_ID);
                 let _ = s.set_string(key, &value);
-                obj.add_toast(adw::Toast::new(&gettext(toast_text)));
+                obj.add_toast(utils::toast(&gettext(toast_text)));
             }));
         } else {
             row.set_sensitive(false);
@@ -1006,11 +980,6 @@ impl PreferencesWindow {
             "Saved camera device",
         );
 
-        // Placeholder model until saved sounds load asynchronously.
-        imp.notification_sound_row
-            .set_model(Some(&gtk::StringList::new(&[gettext("Default").as_str()])));
-        imp.notification_sound_row.set_selected(0);
-
         // One-click accent swatch pills.
         for &(value, hex, label) in ACCENT_SWATCHES {
             let button = gtk::Button::builder()
@@ -1053,7 +1022,7 @@ impl PreferencesWindow {
                 }
                 obj.sync_wallpaper_mode_combo();
                 obj.sync_opaque_canvas_switch();
-                obj.add_toast(adw::Toast::new(&gettext_f(
+                obj.add_toast(utils::toast(&gettext_f(
                     "Applied {name} gradient wallpaper",
                     &[("name", &gettext(label))],
                 )));
@@ -1368,7 +1337,7 @@ impl PreferencesWindow {
         self.sync_wallpaper_mode_combo();
         self.sync_opaque_canvas_switch();
         self.sync_wallpaper_path_row();
-        self.add_toast(adw::Toast::new(&gettext("Applied custom wallpaper image")));
+        self.add_toast(utils::toast(&gettext("Applied custom wallpaper image")));
     }
 
     pub(super) async fn export_theme(&self) {
@@ -1393,8 +1362,8 @@ impl PreferencesWindow {
             .await
             .unwrap_or_else(|_| Err("Background write task failed".to_string()));
         match res {
-            Ok(()) => self.add_toast(adw::Toast::new(&gettext("Exported theme JSON (0600)"))),
-            Err(e) => self.add_toast(adw::Toast::new(&gettext_f(
+            Ok(()) => self.add_toast(utils::toast(&gettext("Exported theme JSON (0600)"))),
+            Err(e) => self.add_toast(utils::toast(&gettext_f(
                 "Failed to export theme: {error}",
                 &[("error", &e)],
             ))),
@@ -1431,7 +1400,7 @@ impl PreferencesWindow {
         {
             Ok(text) => text,
             Err(e) => {
-                self.add_toast(adw::Toast::new(&gettext_f(
+                self.add_toast(utils::toast(&gettext_f(
                     "Failed to read theme file: {error}",
                     &[("error", &e.to_string())],
                 )));
@@ -1443,9 +1412,9 @@ impl PreferencesWindow {
             Ok(summary) => {
                 self.apply_color_scheme_from_settings();
                 self.refresh_theme_controls();
-                self.add_toast(adw::Toast::new(&summary));
+                self.add_toast(utils::toast(&summary));
             }
-            Err(e) => self.add_toast(adw::Toast::new(&gettext_f(
+            Err(e) => self.add_toast(utils::toast(&gettext_f(
                 "Theme import failed: {error}",
                 &[("error", &e)],
             ))),
@@ -1456,53 +1425,13 @@ impl PreferencesWindow {
         crate::theme::reset_theme_to_defaults();
         self.apply_color_scheme_from_settings();
         self.refresh_theme_controls();
-        self.add_toast(adw::Toast::new(&gettext("Theme reset to defaults")));
-    }
-
-    // --- Saved Telegram notification sounds ---
-    pub(super) async fn refresh_notification_sounds(&self) {
-        let mut labels: Vec<String> = vec![gettext("Default")];
-        let mut ids: Vec<String> = vec!["0".to_string()];
-
-        if let Some(cid) = self.client_id() {
-            if let Ok(tdlib::enums::NotificationSounds::NotificationSounds(data)) =
-                tdlib::functions::get_saved_notification_sounds(cid).await
-            {
-                for sound in data.notification_sounds {
-                    let label = if sound.title.trim().is_empty() {
-                        format!("Sound {}", sound.id)
-                    } else {
-                        sound.title.clone()
-                    };
-                    labels.push(label);
-                    ids.push(sound.id.to_string());
-                }
-            }
-        }
-
-        let row = &*self.imp().notification_sound_row;
-        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        row.set_model(Some(&gtk::StringList::new(&label_refs)));
-
-        let current = utils::setting_string("notification-sound-id", "0");
-        let selected = ids.iter().position(|id| id == &current).unwrap_or(0) as u32;
-        row.set_selected(selected);
-
-        let ids = Rc::new(ids);
-        row.connect_selected_notify(clone!(#[strong] ids, move |row| {
-            if let Some(id) = ids.get(row.selected() as usize) {
-                let s = gio::Settings::new(config::APP_ID);
-                if utils::has_setting_key(&s, "notification-sound-id") {
-                    let _ = s.set_string("notification-sound-id", id);
-                }
-            }
-        }));
+        self.add_toast(utils::toast(&gettext("Theme reset to defaults")));
     }
 
     // --- Telegram cloud wallpaper browser (TDLib getBackgrounds) ---
     pub(super) fn show_cloud_wallpaper_picker(&self) {
         let Some(cid) = self.client_id() else {
-            self.add_toast(adw::Toast::new(&gettext(
+            self.add_toast(utils::toast(&gettext(
                 "Sign in to browse Telegram cloud wallpapers",
             )));
             return;
@@ -1670,7 +1599,7 @@ impl PreferencesWindow {
                         }
                         dialog.close();
                         obj.refresh_theme_controls();
-                        obj.add_toast(adw::Toast::new(&gettext("Applied Telegram wallpaper")));
+                        obj.add_toast(utils::toast(&gettext("Applied Telegram wallpaper")));
                     } else if let Some(fid) = file_id {
                         utils::spawn(clone!(#[weak] obj, #[weak] dialog, async move {
                             let Some(session) = obj.session_model() else {
@@ -1693,17 +1622,17 @@ impl PreferencesWindow {
                                     }
                                     dialog.close();
                                     obj.refresh_theme_controls();
-                                    obj.add_toast(adw::Toast::new(&gettext(
+                                    obj.add_toast(utils::toast(&gettext(
                                         "Applied Telegram wallpaper",
                                     )));
                                 }
                                 Ok(_) => {
-                                    obj.add_toast(adw::Toast::new(&gettext(
+                                    obj.add_toast(utils::toast(&gettext(
                                         "Wallpaper download did not produce a local file",
                                     )));
                                 }
                                 Err(e) => {
-                                    obj.add_toast(adw::Toast::new(&e.message));
+                                    obj.add_toast(utils::toast(&e.message));
                                 }
                             }
                         }));
@@ -1726,7 +1655,7 @@ impl PreferencesWindow {
         );
         match &res {
             Some(window) => crate::theme::mark_reading_surface(window),
-            None => self.add_toast(adw::Toast::new(&gettext("Failed to generate QR code"))),
+            None => self.add_toast(utils::toast(&gettext("Failed to generate QR code"))),
         }
         res
     }

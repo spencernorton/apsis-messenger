@@ -155,10 +155,10 @@ impl MessageVenue {
 
                 let venue = td_message.venue;
 
-                if let Some(icon_name) = icon_name(&venue) {
-                    imp.map
-                        .set_custom_marker(Some(ui::IconMapMarker::from(Some(icon_name)).upcast()));
-                }
+                // Also without an icon: a recycled row may still show the previous venue's.
+                imp.map.set_custom_marker(
+                    icon_name(&venue).map(|name| ui::IconMapMarker::from(Some(name)).upcast()),
+                );
 
                 let location = venue.location;
 

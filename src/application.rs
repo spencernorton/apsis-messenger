@@ -297,6 +297,10 @@ impl Application {
                     }),
                 );
                 crate::utils::spawn(clone!(#[weak] app, #[weak] window, #[strong] cm, async move {
+                    // TDLib drops a call without telling the other side when it closes.
+                    if let Some(told) = crate::ui::CallWindow::hang_up_running() {
+                        let _ = glib::future_with_timeout(Duration::from_secs(1), told).await;
+                    }
                     cm.shutdown().await;
                     if !finished.replace(true) {
                         window.close();

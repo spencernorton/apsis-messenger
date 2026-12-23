@@ -183,7 +183,7 @@ impl ConnectionPage {
 
     fn toast(&self, text: &str) {
         if let Some(window) = self.window.upgrade() {
-            window.add_toast(adw::Toast::new(text));
+            window.add_toast(utils::toast(text));
         }
     }
 
@@ -1008,14 +1008,12 @@ impl ConnectionPage {
         if self.switching.borrow().is_some() {
             return;
         }
-        let same = self
-            .snapshot
-            .borrow()
-            .as_ref()
-            .is_some_and(|s| s.active == id)
-            && !matches!(connection::tor_status(), TorStatus::Failed(_));
-        // Choosing the route again re-pings it (and restarts Tor after a bridge change).
-        if same && id != EntryId::Tor {
+        let works = self.snapshot.borrow().as_ref().is_some_and(|s| {
+            s.active == id && s.state.is_some_and(connection::ConnState::is_connected)
+        });
+        // Choosing the route again re-pings it, or starts it again when it does not work (and
+        // restarts Tor after a bridge change).
+        if works && id != EntryId::Tor {
             self.ping_one(&id);
             return;
         }

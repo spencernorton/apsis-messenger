@@ -17,14 +17,12 @@ pub(crate) use self::components::AvatarMapMarker;
 pub(crate) use self::components::AvatarWithSelection;
 pub(crate) use self::components::CircularProgressBar;
 pub(crate) use self::components::IconMapMarker;
-#[cfg(feature = "qa")]
 pub(crate) use self::components::LottieAnimation;
 pub(crate) use self::components::Map;
 pub(crate) use self::components::MapMarker;
 pub(crate) use self::components::MapWindow;
 pub(crate) use self::components::MessageEntry;
 pub(crate) use self::components::PhoneNumberInput;
-pub(crate) use self::components::Snow;
 pub(crate) use self::components::EffectHandle;
 pub(crate) use self::components::Sticker;
 pub(crate) use self::login::Code as LoginCode;
@@ -185,7 +183,6 @@ pub(crate) fn init() {
     SidebarSearchSection::static_type();
     SidebarSearchSectionRow::static_type();
     SidebarSearchSectionType::static_type();
-    Snow::static_type();
     Sticker::static_type();
     Window::static_type();
 }

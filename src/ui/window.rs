@@ -407,10 +407,12 @@ impl Window {
         if security::is_passcode_configured() {
             self.engage_lock();
         } else {
-            self.imp().toast_overlay.add_toast(adw::Toast::new(&gettext(
-                "Configure a passcode first in Preferences → Privacy",
-            )));
+            self.show_toast(&gettext("Configure a passcode first in Preferences → Privacy"));
         }
+    }
+
+    pub(crate) fn show_toast(&self, title: &str) {
+        self.imp().toast_overlay.add_toast(utils::toast(title));
     }
 
     pub(crate) fn engage_lock(&self) {
@@ -422,7 +424,11 @@ impl Window {
         crate::ai_local::clear_transcripts();
         imp.lock_entry_row.set_text("");
         imp.lock_error_label.set_visible(false);
-        imp.main_stack.set_visible_child_name("locked");
+        // No crossfade: it stops with the window's frames, and until it ends the chat stays
+        // mapped, with a recording that runs in it.
+        imp.main_stack
+            .set_visible_child_full("locked", gtk::StackTransitionType::None);
+        utils::pause_audible();
         self.hide_other_windows();
         self.close_embedded_dialogs();
         self.withdraw_shown_notifications();
@@ -443,7 +449,11 @@ impl Window {
         imp.unlock_refused_until.set(None);
         security::clear_unlock_throttle();
         imp.last_activity.set(glib::real_time());
-        imp.main_stack.set_visible_child_name("unlocked");
+        imp.main_stack.set_visible_child_name(if crate::api_credentials::is_configured() {
+            "unlocked"
+        } else {
+            "api-setup"
+        });
         self.show_windows_hidden_by_lock();
         self.sync_online_presence();
         self.open_held_uri();
@@ -480,6 +490,17 @@ impl Window {
             .collect();
         for dialog in open {
             dialog.force_close();
+        }
+    }
+
+    /// Closes what is still open of the account on screen when that account ends: its data is
+    /// gone. Calls end on their own.
+    pub(crate) fn close_account_windows(&self) {
+        self.close_embedded_dialogs();
+        for window in self.other_toplevels() {
+            if !window.is::<ui::CallWindow>() {
+                window.close();
+            }
         }
     }
 
@@ -839,9 +860,7 @@ impl Window {
         let imp = self.imp();
         if self.is_locked() {
             imp.held_uri.replace(Some(uri.to_string()));
-            imp.toast_overlay.add_toast(adw::Toast::new(&gettext(
-                "Unlock Messenger to open the link",
-            )));
+            self.show_toast(&gettext("Unlock Messenger to open the link"));
             return;
         }
         self.client_manager_view().open_uri(uri);
@@ -937,10 +956,12 @@ impl Window {
 
             let notification = match notification.r#type {
                 tdlib::enums::NotificationType::NewMessage(data) => {
+                    let show_preview = data.show_preview;
                     let message = model::Message::new(&chat, data.message);
                     // The notification daemon keeps what it is given: a secret chat's
                     // decrypted text, or a message meant to vanish, is not handed to it.
-                    let mut body = if crate::secret_chat::is_secret_chat(&chat)
+                    let mut body = if !show_preview
+                        || crate::secret_chat::is_secret_chat(&chat)
                         || message.has_timed_self_destruct()
                     {
                         gettext("New message")
@@ -982,7 +1003,7 @@ impl Window {
                 self.imp().shown_notifications.borrow_mut().insert(key.clone());
 
                 if let Some(avatar) = chat.avatar() {
-                    let avatar_file = &avatar.0;
+                    let avatar_file = avatar.0.borrow().clone();
                     if avatar_file.local.is_downloading_completed
                         && !avatar_file.local.path.is_empty()
                         && std::path::Path::new(&avatar_file.local.path).exists()
@@ -1110,7 +1131,7 @@ impl Window {
                         self.engage_lock();
                     } else {
                         imp.main_stack.set_visible_child_name("unlocked");
-                        utils::show_toast(self, gettext("Telegram API credentials saved"));
+                        self.show_toast(&gettext("Telegram API credentials saved"));
                     }
                 }
                 Err(e) => {

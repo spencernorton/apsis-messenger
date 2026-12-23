@@ -159,14 +159,9 @@ pub(crate) fn present_stories_viewer(
     let reply_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
+        .visible(false)
         .build();
-    let reply_entry = gtk::Entry::builder()
-        .hexpand(true)
-        .placeholder_text(gettext("Reply privately to story…"))
-        .build();
-    reply_entry.update_property(&[gtk::accessible::Property::Label(
-        &gettext("Reply privately to story"),
-    )]);
+    let reply_entry = gtk::Entry::builder().hexpand(true).build();
     let reply_btn = gtk::Button::builder()
         .icon_name("go-up-symbolic")
         .tooltip_text(gettext("Send Story Reply"))
@@ -201,15 +196,11 @@ pub(crate) fn present_stories_viewer(
         let last_opened = last_opened.clone();
         let load_seq = load_seq.clone();
         let closed = closed.clone();
-        let picture = picture.clone();
-        let author_label = author_label.clone();
-        let counter_label = counter_label.clone();
-        let caption_label = caption_label.clone();
-        let prev_btn = prev_btn.clone();
-        let next_btn = next_btn.clone();
         let session_weak = session_weak.clone();
 
-        Rc::new(move || {
+        // The widgets weakly: their handlers own this, and a circle would keep the window's
+        // content, the last picture included, after it closed.
+        Rc::new(clone!(#[weak] picture, #[weak] author_label, #[weak] counter_label, #[weak] caption_label, #[weak] prev_btn, #[weak] next_btn, #[weak] reply_box, #[weak] reply_entry, move || {
             if let Some(old_m) = active_media.borrow_mut().take() {
                 old_m.pause();
                 old_m.clear();
@@ -218,6 +209,7 @@ pub(crate) fn present_stories_viewer(
                 return;
             }
             picture.set_paintable(gdk::Paintable::NONE);
+            reply_box.set_visible(false);
 
             let Some(sess) = session_weak.upgrade() else {
                 return;
@@ -268,6 +260,8 @@ pub(crate) fn present_stories_viewer(
             let author_c = author_label.clone();
             let active_media_c = active_media.clone();
             let load_seq_c = load_seq.clone();
+            let reply_box_c = reply_box.clone();
+            let reply_entry_c = reply_entry.clone();
             let title_base = bundle.title.clone();
             let chat_id = bundle.chat_id;
 
@@ -288,6 +282,16 @@ pub(crate) fn present_stories_viewer(
                 {
                     author_c.set_label(&format!("{title_base} · {dt}"));
                 }
+
+                // Only a person's story is answered in private.
+                let hint = if chat_id > 0 {
+                    gettext("Reply privately to story…")
+                } else {
+                    gettext("Reply to story in the group…")
+                };
+                reply_entry_c.set_placeholder_text(Some(&hint));
+                reply_entry_c.update_property(&[gtk::accessible::Property::Label(&hint)]);
+                reply_box_c.set_visible(story.can_be_replied);
 
                 let cap_markup = utils::parse_formatted_text(story.caption);
                 caption_c.set_visible(!cap_markup.trim().is_empty());
@@ -352,7 +356,7 @@ pub(crate) fn present_stories_viewer(
                     }
                 }
             });
-        })
+        }))
     };
 
     // Prev / Next handlers
@@ -428,12 +432,9 @@ pub(crate) fn present_stories_viewer(
 
     // Story quick-reply handler
     let send_reply = {
-        let bundles = bundles.clone();
-        let cur_bundle_idx = cur_bundle_idx.clone();
-        let reply_entry = reply_entry.clone();
-        let toast_overlay = toast_overlay.clone();
+        let last_opened = last_opened.clone();
         let session_weak = session.downgrade();
-        Rc::new(move || {
+        Rc::new(clone!(#[weak] reply_entry, #[weak] toast_overlay, move || {
             let text = reply_entry.text().trim().to_string();
             if text.is_empty() {
                 return;
@@ -441,7 +442,7 @@ pub(crate) fn present_stories_viewer(
             let Some(sess) = session_weak.upgrade() else {
                 return;
             };
-            let Some(bundle) = bundles.borrow().get(cur_bundle_idx.get()).cloned() else {
+            let Some((chat_id, story_id)) = last_opened.get() else {
                 return;
             };
             reply_entry.set_text("");
@@ -451,19 +452,25 @@ pub(crate) fn present_stories_viewer(
                 let content = tdlib::enums::InputMessageContent::InputMessageText(
                     tdlib::types::InputMessageText {
                         text: tdlib::types::FormattedText {
-                            text: format!("↩️ Story reply: {text}"),
+                            text,
                             entities: vec![],
                         },
                         link_preview_options: None,
                         clear_draft: false,
                     },
                 );
-                match tdlib::functions::send_message(bundle.chat_id, None, None, None, content, cid).await {
-                    Ok(_) => toast_c.add_toast(adw::Toast::new(&gettext("Sent story reply"))),
-                    Err(e) => toast_c.add_toast(adw::Toast::new(&e.message)),
+                let story = tdlib::enums::InputMessageReplyTo::Story(
+                    tdlib::types::InputMessageReplyToStory {
+                        story_poster_chat_id: chat_id,
+                        story_id,
+                    },
+                );
+                match tdlib::functions::send_message(chat_id, None, Some(story), None, content, cid).await {
+                    Ok(_) => toast_c.add_toast(utils::toast(&gettext("Sent story reply"))),
+                    Err(e) => toast_c.add_toast(utils::toast(&e.message)),
                 }
             });
-        })
+        }))
     };
     {
         let sr = send_reply.clone();

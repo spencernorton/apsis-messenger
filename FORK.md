@@ -25,6 +25,8 @@ at upstream commit `ab48a3e` (June 2024).
   3. `gtk-gstmediafile-play-last-ref-4.22.patch` — keeps `GstPlaySignalAdapter`
      alive until `GstPlay` disposal so closing playing videos never releases the
      last reference on GStreamer's streaming thread.
+  4. `gtk-hidden-focus-leak-4.22.patch` — backports the upstream GTK fix for popovers that
+     were never freed when they closed with the keyboard focus inside.
 
 ## Telegram API Credentials
 

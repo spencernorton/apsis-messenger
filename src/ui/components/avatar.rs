@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
 use std::sync::OnceLock;
@@ -21,6 +22,8 @@ mod imp {
     pub(crate) struct Avatar {
         /// A `Chat` or `User`
         pub(super) item: RefCell<Option<glib::Object>>,
+        /// Bumped whenever the picture is chosen anew; a download that ends later is not for it.
+        pub(super) load_seq: Cell<u64>,
         pub(super) user_signal_group: OnceCell<glib::SignalGroup>,
         pub(super) chat_signal_group: OnceCell<glib::SignalGroup>,
         #[template_child]
@@ -158,31 +161,46 @@ impl Avatar {
     }
 
     fn load_image(&self, avatar: Option<model::Avatar>, session: model::ClientStateSession) {
-        if let Some(avatar) = avatar {
-            let file = avatar.0;
-            if file.local.is_downloading_completed && !file.local.path.is_empty() {
-                match utils::texture_from_filename_shared(&file.local.path) {
-                    Ok(texture) => self.imp().avatar.set_custom_image(Some(&texture)),
-                    Err(e) => {
-                        log::warn!("Failed to decode avatar texture '{}': {e}", file.local.path);
-                        self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
-                    }
-                }
-            } else {
-                let file_id = file.id;
-
-                utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] session, async move {
-                    obj.download_avatar(file_id, &session).await;
-                }));
-            }
-        } else {
-            self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
+        let Some(avatar) = avatar else {
+            return;
+        };
+        let (file_id, path) = {
+            let file = avatar.0.borrow();
+            let done = file.local.is_downloading_completed && !file.local.path.is_empty();
+            (file.id, done.then(|| file.local.path.clone()))
+        };
+        // Fails when the file was cleared from the cache since: it is fetched again then.
+        if let Some(Ok(texture)) = path.map(|path| utils::texture_from_filename_shared(&path)) {
+            self.imp().avatar.set_custom_image(Some(&texture));
+            return;
         }
+
+        let seq = self.imp().load_seq.get();
+        let obj = self.downgrade();
+        utils::spawn(clone!(#[weak] session, async move {
+            let file = match session.download_file(file_id).await {
+                Ok(file) => file,
+                Err(e) => {
+                    log::warn!("Failed to download an avatar: {e:?}");
+                    return;
+                }
+            };
+            let texture = utils::texture_from_filename_shared(&file.local.path);
+            if let Err(e) = &texture {
+                log::warn!("Failed to decode downloaded avatar '{}': {e}", file.local.path);
+            }
+            avatar.0.replace(file);
+            // The row may show someone else by now.
+            if let Some(obj) = obj.upgrade().filter(|obj| obj.imp().load_seq.get() == seq) {
+                obj.imp().avatar.set_custom_image(texture.ok().as_ref());
+            }
+        }));
     }
 
     fn update_avatar(&self) {
         let imp = self.imp();
 
+        imp.load_seq.set(imp.load_seq.get().wrapping_add(1));
         imp.avatar.set_custom_image(gdk::Paintable::NONE);
         imp.avatar.set_icon_name(None);
         imp.avatar.set_show_initials(true);
@@ -219,21 +237,6 @@ impl Avatar {
                 } else {
                     imp.avatar.set_text(Some(chat.title().as_ref()));
                 };
-            }
-        }
-    }
-
-    async fn download_avatar(&self, file_id: i32, session: &model::ClientStateSession) {
-        match session.download_file(file_id).await {
-            Ok(file) => match utils::texture_from_filename_shared(&file.local.path) {
-                Ok(texture) => self.imp().avatar.set_custom_image(Some(&texture)),
-                Err(e) => {
-                    log::warn!("Failed to decode downloaded avatar '{}': {e}", file.local.path);
-                    self.imp().avatar.set_custom_image(gdk::Paintable::NONE);
-                }
-            },
-            Err(e) => {
-                log::warn!("Failed to download an avatar: {e:?}");
             }
         }
     }

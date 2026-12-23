@@ -170,9 +170,9 @@ impl ChatActionBar {
         let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        if self.chat().is_none() {
+        let Some(target) = self.send_target() else {
             return;
-        }
+        };
 
         let dialog = gtk::FileDialog::new();
         dialog.set_title(&gettext("Attach Photos, Videos or Files"));
@@ -246,7 +246,7 @@ impl ChatActionBar {
                 }
             }
             if !paths.is_empty() {
-                self.open_send_media_for_paths(paths);
+                self.open_send_media_to(target, paths);
             }
         }
     }
@@ -420,7 +420,7 @@ pub(super) fn build_create_poll_window(
             .filter(|s| !s.is_empty())
             .collect();
         if question.is_empty() || options.len() < 2 {
-            toast_overlay.add_toast(adw::Toast::new(&gettext(
+            toast_overlay.add_toast(utils::toast(&gettext(
                 "Enter a question and at least 2 options",
             )));
             return;
@@ -429,7 +429,7 @@ pub(super) fn build_create_poll_window(
         let r#type = if is_quiz {
             let raw: Vec<String> = entries_submit.borrow().iter().map(|e| e.text().to_string()).collect();
             let Some(idx) = quiz_correct_index(&raw, correct_spin.value_as_int()) else {
-                toast_overlay.add_toast(adw::Toast::new(&gettext(
+                toast_overlay.add_toast(utils::toast(&gettext(
                     "The correct answer must be one of the filled-in options",
                 )));
                 return;
@@ -627,7 +627,7 @@ pub(crate) fn build_bot_controls_sandbox_preview(parent: Option<&gtk::Window>) -
 
 impl ChatActionBar {
     pub(super) fn show_share_location_dialog(&self) {
-        let Some(chat) = self.chat() else {
+        let Some(target) = self.send_target() else {
             return;
         };
         let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
@@ -692,12 +692,7 @@ impl ChatActionBar {
             }
         }));
 
-        let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
-        let thread_id = self.active_thread_id();
-        let reply_to = self.current_reply_to();
-
-        send_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] lat_row, #[weak] lon_row, #[weak] live_row, move |_| {
+        send_btn.connect_clicked(clone!(#[strong(rename_to = obj)] self, #[weak] dialog, #[weak] lat_row, #[weak] lon_row, #[weak] live_row, move |_| {
             let Ok(lat) = lat_row.text().trim().parse::<f64>() else {
                 utils::show_toast(&obj, gettext("Enter a valid latitude (−90 to 90)"));
                 return;
@@ -737,14 +732,10 @@ impl ChatActionBar {
                     },
                 )
             };
-            let reply_to = reply_to.clone();
+            let target = target.clone();
             utils::spawn(clone!(#[weak] obj, #[weak] dialog, async move {
-                match tdlib::functions::send_message(chat_id, utils::send_topic(thread_id, &reply_to), reply_to, None, content, client_id).await {
-                    Ok(_) => {
-                        obj.reset();
-                        dialog.close();
-                    }
-                    Err(e) => utils::show_toast(&obj, format!("Location send failed: {}", e.message)),
+                if obj.send_input_content_to(target, content, None).await {
+                    dialog.close();
                 }
             }));
         }));
@@ -755,53 +746,25 @@ impl ChatActionBar {
     }
 
     pub(super) fn show_share_contact_dialog(&self) {
-        let Some(chat) = self.chat() else {
+        let Some(target) = self.send_target() else {
             return;
         };
         let Some(parent) = self.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        let chat_id = chat.id();
-        let client_id = chat.session_().client_().id();
-        let thread_id = self.active_thread_id();
-        let reply_to = self.current_reply_to();
-        let obj_weak = self.downgrade();
         let picker = crate::contacts::show_share_contact_picker_dialog(
             Some(&parent),
-            Some(chat.session_()),
-            move |contact| {
+            Some(target.chat.session_()),
+            clone!(#[strong(rename_to = obj)] self, move |contact| {
                 let content = tdlib::enums::InputMessageContent::InputMessageContact(
                     tdlib::types::InputMessageContact { contact },
                 );
-                let reply_to = reply_to.clone();
-                let obj_weak = obj_weak.clone();
+                let target = target.clone();
+                let obj = obj.clone();
                 utils::spawn(async move {
-                    match tdlib::functions::send_message(
-                        chat_id,
-                        utils::send_topic(thread_id, &reply_to),
-                        reply_to,
-                        None,
-                        content,
-                        client_id,
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            if let Some(obj) = obj_weak.upgrade() {
-                                obj.reset();
-                            }
-                        }
-                        Err(e) => {
-                            if let Some(obj) = obj_weak.upgrade() {
-                                utils::show_toast(
-                                    &obj,
-                                    format!("Contact send failed: {}", e.message),
-                                );
-                            }
-                        }
-                    }
+                    obj.send_input_content_to(target, content, None).await;
                 });
-            },
+            }),
         );
         picker.present();
     }
@@ -862,9 +825,7 @@ impl ChatActionBar {
             let host_weak = self.downgrade();
             let dialog_weak = dialog.downgrade();
             std::rc::Rc::new(move || {
-                let (Some(list), Some(host), Some(dlg)) =
-                    (list_weak.upgrade(), host_weak.upgrade(), dialog_weak.upgrade())
-                else {
+                let (Some(list), Some(dlg)) = (list_weak.upgrade(), dialog_weak.upgrade()) else {
                     return;
                 };
                 while let Some(c) = list.first_child() {
@@ -885,9 +846,11 @@ impl ChatActionBar {
                         .subtitle(utils::escape(&snip.body))
                         .activatable(true)
                         .build();
-                    let body_clone = snip.body.clone();
-                    row.connect_activated(clone!(#[weak] host, #[weak] dlg, move |_| {
-                        host.prefill_text(&body_clone);
+                    let (body_clone, host_weak) = (snip.body.clone(), host_weak.clone());
+                    row.connect_activated(clone!(#[weak] dlg, move |_| {
+                        if let Some(host) = host_weak.upgrade() {
+                            host.prefill_text(&body_clone);
+                        }
                         dlg.close();
                     }));
                     let del_btn = gtk::Button::from_icon_name("user-trash-symbolic");
@@ -907,7 +870,7 @@ impl ChatActionBar {
         rebuild();
 
         let rebuild_cb = rebuild.clone();
-        save_btn.connect_clicked(clone!(#[weak(rename_to = obj)] self, #[weak] trigger_row, #[weak] title_row, #[weak] body_row, move |_| {
+        save_btn.connect_clicked(clone!(#[weak] dialog, #[weak] trigger_row, #[weak] title_row, #[weak] body_row, move |_| {
             match crate::snippets::upsert_snippet(&trigger_row.text(), &title_row.text(), &body_row.text()) {
                 Ok(_) => {
                     trigger_row.set_text("");
@@ -915,7 +878,7 @@ impl ChatActionBar {
                     body_row.set_text("");
                     rebuild_cb();
                 }
-                Err(e) => utils::show_toast(&obj, e),
+                Err(e) => utils::show_toast(&dialog, e),
             }
         }));
 
@@ -992,7 +955,7 @@ impl ChatActionBar {
                 row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
                 let chosen = sender.clone();
                 let chosen_title = title.clone();
-                row.connect_activated(clone!(#[weak] obj, #[weak] dialog, move |_| {
+                row.connect_activated(clone!(#[strong] obj, #[weak] dialog, move |_| {
                     let chosen = chosen.clone();
                     let chosen_title = chosen_title.clone();
                     utils::spawn(clone!(#[weak] obj, #[weak] dialog, async move {
@@ -1019,22 +982,20 @@ impl ChatActionBar {
         }));
     }
 
-    pub(super) fn current_reply_to(&self) -> Option<tdlib::enums::InputMessageReplyTo> {
-        utils::reply_to_message(self.imp().state.get().replying())
-    }
-
     pub(super) fn show_create_poll_dialog(&self) {
         let Some(window) = self.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        let obj_weak = self.downgrade();
+        let Some(target) = self.send_target() else {
+            return;
+        };
+        let obj = self.clone();
         let on_create: std::rc::Rc<dyn Fn(tdlib::enums::InputMessageContent)> =
             std::rc::Rc::new(move |content| {
-                if let Some(obj) = obj_weak.upgrade() {
-                    utils::spawn(clone!(#[weak] obj, async move {
-                        obj.send_input_content(content, None).await;
-                    }));
-                }
+                let (obj, target) = (obj.clone(), target.clone());
+                utils::spawn(async move {
+                    obj.send_input_content_to(target, content, None).await;
+                });
             });
         build_create_poll_window(Some(&window), false, on_create).present();
     }

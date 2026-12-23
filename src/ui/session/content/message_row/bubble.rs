@@ -563,21 +563,6 @@ impl MessageBubble {
         self.queue_draw();
     }
 
-    pub(crate) fn play_jump_highlight_on_widget(widget: &impl IsA<gtk::Widget>) {
-        widget.remove_css_class("jump-highlight");
-        widget.add_css_class("jump-highlight");
-        let weak = widget.as_ref().downgrade();
-        glib::timeout_add_local_once(Duration::from_millis(1020), move || {
-            if let Some(w) = weak.upgrade() {
-                w.remove_css_class("jump-highlight");
-            }
-        });
-    }
-
-    pub(crate) fn trigger_jump_highlight(&self) {
-        Self::play_jump_highlight_on_widget(self);
-    }
-
     fn refresh_sender_header(&self) {
         if let Some(message) = self.imp().message.upgrade() {
             self.apply_sender_header(&message, self.imp().force_hide_sender.get());
@@ -934,26 +919,10 @@ impl MessageBubble {
     }
 
     fn animate_reaction_pill(btn: &gtk::Button) {
-        if gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations()) {
-            return;
-        }
         let anim = crate::theme::current_bubble_animation();
-        let Some(cls) = anim.reaction_css_class() else {
-            return;
-        };
-        for c in ["anim-react-snappy", "anim-react-spring", "anim-react-calm"] {
-            btn.remove_css_class(c);
+        if let Some(class) = anim.reaction_css_class() {
+            ui::motion::pulse_css_class(btn, class, anim.duration_ms().max(200));
         }
-        btn.add_css_class(cls);
-        let weak_btn = btn.downgrade();
-        glib::timeout_add_local_once(
-            Duration::from_millis(anim.duration_ms().max(200)),
-            move || {
-                if let Some(b) = weak_btn.upgrade() {
-                    b.remove_css_class(cls);
-                }
-            },
-        );
     }
 
     fn reaction_burst_point(&self, reaction_type: &tdlib::enums::ReactionType, chip: Option<&gtk::Button>) -> (i32, i32) {
@@ -992,10 +961,7 @@ impl MessageBubble {
         reaction_type: &tdlib::enums::ReactionType,
         chip: Option<&gtk::Button>,
     ) {
-        if !self.is_mapped()
-            || gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations())
-            || crate::theme::current_bubble_animation() == crate::theme::BubbleAnimation::Off
-        {
+        if !self.is_mapped() || !ui::motion::animations_enabled() {
             return;
         }
         let now = std::time::Instant::now();
@@ -1108,7 +1074,7 @@ impl MessageBubble {
         let force_avatar_sync = !imp.reactions_initialized.get();
         let animate_live = imp.reactions_initialized.get()
             && self.is_mapped()
-            && gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+            && ui::motion::animations_enabled();
         let prev_kinds: Vec<tdlib::enums::ReactionType> = imp
             .reaction_chips
             .borrow()
