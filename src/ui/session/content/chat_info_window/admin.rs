@@ -1291,14 +1291,14 @@ impl ChatInfoWindow {
             .halign(gtk::Align::End)
             .build();
         let approve_all_content = adw::ButtonContent::builder()
-            .icon_name("emblem-ok-symbolic")
+            .icon_name("object-select-symbolic")
             .label(gettext("Approve All"))
             .build();
         let approve_all_button = gtk::Button::builder().child(&approve_all_content).build();
         approve_all_button.add_css_class("suggested-action");
         approve_all_button.add_css_class("pill");
         let decline_all_content = adw::ButtonContent::builder()
-            .icon_name("dialog-cancel-symbolic")
+            .icon_name("window-close-symbolic")
             .label(gettext("Decline All"))
             .build();
         let decline_all_button = gtk::Button::builder().child(&decline_all_content).build();
@@ -2759,14 +2759,14 @@ pub(crate) fn build_group_management_sandbox_window(parent: Option<&gtk::Window>
         .halign(gtk::Align::End)
         .build();
     let approve_all_content = adw::ButtonContent::builder()
-        .icon_name("emblem-ok-symbolic")
+        .icon_name("object-select-symbolic")
         .label(gettext("Approve All"))
         .build();
     let approve_all_button = gtk::Button::builder().child(&approve_all_content).build();
     approve_all_button.add_css_class("suggested-action");
     approve_all_button.add_css_class("pill");
     let decline_all_content = adw::ButtonContent::builder()
-        .icon_name("dialog-cancel-symbolic")
+        .icon_name("window-close-symbolic")
         .label(gettext("Decline All"))
         .build();
     let decline_all_button = gtk::Button::builder().child(&decline_all_content).build();

@@ -10,6 +10,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::calls::engine::probe_gstreamer_webrtc;
+use crate::calls::engine::snap_denies;
 use crate::calls::engine::CallEngine;
 use crate::config;
 use crate::hw_accel;
@@ -268,12 +269,16 @@ pub(crate) fn run(api: Result<Option<(i32, &str)>, String>) -> i32 {
     });
 
     let devices = [
-        ("Camera", CallEngine::enumerate_video_devices(), "Connect a webcam (it shows up as /dev/video*); calls work without one"),
-        ("Microphone", CallEngine::enumerate_audio_inputs(), "Connect a microphone and check Settings > Sound; devices are listed with `pactl` (pulseaudio-utils)"),
-        ("Speaker", CallEngine::enumerate_audio_outputs(), "Check Settings > Sound; devices are listed with `pactl` (pulseaudio-utils)"),
+        ("Camera", "camera", CallEngine::enumerate_video_devices(), "Connect a webcam (it shows up as /dev/video*); calls work without one"),
+        ("Microphone", "audio-record", CallEngine::enumerate_audio_inputs(), "Connect a microphone and check Settings > Sound; devices are listed with `pactl` (pulseaudio-utils)"),
+        ("Speaker", "audio-playback", CallEngine::enumerate_audio_outputs(), "Check Settings > Sound; devices are listed with `pactl` (pulseaudio-utils)"),
     ];
-    for (kind, found, fix) in devices {
+    for (kind, plug, found, fix) in devices {
         checks.push(match found.first() {
+            _ if snap_denies(plug) => warn(
+                format!("{kind}: the Snap may not use it yet"),
+                format!("Turn it on in Settings > Apps > Apsis Messenger, or run `sudo snap connect apsis-messenger:{plug}`"),
+            ),
             Some((_, label)) => ok(format!("{kind}: {} found ({label})", found.len())),
             None => warn(format!("{kind}: none found"), fix),
         });

@@ -368,56 +368,61 @@ impl VideoNoteRecorder {
         };
         let video_src = format!("device={device_str}");
 
-        // Crop center square then scale to 384x384 for Telegram circular notes.
+        // Crop center square then scale to 384x384 for Telegram circular notes. `videorate` gives
+        // every frame its own time, which `mp4mux` insists on: a microphone that is still waking up
+        // holds the clock.
         let video_branch: Vec<String> = vec![
             "v4l2src".into(),
             video_src,
             "!".into(),
             "videoconvert".into(),
             "!".into(),
-            "videocrop".into(),
-            "left=0".into(),
-            "right=0".into(),
-            "top=0".into(),
-            "bottom=0".into(),
+            "aspectratiocrop".into(),
+            "aspect-ratio=1/1".into(),
             "!".into(),
             "videoscale".into(),
             "!".into(),
-            "video/x-raw,width=384,height=384".into(),
+            "videorate".into(),
             "!".into(),
-            "x264enc".into(),
-            "tune=zerolatency".into(),
-            "bitrate=800".into(),
-            "speed-preset=veryfast".into(),
+            "video/x-raw,width=384,height=384,framerate=30/1".into(),
+            "!".into(),
+            "openh264enc".into(),
+            "bitrate=800000".into(),
+            "!".into(),
+            "h264parse".into(),
             "!".into(),
             "queue".into(),
             "!".into(),
             "mux.".into(),
         ];
 
-        let audio_variants: [(&str, &str); 3] = [
-            ("pipewiresrc", "voaacenc"),
-            ("pulsesrc", "voaacenc"),
-            ("pulsesrc", "avenc_aac"),
+        // Without sound at last: still a valid video note.
+        let audio_variants = [
+            Some(("pulsesrc", "voaacenc")),
+            Some(("pulsesrc", "avenc_aac")),
+            Some(("pipewiresrc", "voaacenc")),
+            None,
         ];
 
         let mut last_err = String::from("Failed to start camera recorder");
         let mut spawned = None;
 
-        for (audio_src, audio_enc) in audio_variants {
+        for audio in audio_variants {
             let mut args: Vec<String> = vec!["-e".into(), "-q".into()];
             args.extend(video_branch.iter().cloned());
-            args.push(audio_src.into());
-            args.push("!".into());
-            args.push("audioconvert".into());
-            args.push("!".into());
-            args.push("audioresample".into());
-            args.push("!".into());
-            args.push(audio_enc.into());
-            args.push("!".into());
-            args.push("queue".into());
-            args.push("!".into());
-            args.push("mux.".into());
+            if let Some((audio_src, audio_enc)) = audio {
+                args.push(audio_src.into());
+                args.push("!".into());
+                args.push("audioconvert".into());
+                args.push("!".into());
+                args.push("audioresample".into());
+                args.push("!".into());
+                args.push(audio_enc.into());
+                args.push("!".into());
+                args.push("queue".into());
+                args.push("!".into());
+                args.push("mux.".into());
+            }
             args.push("mp4mux".into());
             args.push("name=mux".into());
             args.push("!".into());
@@ -429,36 +434,6 @@ impl VideoNoteRecorder {
                     spawned = Some(pair);
                     break;
                 }
-                Err(e) => last_err = e,
-            }
-        }
-
-        // Final fallback: video-only pipeline (still a valid video note).
-        if spawned.is_none() {
-            let args: Vec<String> = vec![
-                "-e".into(),
-                "-q".into(),
-                "v4l2src".into(),
-                format!("device={device_str}"),
-                "!".into(),
-                "videoconvert".into(),
-                "!".into(),
-                "videoscale".into(),
-                "!".into(),
-                "video/x-raw,width=384,height=384".into(),
-                "!".into(),
-                "x264enc".into(),
-                "tune=zerolatency".into(),
-                "bitrate=800".into(),
-                "speed-preset=veryfast".into(),
-                "!".into(),
-                "mp4mux".into(),
-                "!".into(),
-                "filesink".into(),
-                format!("location={out_str}"),
-            ];
-            match spawn_pipeline_checked(&args) {
-                Ok(pair) => spawned = Some(pair),
                 Err(e) => last_err = e,
             }
         }

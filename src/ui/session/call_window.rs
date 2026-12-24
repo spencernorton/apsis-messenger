@@ -1777,9 +1777,13 @@ impl CallWindow {
     }
 
     /// Settles how this call's media may leave the machine. `None` when the
-    /// call must not go ahead (refused, or the user chose not to connect
-    /// outside the proxy); the reason has been shown.
+    /// call must not go ahead (refused, the user chose not to connect outside
+    /// the proxy, or the Snap may not use the microphone); the reason has been shown.
     async fn choose_route(&self, wants_proxy_tunnel: bool) -> Option<route::CallRoute> {
+        // A microphone that never opens would keep the call from connecting.
+        if !crate::ui::helpers::allowed_by_snap(self, &["audio-record"]).await {
+            return None;
+        }
         let client_id = self.client_id()?;
         let inputs = route::current_inputs(client_id).await;
         match route::decide(&inputs, wants_proxy_tunnel) {
@@ -2790,7 +2794,8 @@ impl CallWindow {
             // How the media may leave this machine is settled before the call is answered.
             let Some(call_route) = obj.choose_route(true).await else {
                 // Still ringing: the user can decline, or answer again.
-                obj.widgets().incoming_bar.set_visible(true);
+                let ended = obj.imp().state.borrow().ended;
+                obj.widgets().incoming_bar.set_visible(!ended);
                 return;
             };
             if obj.imp().state.borrow().ended {
@@ -2872,6 +2877,10 @@ impl CallWindow {
         self.stop_engine();
         self.stop_timers();
         self.release_call_secrets();
+        // Open, it would wait for its answer for ever and keep this window in memory.
+        if let Some(dialog) = self.visible_dialog() {
+            dialog.force_close();
+        }
 
         // If the window is closed while the call is still live, make sure
         // TDLib is told to end it (end_call takes this same path, so guard

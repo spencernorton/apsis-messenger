@@ -50,11 +50,11 @@ impl ChatActionBar {
         cmd.spawn()
     }
 
-    /// The pipeline can start fine and still exit right away (no PipeWire source, no
-    /// microphone): after a short moment, retry once with PulseAudio, then give up.
+    /// The pipeline can start fine and still exit right away (no sound server, no microphone):
+    /// after a short moment, retry once with PipeWire, then give up.
     async fn check_voice_pipeline(&self, pid: u32, source_index: usize) {
         glib::timeout_future(std::time::Duration::from_millis(300)).await;
-        let sources = ["pipewiresrc", "pulsesrc"];
+        let sources = ["pulsesrc", "pipewiresrc"];
         let exited = {
             let mut guard = self.imp().voice_recorder.borrow_mut();
             match guard.as_mut() {
@@ -105,8 +105,8 @@ impl ChatActionBar {
             return;
         };
 
-        let child = match Self::spawn_voice_pipeline("pipewiresrc", &out_str)
-            .or_else(|_| Self::spawn_voice_pipeline("pulsesrc", &out_str))
+        let child = match Self::spawn_voice_pipeline("pulsesrc", &out_str)
+            .or_else(|_| Self::spawn_voice_pipeline("pipewiresrc", &out_str))
         {
             Ok(c) => c,
             Err(e) => {

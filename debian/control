@@ -69,5 +69,6 @@ Description: Native GTK4 Telegram client with secret chats, calls, and privacy r
  privacy routing engine supporting Tor (obfs4/snowflake), VLESS, Shadowsocks,
  SSH tunnels, and native Telegram proxies.
  .
- Requires your own free personal Telegram api_id and api_hash (guided on first
- launch); no shared credentials are bundled.
+ Official builds sign in with the app's own registered Telegram API ID; you can
+ use your own api_id and api_hash instead. Source builds ask for them on first
+ launch.

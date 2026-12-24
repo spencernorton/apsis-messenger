@@ -35,11 +35,10 @@ pub(crate) fn run() -> i32 {
         webkit6::functions::minor_version(),
         webkit6::functions::micro_version(),
     );
-    let in_snap = std::env::var_os("SNAP_NAME").is_some();
     let results = [
         check_loopback_listener(),
         check_sticker_renderer(),
-        check_home(in_snap),
+        check_home(crate::utils::in_snap()),
         check_web_page(),
     ];
     if results.iter().all(|passed| *passed) {

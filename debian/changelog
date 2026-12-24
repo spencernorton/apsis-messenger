@@ -1,3 +1,21 @@
+apsis-messenger (0.30.1) resolute; urgency=medium
+
+  * Round videos: encode with openh264enc from gstreamer1.0-plugins-bad, which
+    this package depends on, instead of x264enc from plugins-ugly, which it
+    does not. Cut the picture to a square instead of squeezing it, and give
+    every frame its own time, so the first recording after a pause works.
+  * Recordings and the ringtone ask PulseAudio first and PipeWire second.
+  * Replace five icon names that GNOME's icon set does not have.
+  * GTK: fix a crash on Wayland when a text field closes in the first moments
+    after the start.
+  * Correct the package description: official builds sign in with the app's
+    own Telegram API ID.
+  * Snap: repair sound, notifications, recording, screen sharing, icons,
+    translations, Wayland and the login item, and say when the microphone or
+    camera is not allowed yet.
+
+ -- Spencer Norton <apt@globalentry.systems>  Wed, 23 Dec 2026 19:20:00 -0700
+
 apsis-messenger (0.30.0) resolute; urgency=high
 
   * Security and stability release from a review of the whole app.

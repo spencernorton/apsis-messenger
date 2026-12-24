@@ -107,7 +107,7 @@ mod imp {
                                 "Setup" => "emblem-system-symbolic",
                                 "Sport" => "emoji-activities-symbolic",
                                 "Study" => "accessories-dictionary-symbolic",
-                                "Trade" => "emblem-shared-symbolic",
+                                "Trade" => "x-office-spreadsheet-symbolic",
                                 "Travel" => "emoji-travel-symbolic",
                                 "Unmuted" => "preferences-system-notifications-symbolic",
                                 "Unread" => "mail-unread-symbolic",

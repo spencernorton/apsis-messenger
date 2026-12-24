@@ -280,13 +280,18 @@ fn ensure_gst_init() -> Result<(), String> {
 
 // Device enumeration
 
-/// How long a helper program (`pactl`) may take before it is given up on.
+/// How long a helper program (`pactl`, `snapctl`) may take before it is given up on.
 const HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Runs a helper and returns its output, or `None` when it fails or takes
 /// longer than [`HELPER_TIMEOUT`] (a sound server that hangs must not hang the
 /// caller). Blocking: call it from a worker thread, never from the main loop.
 fn run_capture(program: &str, args: &[&str]) -> Option<String> {
+    run_helper(program, args).and_then(|(success, text)| success.then_some(text))
+}
+
+/// As [`run_capture`], but a helper that fails counts as an answer too.
+fn run_helper(program: &str, args: &[&str]) -> Option<(bool, String)> {
     use std::io::Read;
 
     let mut child = std::process::Command::new(program)
@@ -318,9 +323,15 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
         }
     };
     let bytes = reader.join().ok()?;
-    status
-        .success()
-        .then(|| String::from_utf8_lossy(&bytes).into_owned())
+    Some((status.success(), String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Whether this is the Snap and it may not use the microphone ("audio-record") or the "camera":
+/// snapd leaves both off until the user allows them. Blocking, like `run_capture`.
+pub(crate) fn snap_denies(plug: &str) -> bool {
+    // No answer in time, as while snapd restarts, is not a "no".
+    crate::utils::in_snap()
+        && run_helper("snapctl", &["is-connected", plug]).is_some_and(|(connected, _)| !connected)
 }
 
 /// Parses `pactl list short sources|sinks` output into (name, label) pairs.
@@ -1429,7 +1440,10 @@ fn camera_source(device: Option<&str>, name: &str) -> Result<(gst::Element, Stri
                 log::warn!("call camera: configured device {path} is missing, using the first camera");
             }
             let first = CallEngine::enumerate_video_devices().into_iter().next();
-            let (path, label) = first.ok_or("no camera was found")?;
+            let (path, label) = first.ok_or(match crate::utils::in_snap() {
+                true => "no camera was found, or it is not allowed yet: see Settings › Apps",
+                false => "no camera was found",
+            })?;
             let label = format!("{path} ({label})");
             (path, label)
         }

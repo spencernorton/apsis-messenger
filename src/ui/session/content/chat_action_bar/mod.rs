@@ -270,11 +270,14 @@ mod imp {
                     widget.show_send_as_dialog();
                 },
             );
-            klass.install_action(
+            klass.install_action_async(
                 "chat-action-bar.start-voice-record",
                 None,
-                move |widget, _, _| {
-                    widget.start_voice_recording();
+                |widget, _, _| async move {
+                    // Not out of sight, when the answer comes after a lock or in a closed chat.
+                    if ui::helpers::allowed_by_snap(&widget, &["audio-record"]).await && widget.is_mapped() {
+                        widget.start_voice_recording();
+                    }
                 },
             );
             klass.install_action(
@@ -291,11 +294,14 @@ mod imp {
                     widget.finish_voice_recording().await;
                 },
             );
-            klass.install_action(
+            klass.install_action_async(
                 "chat-action-bar.record-video-note",
                 None,
-                move |widget, _, _| {
-                    widget.show_video_note_dialog();
+                |widget, _, _| async move {
+                    let plugs = &["audio-record", "camera"];
+                    if ui::helpers::allowed_by_snap(&widget, plugs).await && widget.is_mapped() {
+                        widget.show_video_note_dialog();
+                    }
                 },
             );
             klass.install_action(

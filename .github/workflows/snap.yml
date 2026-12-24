@@ -30,6 +30,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check that the launcher finds the session's Wayland and sound sockets
+        run: |
+          mkdir -p /tmp/launcher/usr/bin
+          printf '#!/bin/sh\necho "$WAYLAND_DISPLAY $PULSE_SERVER"\n' > /tmp/launcher/usr/bin/apsis-messenger
+          chmod +x /tmp/launcher/usr/bin/apsis-messenger
+          found="$(env -i PATH="$PATH" HOME=/tmp/launcher XDG_CONFIG_HOME=/tmp/launcher SNAP=/tmp/launcher \
+            XDG_RUNTIME_DIR=/run/user/1000/snap.apsis-messenger WAYLAND_DISPLAY=wayland-0 \
+            SNAP_USER_DATA=/tmp/launcher SNAP_USER_COMMON=/tmp/launcher sh snap/local/apsis-snap-launch)"
+          echo "$found"
+          [ "$found" = "/run/user/1000/wayland-0 unix:/run/user/1000/pulse/native" ]
       - name: Free disk space on runner
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
@@ -74,8 +84,25 @@ jobs:
         run: |
           set -euo pipefail
           snap_file="$(ls -1 apsis-messenger_*.snap | head -n 1)"
-          unsquashfs -l "$snap_file" | grep -q 'usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1.2200.4'
-          unsquashfs -l "$snap_file" | grep -q 'usr/lib/x86_64-linux-gnu/apsis-messenger/libtdjson.so.1.8.71'
+          unsquashfs -l "$snap_file" > snap-files.txt
+          # The private libraries, then what recording, device lists, screen sharing, the keyboard,
+          # translations and icons need.
+          for file in \
+            usr/lib/x86_64-linux-gnu/apsis-messenger/libgtk-4.so.1.2200.4 \
+            usr/lib/x86_64-linux-gnu/apsis-messenger/libtdjson.so.1.8.71 \
+            usr/bin/gst-launch-1.0 \
+            usr/bin/pactl \
+            usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstpipewire.so \
+            usr/lib/x86_64-linux-gnu/pipewire-0.3/libpipewire-module-protocol-native.so \
+            usr/lib/x86_64-linux-gnu/spa-0.2/support/libspa-support.so \
+            usr/share/pipewire/client.conf \
+            usr/share/X11/xkb \
+            usr/share/xkeyboard-config-2/rules/evdev \
+            usr/share/locale/de/LC_MESSAGES/apsis-messenger.mo \
+            usr/share/icons/Adwaita/index.theme
+          do
+            grep -qx "squashfs-root/$file" snap-files.txt || { echo "missing in the Snap: $file" >&2; exit 1; }
+          done
           sudo snap install core26 mesa-2604
           sudo snap install --dangerous "$snap_file"
           sudo snap run apsis-messenger --version

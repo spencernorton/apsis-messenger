@@ -1,6 +1,6 @@
 # Apsis Messenger — Project Scope & Design Boundaries
 
-Apsis Messenger is an unofficial native GTK4 / Libadwaita Telegram client for the Linux desktop, built in Rust on TDLib 1.8.71 and WebKitGTK 6. It is currently in **public beta (`v0.30.0`)** on Ubuntu 26.04 LTS (`resolute`), Flatpak and the Snap Store ahead of a `v1.0` release.
+Apsis Messenger is an unofficial native GTK4 / Libadwaita Telegram client for the Linux desktop, built in Rust on TDLib 1.8.71 and WebKitGTK 6. It is currently in **public beta (`v0.30.1`)** on Ubuntu 26.04 LTS (`resolute`), Flatpak and the Snap Store ahead of a `v1.0` release.
 
 ## In Scope
 

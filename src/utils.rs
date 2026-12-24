@@ -83,6 +83,12 @@ impl Drop for PrivateTempDir {
     }
 }
 
+/// Whether the app runs from its Snap. The name matters: a terminal inside another Snap passes that
+/// Snap's variables on.
+pub(crate) fn in_snap() -> bool {
+    std::env::var_os("SNAP_NAME").is_some_and(|name| name == "apsis-messenger")
+}
+
 pub(crate) fn set_file_mode(path: &Path, mode: u32) {
     if let Ok(meta) = std::fs::metadata(path) {
         let mut perms = meta.permissions();
