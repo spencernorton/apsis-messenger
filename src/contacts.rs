@@ -1136,7 +1136,7 @@ mod tests {
     #[test]
     fn format_and_parse_vcard_preserves_unicode_and_escaping() {
         let contact = tdlib::types::Contact {
-            phone_number: "+1 (808) 555-0144".to_string(),
+            phone_number: "+1 (312) 555-0144".to_string(),
             first_name: "Renée".to_string(),
             last_name: "O'Connor".to_string(),
             vcard: String::new(),
@@ -1153,7 +1153,7 @@ mod tests {
     #[test]
     fn contact_to_vcard_text_produces_valid_rfc6350_payload() {
         let c = tdlib::types::Contact {
-            phone_number: "+18085550100".to_string(),
+            phone_number: "+13125550100".to_string(),
             first_name: "Alex".to_string(),
             last_name: "Rivera".to_string(),
             vcard: String::new(),

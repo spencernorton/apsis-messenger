@@ -2569,9 +2569,9 @@ fn run_hot_path_micro_benchmarks(proxy_loopback_ms: f64) -> Value {
     let t1 = Instant::now();
     let vcard_iters = 2000usize;
     let bench_contact = tdlib::types::Contact {
-        phone_number: "+18085550199".to_string(),
+        phone_number: "+13125550199".to_string(),
         first_name: "Riley".to_string(),
-        last_name: "Norton".to_string(),
+        last_name: "Carter".to_string(),
         vcard: String::new(),
         user_id: 1001,
     };
@@ -4101,9 +4101,9 @@ code { background:#0e131b; padding:3px 6px; border-radius:6px; color:#7dd3fc; }
         {
             let demo_contacts = vec![
                 tdlib::types::Contact {
-                    phone_number: "+18085550199".to_string(),
+                    phone_number: "+13125550199".to_string(),
                     first_name: "Riley".to_string(),
-                    last_name: "Norton".to_string(),
+                    last_name: "Carter".to_string(),
                     vcard: vcard_str.clone(),
                     user_id: 1001,
                 },

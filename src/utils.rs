@@ -2854,7 +2854,7 @@ mod tests {
 
     #[test]
     fn parse_lat_lon_pair_handles_maps_and_plain() {
-        assert_eq!(parse_lat_lon_pair("21.3069, -157.8583"), Some((21.3069, -157.8583)));
+        assert_eq!(parse_lat_lon_pair("40.6892, -74.0445"), Some((40.6892, -74.0445)));
         assert_eq!(
             parse_lat_lon_pair("https://maps.google.com/?q=37.7749,-122.4194"),
             Some((37.7749, -122.4194))
