@@ -21,6 +21,7 @@ use gtk::CompositeTemplate;
 use crate::config;
 use crate::i18n::gettext_f;
 use crate::model;
+use crate::portal;
 use crate::security;
 use crate::ui;
 use crate::utils;
@@ -726,11 +727,14 @@ impl PreferencesWindow {
                     return;
                 }
                 let active = switch.is_active();
-                utils::spawn(clone!(#[weak] obj, async move {
-                    let res = gio::spawn_blocking(move || set_autostart_enabled(active)).await;
-                    if !matches!(res, Ok(Ok(()))) {
-                        log::warn!("Failed to update autostart desktop entry: {res:?}");
+                utils::spawn(clone!(#[weak] obj, #[weak] switch, #[strong] autostart_loading, async move {
+                    if let Err(error) = change_autostart(active).await {
+                        log::warn!("Failed to update the login item: {error}");
                         obj.add_toast(utils::toast(&gettext("Failed to update login autostart")));
+                        // Back to what is the case, which is no change to make.
+                        autostart_loading.set(true);
+                        switch.set_active(!active);
+                        autostart_loading.set(false);
                     }
                 }));
             }));
@@ -1708,10 +1712,24 @@ pub(super) fn td_int_color_to_hex(color: i32) -> String {
     format!("#{:06x}", color & 0x00FF_FFFF)
 }
 
+/// The login item. In the Flatpak it is the desktop's (see `portal::set_autostart`) and out of
+/// sight, so that a file of the app's own remembers whether it is there; not under the name that
+/// earlier versions wrote in vain.
 pub(super) fn autostart_desktop_path() -> std::path::PathBuf {
+    let extension = if portal::in_flatpak() { "granted" } else { "desktop" };
     glib::user_config_dir()
         .join("autostart")
-        .join(format!("{}.desktop", config::APP_ID))
+        .join(format!("{}.{extension}", config::APP_ID))
+}
+
+async fn change_autostart(enabled: bool) -> Result<(), String> {
+    if portal::in_flatpak() {
+        portal::set_autostart(enabled).await?;
+    }
+    match gio::spawn_blocking(move || set_autostart_enabled(enabled)).await {
+        Ok(written) => written.map_err(|e| e.to_string()),
+        Err(_) => Err("the change was interrupted".to_string()),
+    }
 }
 
 pub(super) fn is_autostart_enabled() -> bool {

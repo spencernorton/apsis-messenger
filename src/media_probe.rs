@@ -9,8 +9,11 @@ use std::process::Stdio;
 use std::time::Duration;
 use std::time::Instant;
 
+use gstreamer as gst;
 use image::ImageFormat;
 
+use crate::calls::engine;
+use crate::calls::engine::Camera;
 use crate::utils;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +124,8 @@ pub(crate) fn spawn_tied(mut cmd: Command) -> std::io::Result<(std::process::Chi
             die_with_parent(&mut cmd);
             match cmd.spawn() {
                 Ok(child) => {
+                    // With it goes our copy of what the child was given (the camera's connection).
+                    drop(cmd);
                     let _ = res_tx.send(Ok(child));
                     // Blocks until the guard is dropped.
                     let _ = keep_rx.recv();
@@ -218,7 +223,6 @@ pub(crate) fn ffmpeg_file_arg(path: impl AsRef<Path>) -> std::ffi::OsString {
 }
 
 const THUMBNAIL_DEADLINE: Duration = Duration::from_secs(30);
-const REMUX_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Demuxers a downloaded GIF-repository clip (mp4/webm/gif) can legitimately need.
 /// Anything else, such as HLS or concat playlists that read further local files,
@@ -312,10 +316,13 @@ impl Drop for VideoNoteRecorder {
 
 /// Spawns a `gst-launch-1.0` pipeline and gives it a moment to fail on missing elements or an
 /// unavailable device. stderr is drained so a chatty pipeline can never block.
-fn spawn_pipeline_checked(args: &[String]) -> Result<(std::process::Child, ParentGuard), String> {
+fn spawn_pipeline_checked(
+    args: &[String],
+    stdin: Stdio,
+) -> Result<(std::process::Child, ParentGuard), String> {
     let mut cmd = Command::new("gst-launch-1.0");
     cmd.args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let (mut child, guard) = spawn_tied(cmd).map_err(|e| e.to_string())?;
@@ -340,40 +347,36 @@ fn spawn_pipeline_checked(args: &[String]) -> Result<(std::process::Child, Paren
 }
 
 impl VideoNoteRecorder {
-    pub fn start(device: Option<&str>) -> Result<Self, String> {
+    pub fn start() -> Result<Self, String> {
         let output_path = temp_file_path("video_note", "mp4")
             .ok_or_else(|| "Private temporary directory is unavailable".to_string())?;
-        let result = Self::start_into(device, &output_path);
+        let result = Self::start_into(&output_path);
         if result.is_err() {
             let _ = std::fs::remove_file(&output_path);
         }
         result
     }
 
-    fn start_into(device: Option<&str>, output_path: &Path) -> Result<Self, String> {
+    fn start_into(output_path: &Path) -> Result<Self, String> {
         let out_str = output_path
             .to_str()
             .ok_or_else(|| "Temporary path is not valid UTF-8".to_string())?
             .to_owned();
 
         let configured = utils::setting_string("call-video-device", "");
-        let device_owned;
-        let device_str = match device {
-            Some(d) if !d.trim().is_empty() => d,
-            _ if !configured.trim().is_empty() => {
-                device_owned = configured;
-                device_owned.as_str()
-            }
-            _ => "/dev/video0",
+        let configured = Some(configured.trim()).filter(|device| !device.is_empty());
+
+        // The GNOME runtime of the Flatpak has x264 instead of OpenH264.
+        engine::ensure_gst_init()?;
+        let encoder: &[&str] = match gst::ElementFactory::find("openh264enc") {
+            Some(_) => &["openh264enc", "bitrate=800000"],
+            None => &["x264enc", "tune=zerolatency", "speed-preset=veryfast", "bitrate=800"],
         };
-        let video_src = format!("device={device_str}");
 
         // Crop center square then scale to 384x384 for Telegram circular notes. `videorate` gives
         // every frame its own time, which `mp4mux` insists on: a microphone that is still waking up
         // holds the clock.
-        let video_branch: Vec<String> = vec![
-            "v4l2src".into(),
-            video_src,
+        let mut video_branch: Vec<String> = vec![
             "!".into(),
             "videoconvert".into(),
             "!".into(),
@@ -384,17 +387,11 @@ impl VideoNoteRecorder {
             "!".into(),
             "videorate".into(),
             "!".into(),
-            "video/x-raw,width=384,height=384,framerate=30/1".into(),
+            "video/x-raw,format=I420,width=384,height=384,framerate=30/1".into(),
             "!".into(),
-            "openh264enc".into(),
-            "bitrate=800000".into(),
-            "!".into(),
-            "h264parse".into(),
-            "!".into(),
-            "queue".into(),
-            "!".into(),
-            "mux.".into(),
         ];
+        video_branch.extend(encoder.iter().map(|arg| arg.to_string()));
+        video_branch.extend(["!", "h264parse", "!", "queue", "!", "mux."].map(String::from));
 
         // Without sound at last: still a valid video note.
         let audio_variants = [
@@ -409,6 +406,18 @@ impl VideoNoteRecorder {
 
         for audio in audio_variants {
             let mut args: Vec<String> = vec!["-e".into(), "-q".into()];
+            let (camera, _) = engine::choose_camera(configured)?;
+            let stdin = match camera {
+                Camera::Device(path) => {
+                    args.extend(["v4l2src".into(), format!("device={path}")]);
+                    Stdio::null()
+                }
+                Camera::Portal(fd, source) => {
+                    args.extend(["pipewiresrc", "fd=0"].map(String::from));
+                    args.extend(source.split(' ').map(String::from));
+                    Stdio::from(fd)
+                }
+            };
             args.extend(video_branch.iter().cloned());
             if let Some((audio_src, audio_enc)) = audio {
                 args.push(audio_src.into());
@@ -429,7 +438,7 @@ impl VideoNoteRecorder {
             args.push("filesink".into());
             args.push(format!("location={out_str}"));
 
-            match spawn_pipeline_checked(&args) {
+            match spawn_pipeline_checked(&args, stdin) {
                 Ok(pair) => {
                     spawned = Some(pair);
                     break;
@@ -453,41 +462,14 @@ impl VideoNoteRecorder {
     }
 
     pub fn stop_and_finalize(mut self) -> Result<(String, VideoMetadata), String> {
-        // SIGINT lets `gst-launch-1.0 -e` send EOS and finalize the MP4 moov atom.
+        // SIGINT lets `gst-launch-1.0 -e` send EOS and finalize the MP4 moov atom. No player opens
+        // the file of a recorder that failed (a camera that was unplugged) or had to be killed.
         interrupt_child(&self.child);
         wait_or_kill(&mut self.child, Duration::from_secs(5));
-
-        let valid = std::fs::metadata(&self.output_path)
-            .map(|m| m.len() > 1024)
-            .unwrap_or(false);
-        if !valid {
-            // Fallback: try remuxing with ffmpeg to repair the container.
-            if let Some(fixed) = temp_file_path("video_note_fixed", "mp4") {
-                let mut cmd = Command::new("ffmpeg");
-                cmd.args(["-y", "-protocol_whitelist", "file", "-i"])
-                    .arg(ffmpeg_file_arg(&self.output_path))
-                    .args(["-c", "copy"])
-                    .arg(ffmpeg_file_arg(&fixed));
-                let ok = run_bounded(cmd, REMUX_DEADLINE, 0).is_some();
-                if ok
-                    && std::fs::metadata(&fixed)
-                        .map(|m| m.len() > 1024)
-                        .unwrap_or(false)
-                {
-                    let _ = std::fs::remove_file(&self.output_path);
-                    self.output_path = fixed;
-                } else {
-                    let _ = std::fs::remove_file(&fixed);
-                }
-            }
-        }
-
-        let still_valid = std::fs::metadata(&self.output_path)
-            .map(|m| m.len() > 1024)
-            .unwrap_or(false);
-        if !still_valid {
+        let finished = self.child.wait().is_ok_and(|status| status.success());
+        if !finished || !std::fs::metadata(&self.output_path).is_ok_and(|m| m.len() > 1024) {
             // `Drop` removes the file.
-            return Err("Recorded video note was empty — check camera access".to_string());
+            return Err("The recording could not be finished; check the camera".to_string());
         }
 
         let path_str = self
@@ -537,6 +519,23 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
         cmd
+    }
+
+    /// The recorder of a camera that was unplugged fails and leaves a file no player opens.
+    #[test]
+    fn a_recording_that_was_not_finished_is_not_sent() {
+        let output_path = std::env::temp_dir().join(format!("apsis-unfinished-{}.mp4", std::process::id()));
+        std::fs::write(&output_path, [0u8; 4096]).unwrap();
+        let (child, parent) = spawn_tied(sh("exit 1")).unwrap();
+        let recorder = VideoNoteRecorder {
+            child,
+            _parent: parent,
+            output_path: output_path.clone(),
+            started: Instant::now(),
+            keep_output: false,
+        };
+        assert!(recorder.stop_and_finalize().is_err());
+        assert!(!output_path.exists(), "the broken file stays");
     }
 
     #[test]

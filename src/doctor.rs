@@ -269,7 +269,10 @@ pub(crate) fn run(api: Result<Option<(i32, &str)>, String>) -> i32 {
     });
 
     let devices = [
-        ("Camera", "camera", CallEngine::enumerate_video_devices(), "Connect a webcam (it shows up as /dev/video*); calls work without one"),
+        ("Camera", "camera", CallEngine::enumerate_video_devices(), match crate::portal::in_flatpak() {
+            true => "Connect a webcam; it is not listed here before the first video call or round video, when the desktop asks whether Apsis may use it",
+            false => "Connect a webcam (it shows up as /dev/video*); calls work without one",
+        }),
         ("Microphone", "audio-record", CallEngine::enumerate_audio_inputs(), "Connect a microphone and check Settings > Sound; devices are listed with `pactl` (pulseaudio-utils)"),
         ("Speaker", "audio-playback", CallEngine::enumerate_audio_outputs(), "Check Settings > Sound; devices are listed with `pactl` (pulseaudio-utils)"),
     ];

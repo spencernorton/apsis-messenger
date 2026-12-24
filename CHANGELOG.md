@@ -2,6 +2,16 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.30.2 — 2026-12-24
+
+Repairs the Flatpak. The last two points are for every package.
+
+- **Flatpak: camera.** Video calls and round videos can use the camera. Your desktop asks once whether Apsis Messenger may; if you said no, the app says where to change that: Settings › Privacy & Security › Cameras. The app still has no access to your other devices.
+- **Flatpak: round videos** are recorded with the video encoder that the GNOME runtime has.
+- **Flatpak: Launch at Login** works. The switch did nothing before, so please turn it on again.
+- **Round videos** use the first camera when the one you chose is not connected, as calls already did.
+- **Unplugged camera.** A round video whose recording broke off is no longer sent as a file that nobody can play.
+
 ## 0.30.1 — 2026-12-23
 
 Repairs the Snap. The last four points are for the other packages too.

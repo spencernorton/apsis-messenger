@@ -91,6 +91,17 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.30.2" date="2026-12-24">
+      <description translatable="no">
+        <p>Repairs the camera, round videos and Launch at Login in the Flatpak.</p>
+        <ul>
+          <li>Flatpak: video calls and round videos can use the camera. Your desktop asks once whether the app may.</li>
+          <li>Flatpak: Launch at Login works. The switch did nothing before, so please turn it on again.</li>
+          <li>Round videos use the first camera when the one you chose is not connected.</li>
+          <li>A round video whose recording broke off, for example when the camera is unplugged, is no longer sent as a broken file.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.30.1" date="2026-12-23">
       <description translatable="no">
         <p>Repairs the Snap from the Ubuntu App Center, and round videos in the Snap and the .deb.</p>

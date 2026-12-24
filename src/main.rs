@@ -24,6 +24,7 @@ mod emoji_reactions;
 mod gif_repos;
 mod hw_accel;
 mod mini_apps;
+mod portal;
 mod proxy_links;
 mod proxy_bridge;
 mod proxy_manager;
