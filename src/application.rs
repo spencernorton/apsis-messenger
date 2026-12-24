@@ -105,6 +105,13 @@ mod imp {
 
             // Set icons for shell
             gtk::Window::set_default_icon_name(config::APP_ID);
+            // GTK looks only in the icon set that the desktop names. The Snap has none but GNOME's own,
+            // so on Ubuntu ("Yaru") about half of the icons would be missing.
+            if crate::utils::in_snap() {
+                if let Some(settings) = gtk::Settings::default() {
+                    settings.set_gtk_icon_theme_name(Some("Adwaita"));
+                }
+            }
 
             obj.setup_gactions();
             obj.setup_accels();

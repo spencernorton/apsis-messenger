@@ -87,13 +87,13 @@ impl RingtonePlayer {
         let sink = configured_sink(output_device)
             .ok_or(())
             .or_else(|_| {
-                gst::ElementFactory::make("pipewiresink")
+                gst::ElementFactory::make("pulsesink")
                     .name("ringtone-sink")
                     .property("async", false)
                     .build()
             })
             .or_else(|_| {
-                gst::ElementFactory::make("pulsesink")
+                gst::ElementFactory::make("pipewiresink")
                     .name("ringtone-sink")
                     .property("async", false)
                     .build()

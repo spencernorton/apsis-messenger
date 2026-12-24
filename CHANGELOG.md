@@ -2,6 +2,20 @@
 
 All notable changes to Apsis Messenger are documented here.
 
+## 0.30.1 — 2026-12-23
+
+Repairs the Snap. The last four points are for the other packages too.
+
+- **Snap: sound.** Voice messages, videos, calls and the ringtone can be heard.
+- **Snap: notifications.** New messages show up on the desktop, and a click selects the chat. If another window is in front, GNOME then says that Apsis is ready; click that to bring it forward.
+- **Snap: recording and calls.** Voice messages and round videos can be recorded, microphones and speakers are listed, and the screen can be shared in a call.
+- **Snap: microphone and camera.** Ubuntu keeps both away from a Snap until you allow them. The app now says so when you record or call, and where to turn them on, and so does `apsis-messenger --doctor`.
+- **Snap: desktop.** All icons are there, the app shows the language of your desktop, it runs on Wayland, and Launch at Login works.
+- **Round videos** no longer need a video encoder that no package installed, the first one after a pause no longer ends at once, and the picture is cut to a square instead of being squeezed into one. This is for the `.deb` and the Snap: the Flatpak has no access to a camera.
+- **Icons.** Five icons that only Ubuntu's own icon set has, or none, are replaced by ones that GNOME's set has too: approve and decline in join requests, the check mark on a selected chat, opening a picture or a Mini App elsewhere, and the Trade folder.
+- **Sound server.** Recordings and the ringtone ask PulseAudio first and PipeWire second, as calls already did.
+- **Crash.** On Wayland the app could crash when a text field closed in the first moments after the start, for example when you quit at once. The mistake is in GTK, and the app's own copy of GTK is repaired.
+
 ## 0.30.0 — 2026-12-23
 
 Security and stability fixes from a review of the whole app, area by area.

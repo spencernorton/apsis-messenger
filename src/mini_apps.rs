@@ -928,7 +928,7 @@ pub(crate) fn present_mini_app_window(
     let open_external_button = gtk::Button::builder()
         .child(
             &adw::ButtonContent::builder()
-                .icon_name("share-symbolic")
+                .icon_name("adw-external-link-symbolic")
                 .label(gettext("Open in External Browser"))
                 .build(),
         )

@@ -9,6 +9,7 @@ use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
 
+use crate::calls::engine;
 use crate::utils;
 
 pub(crate) fn icon_only_button(icon_name: &str, tooltip: &str) -> gtk::Button {
@@ -19,6 +20,33 @@ pub(crate) fn icon_only_button(icon_name: &str, tooltip: &str) -> gtk::Button {
     button.set_valign(gtk::Align::Center);
     button.set_tooltip_text(Some(tooltip));
     button
+}
+
+/// Whether the app may use the microphone ("audio-record") or the "camera", whichever `plugs` name.
+/// When the Snap may not, this says where to allow it and returns once that was read.
+pub(crate) async fn allowed_by_snap(
+    parent: &impl IsA<gtk::Widget>,
+    plugs: &'static [&'static str],
+) -> bool {
+    let denied = gio::spawn_blocking(|| plugs.iter().any(|plug| engine::snap_denies(plug))).await;
+    if !denied.unwrap_or(false) {
+        return true;
+    }
+    if !parent.is_mapped() {
+        return false; // Closed meanwhile: a hint in it would never be answered.
+    }
+    let dialog = adw::AlertDialog::new(
+        Some(&gettext("Microphone or Camera Not Allowed")),
+        Some(&gettext(
+            "Ubuntu keeps apps from the Snap Store away from your microphone and camera until you \
+             allow them. Turn on “Record audio” and “Use your camera” in Settings › Apps › Apsis \
+             Messenger, then try again.",
+        )),
+    );
+    dialog.add_response("ok", &gettext("_OK"));
+    dialog.set_close_response("ok");
+    dialog.choose_future(parent).await;
+    false
 }
 
 /// Presents a destructive or standard confirmation `adw::MessageDialog`.

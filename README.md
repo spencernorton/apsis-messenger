@@ -79,18 +79,21 @@
 
 ## Install
 
-### Ubuntu 26.04 — APT repository (or `.deb`)
+### Ubuntu 26.04 (`.deb`)
+
+Download the `.deb` package and `SHA256SUMS.txt` from the [latest release](https://github.com/spencernorton/apsis-messenger/releases/latest) into one folder, open a terminal there and run:
 
 ```bash
-curl -fsSL https://apt.norvitech.com/setup.sh | sudo sh
-sudo apt install apsis-messenger
+sha256sum --check --ignore-missing SHA256SUMS.txt &&
+sudo apt install ./apsis-messenger_*_amd64.deb
 ```
 
-*You can also download the `.deb` package and `SHA256SUMS.txt` directly from [GitHub Releases](https://github.com/spencernorton/apsis-messenger/releases).*
+*The stable channel of the NorviTech APT repository does not have Apsis Messenger yet.*
 
 ### Flatpak (Ubuntu 24.04, Fedora, Arch, and other Linux distros)
 
 ```bash
+flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak remote-add --if-not-exists norvitech https://flatpak.norvitech.com/norvitech.flatpakrepo
 flatpak install norvitech com.norvitech.ApsisMessenger
 ```
@@ -103,7 +106,9 @@ flatpak install norvitech com.norvitech.ApsisMessenger
 sudo snap install apsis-messenger
 ```
 
-*Strictly confined `core26` Snap, built and confinement-tested in CI (`snap/snapcraft.yaml`). Mini App pages run inside the Snap's confinement, which has no access to your home folder: files are opened and saved through the desktop's file chooser, and files dragged from GNOME Files arrive through its file transfer portal. SSH tunnels, Snowflake, VLESS/Reality and Hysteria2 are not available in the Snap; use the `.deb` for those. Calls need the camera and microphone connected: `sudo snap connect apsis-messenger:camera` and `sudo snap connect apsis-messenger:audio-record`.*
+*Strictly confined `core26` Snap, built and confinement-tested in CI (`snap/snapcraft.yaml`). Mini App pages run inside the Snap's confinement, which has no access to your home folder: files are opened and saved through the desktop's file chooser, and files dragged from GNOME Files arrive through its file transfer portal. SSH tunnels, Snowflake, VLESS/Reality and Hysteria2 are not available in the Snap; use the `.deb` for those.*
+
+*Voice messages, round videos and calls need your permission once: turn on “Record audio” and “Use your camera” in Settings › Apps › Apsis Messenger, or run `sudo snap connect apsis-messenger:audio-record` and `sudo snap connect apsis-messenger:camera`.*
 
 ### From source (Ubuntu 26.04)
 

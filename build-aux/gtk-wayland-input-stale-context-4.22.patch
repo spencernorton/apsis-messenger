@@ -1,0 +1,32 @@
+GtkIMContextWayland: forget a text field that goes away before the first answer.
+
+Downstream patch for GTK 4.22.4. Reported upstream and still open, also in
+GTK 4.24: https://gitlab.gnome.org/GNOME/gtk/-/issues/8458
+
+A text field that gets the focus becomes the display's current input context
+at once, but GTK only learns a moment later that the desktop has an input
+method. Losing the focus in between did nothing, because there was no input
+method to tell. The display then kept a pointer to the freed context and used
+it when the desktop's first "enter" event arrived (segfault in
+notify_im_change()). It is forgotten in every case now.
+
+--- a/gtk/gtkimcontextwayland.c
++++ b/gtk/gtkimcontextwayland.c
+@@ -813,11 +813,14 @@
+   GtkIMContextWayland *self = GTK_IM_CONTEXT_WAYLAND (context);
+   GtkIMContextWaylandGlobal *global;
+ 
+-  global = gtk_im_context_wayland_get_global (self);
+-  if (global == NULL)
++  if (self->widget == NULL)
+     return;
+ 
+-  if (global->focused)
++  global = gtk_im_context_wayland_global_get (gtk_widget_get_display (self->widget));
++  if (global->current != context)
++    return;
++
++  if (global->text_input && global->focused)
+     disable (self, global);
+ 
+   global->current = NULL;

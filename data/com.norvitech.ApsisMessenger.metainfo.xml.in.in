@@ -91,6 +91,18 @@
     <content_attribute id="social-location">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.30.1" date="2026-12-23">
+      <description translatable="no">
+        <p>Repairs the Snap from the Ubuntu App Center, and round videos in the Snap and the .deb.</p>
+        <ul>
+          <li>Snap: sound, notifications, voice messages, round videos and screen sharing work.</li>
+          <li>Snap: the app says when Ubuntu still keeps the microphone or camera away from it, and where to allow them.</li>
+          <li>Snap: all icons, your language, Wayland and Launch at Login work.</li>
+          <li>Round videos can be recorded without an extra video encoder, and the picture is no longer squeezed.</li>
+          <li>A rare crash on Wayland right after the start is fixed.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.30.0" date="2026-12-23">
       <description translatable="no">
         <p>Security and stability release from a review of the whole app. Please update.</p>

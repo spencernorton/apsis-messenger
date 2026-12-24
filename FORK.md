@@ -27,6 +27,8 @@ at upstream commit `ab48a3e` (June 2024).
      last reference on GStreamer's streaming thread.
   4. `gtk-hidden-focus-leak-4.22.patch` — backports the upstream GTK fix for popovers that
      were never freed when they closed with the keyboard focus inside.
+  5. `gtk-wayland-input-stale-context-4.22.patch` — fixes a crash on Wayland when a text field
+     closes in the app's first moments (the fix proposed in GTK issue 8458, still open upstream).
 
 ## Telegram API Credentials
 

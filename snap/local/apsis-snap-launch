@@ -31,6 +31,25 @@ export GDK_DEBUG="${GDK_DEBUG:+$GDK_DEBUG,}portals"
 export GSETTINGS_BACKEND=keyfile
 export APSIS_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/resources.gresource"
 export APSIS_UI_RESOURCES_FILE="$SNAP/usr/share/apsis-messenger/ui-resources.gresource"
+# snapd gives the app a private XDG_RUNTIME_DIR. The session's Wayland and sound sockets are one
+# level up; without these paths the app falls back to X11 and has no sound.
+if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    session_dir="${XDG_RUNTIME_DIR%/*}"
+    case "${WAYLAND_DISPLAY:-}" in
+        '' | /*) ;;
+        *) export WAYLAND_DISPLAY="$session_dir/$WAYLAND_DISPLAY" ;;
+    esac
+    export PULSE_SERVER="${PULSE_SERVER:-unix:$session_dir/pulse/native}"
+fi
+# On Wayland, GTK crashes without a keyboard layout, and libxkbcommon looks in /usr/share.
+export XKB_CONFIG_ROOT="$SNAP/usr/share/X11/xkb"
+# Screen sharing: the PipeWire client's settings, modules and plugins.
+export PIPEWIRE_CONFIG_DIR="$SNAP/usr/share/pipewire"
+export PIPEWIRE_MODULE_DIR="$SNAP/usr/lib/$arch/pipewire-0.3"
+export SPA_PLUGIN_DIR="$SNAP/usr/lib/$arch/spa-0.2"
+# GLib sends a Snap's notifications through the portal, where GNOME refuses them: the app id
+# it sees there ("apsis-messenger_apsis-messenger") has no dot. Talk to the desktop directly.
+export GNOTIFICATION_BACKEND=freedesktop
 
 export FONTCONFIG_PATH="$SNAP/etc/fonts"
 export FONTCONFIG_FILE="$SNAP/etc/fonts/apsis-messenger.conf"

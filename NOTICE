@@ -16,7 +16,7 @@ Third-party components and licences:
    Bundled as a private shared library in the Debian binary package;
    corresponding source is published in upstream-source.tar.gz on each release.
 
-2. GTK 4.22.4 (with four patches under build-aux/)
+2. GTK 4.22.4 (with five patches under build-aux/)
    Source: https://download.gnome.org/sources/gtk/4.22/gtk-4.22.4.tar.xz
    Licence: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)
    Bundled as a private shared library in the Debian binary package;
