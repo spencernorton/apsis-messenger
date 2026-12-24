@@ -4,8 +4,8 @@
 //!
 //! * send audio: PipeWire/Pulse mic (silence fallback) -> echo canceller ->
 //!   Opus -> webrtcbin
-//! * send video (optional): V4L2 camera -> tee -> local PiP `appsink` +
-//!   VP8 (or VA-API H.264) -> webrtcbin; screen share adds an
+//! * send video (optional): V4L2 camera (from the Flatpak, over PipeWire) -> tee ->
+//!   local PiP `appsink` + VP8 (or VA-API H.264) -> webrtcbin; screen share adds an
 //!   `ximagesrc` VP8 sender
 //! * receive: webrtcbin `pad-added` -> Opus decode -> echo-canceller
 //!   reference -> speaker (+ private recording branch), VP8/VP9/H264
@@ -24,6 +24,8 @@
 //! thread (appsink callbacks run on streaming threads and only move raw
 //! RGBA bytes across).
 
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -49,6 +51,7 @@ use super::adapt::NetworkSample;
 use super::route;
 use super::signaling;
 use super::signaling::SignalingMessage;
+use crate::portal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CallQuality {
@@ -233,7 +236,6 @@ struct V4l2Capability {
 /// Whether the V4L2 node at `path` captures video (`VIDIOC_QUERYCAP`). Metadata nodes, output
 /// devices and nodes that cannot be opened do not.
 fn is_video_capture_device(path: &str) -> bool {
-    use std::os::fd::AsRawFd;
     const VIDIOC_QUERYCAP: std::ffi::c_ulong = 0x8068_5600; // _IOR('V', 0, struct v4l2_capability)
     const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
     const V4L2_CAP_VIDEO_CAPTURE_MPLANE: u32 = 0x0000_1000;
@@ -271,7 +273,7 @@ pub(crate) enum LevelSource {
     Speaker,
 }
 
-fn ensure_gst_init() -> Result<(), String> {
+pub(crate) fn ensure_gst_init() -> Result<(), String> {
     static GST_INIT: OnceLock<Result<(), String>> = OnceLock::new();
     GST_INIT
         .get_or_init(|| gst::init().map_err(|e| format!("failed to initialise GStreamer: {e}")))
@@ -1415,13 +1417,170 @@ fn configure_webrtc_transceivers(webrtcbin: &gst::Element) {
     }
 }
 
-/// Builds, adds and links the camera sender chain, returning its elements
-/// so the chain can be torn down when the camera is toggled off.
-/// The camera source for `device` (a `/dev/videoN` path, or none for the first capture device),
-/// with a label for the logs. A test picture only for the QA sandbox, which asks for it by name:
-/// nobody without a camera sends one.
+/// The capture devices in `/dev` as (path, name) pairs. Blocking.
+pub(crate) fn v4l2_cameras() -> Vec<(String, String)> {
+    let mut devices = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/dev") else {
+        return devices;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.strip_prefix("video")
+                .is_some_and(|suffix| suffix.chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
+    // /dev/video2 before /dev/video10.
+    names.sort_by_key(|name| name[5..].parse::<u32>().unwrap_or(u32::MAX));
+    for name in names {
+        let path = format!("/dev/{name}");
+        // A camera also has metadata nodes; those give no picture.
+        if !is_video_capture_device(&path) {
+            continue;
+        }
+        let label = std::fs::read_to_string(format!("/sys/class/video4linux/{name}/name"))
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| path.clone());
+        devices.push((path, label));
+    }
+    devices
+}
+
+/// A camera picked for use.
+pub(crate) enum Camera {
+    /// A `/dev/videoN` path.
+    Device(String),
+    /// One of the desktop's, for the Flatpak: the connection it is read from, and what follows
+    /// `pipewiresrc fd=…` in a pipeline that reads it.
+    Portal(OwnedFd, String),
+}
+
+/// The `configured` camera, or the first one if that is missing or none is configured, with a
+/// label for the logs. Blocking.
+pub(crate) fn choose_camera(configured: Option<&str>) -> Result<(Camera, String), String> {
+    if let Some(path) = configured.filter(|path| Path::new(path).exists()) {
+        return Ok((Camera::Device(path.to_string()), path.to_string()));
+    }
+    let (camera, id, label) = match v4l2_cameras().into_iter().next() {
+        Some((path, label)) => (Camera::Device(path.clone()), path, label),
+        None if portal::in_flatpak() => {
+            let (fd, mut cameras) = portal_cameras()?;
+            if cameras.is_empty() {
+                return Err("no camera was found".to_string());
+            }
+            let index = cameras.iter().position(|camera| Some(&*camera.id) == configured);
+            let camera = cameras.swap_remove(index.unwrap_or(0));
+            (Camera::Portal(fd, camera.source), camera.id, camera.label)
+        }
+        None if crate::utils::in_snap() => {
+            return Err("no camera was found, or it is not allowed yet: see Settings › Apps".to_string());
+        }
+        None => return Err("no camera was found".to_string()),
+    };
+    if let Some(missing) = configured.filter(|configured| *configured != id) {
+        log::warn!("camera: configured device {missing} is missing, using the first camera");
+    }
+    Ok((camera, format!("{id} ({label})")))
+}
+
+struct PortalCamera {
+    id: String,
+    label: String,
+    /// See [`Camera::Portal`].
+    source: String,
+}
+
+/// The cameras the desktop shares with the Flatpak, the preferred one first, and the connection
+/// they are on. Blocking.
+fn portal_cameras() -> Result<(OwnedFd, Vec<PortalCamera>), String> {
+    // GStreamer has a single one of these providers for the whole program.
+    static PROVIDER_IN_USE: Mutex<()> = Mutex::new(());
+    let _guard = PROVIDER_IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    ensure_gst_init()?;
+    let provider = gst::DeviceProviderFactory::by_name("pipewiredeviceprovider")
+        .ok_or("GStreamer's PipeWire plugin is not available")?;
+    let fd = portal::open_camera()?;
+    provider.set_property("fd", fd.as_raw_fd());
+    provider.start().map_err(|_| "the desktop's cameras could not be listed")?;
+    // The session manager may take a moment to show the cameras to a new connection.
+    let mut devices = provider.devices();
+    for _ in 0..40 {
+        if !devices.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        devices = provider.devices();
+    }
+    provider.stop();
+
+    let mut cameras: Vec<PortalCamera> = Vec::new();
+    for device in devices.iter().filter(|device| device.has_classes("Video/Source")) {
+        let property = |name| device.properties()?.get::<String>(name).ok();
+        let (Some(id), Some(Ok(serial))) =
+            (property("node.name"), property("object.serial").map(|serial| serial.parse::<u64>()))
+        else {
+            continue;
+        };
+        // The provider can list a camera twice.
+        if cameras.iter().any(|known| known.id == id) {
+            continue;
+        }
+        let caps = portal_camera_caps(&device.caps().unwrap_or_else(gst::Caps::new_empty));
+        // Copied frames, as for the screen share; and never the clock of a pipeline whose camera
+        // can go at any time.
+        let source = format!(
+            "target-object={serial} always-copy=true do-timestamp=true provide-clock=false ! {caps}"
+        );
+        cameras.push(PortalCamera { id, label: device.display_name().to_string(), source });
+    }
+    Ok((fd, cameras))
+}
+
+/// Which of the pictures a PipeWire camera `offered` to ask for: the one nearest to what is sent.
+/// It has to be one of them, because PipeWire does not look for another size or rate. After it any
+/// picture will do, for a camera that another program has already started with a different one.
+fn portal_camera_caps(offered: &gst::Caps) -> String {
+    let any = "video/x-raw";
+    let nearest = offered
+        .intersect(&gst::Caps::new_empty_simple(any))
+        .iter()
+        .filter_map(|picture| {
+            let mut picture = picture.to_owned();
+            for (field, wanted) in [("width", 640), ("height", 480)] {
+                if picture.has_field(field) {
+                    picture.fixate_field_nearest_int(field, wanted);
+                }
+            }
+            if picture.has_field("framerate") {
+                picture.fixate_field_nearest_fraction("framerate", gst::Fraction::new(30, 1));
+            }
+            picture.fixate();
+            let format = picture.get::<String>("format").ok()?;
+            let width = picture.get::<i32>("width").ok()?;
+            let height = picture.get::<i32>("height").ok()?;
+            // Not every camera lists a rate.
+            let rate = picture.get::<gst::Fraction>("framerate").ok();
+            let slow = rate.is_some_and(|rate| rate < gst::Fraction::new(24, 1));
+            let rate = rate.map_or_else(String::new, |rate| {
+                format!(",framerate={}/{}", rate.numer(), rate.denom())
+            });
+            let distance = (width - 640).abs() + (height - 480).abs();
+            let caps = format!("{any},format={format},width={width},height={height}{rate};{any}");
+            Some(((slow, distance), caps))
+        })
+        .min_by_key(|(score, _)| *score);
+    nearest.map_or_else(|| any.to_string(), |(_, caps)| caps)
+}
+
+/// The source for the camera `device` names, with a label for the logs (see [`choose_camera`]).
+/// A test picture only for the QA sandbox, which asks for it by name: nobody without a camera
+/// sends one.
 fn camera_source(device: Option<&str>, name: &str) -> Result<(gst::Element, String), String> {
-    let (path, label) = match device {
+    match device {
         Some("videotestsrc") => {
             let test = make_element("videotestsrc", name)?;
             test.set_property("is-live", true);
@@ -1434,23 +1593,52 @@ fn camera_source(device: Option<&str>, name: &str) -> Result<(gst::Element, Stri
             let bin = gst::parse::bin_from_description_with_name(busy, true, name).unwrap();
             return Ok((bin.upcast(), "busy".into()));
         }
-        Some(path) if Path::new(path).exists() => (path.to_string(), path.to_string()),
-        configured => {
-            if let Some(path) = configured {
-                log::warn!("call camera: configured device {path} is missing, using the first camera");
-            }
-            let first = CallEngine::enumerate_video_devices().into_iter().next();
-            let (path, label) = first.ok_or(match crate::utils::in_snap() {
-                true => "no camera was found, or it is not allowed yet: see Settings › Apps",
-                false => "no camera was found",
-            })?;
-            let label = format!("{path} ({label})");
-            (path, label)
+        // It does not even start, as a portal camera that another program holds.
+        #[cfg(test)]
+        Some("refuses") => {
+            let refuses = "fakesrc is-live=true fakesink name=call-camera-refuses state-error=ready-to-paused";
+            let bin = gst::parse::bin_from_description_with_name(refuses, true, name).unwrap();
+            return Ok((bin.upcast(), "refuses".into()));
+        }
+        _ => {}
+    }
+    let (camera, label) = choose_camera(device)?;
+    let source = match camera {
+        Camera::Device(path) => {
+            let source = make_element("v4l2src", name)?;
+            source.set_property("device", path);
+            source
+        }
+        Camera::Portal(fd, source) => {
+            // The chains behind it take 30 pictures a second, whatever this camera gives. PipeWire
+            // says nothing about a camera that was unplugged; the watchdog does, after five seconds.
+            // Known gap: it starts on the caller's thread. A media server that hangs holds that up for
+            // 30 s, as it does when the microphone starts.
+            let source = format!(
+                "pipewiresrc name={name}-pipewire fd={} {source} \
+                 ! watchdog name={name}-watchdog timeout=5000 ! videorate skip-to-first=true",
+                fd.as_raw_fd()
+            );
+            let source = gst::parse::bin_from_description_with_name(&source, true, name)
+                .map_err(|e| e.message().to_string())?;
+            // The connection stays open for as long as the source is there.
+            source.add_weak_ref_notify(move || drop(fd));
+            source.upcast()
         }
     };
-    let source = make_element("v4l2src", name)?;
-    source.set_property("device", path);
     Ok((source, label))
+}
+
+/// Why a camera that is there does not start.
+const CAMERA_REFUSED: &str = "another program may be using it";
+
+/// What the window says about a camera that failed.
+fn camera_failure(error: &glib::Error) -> String {
+    if error.matches(gst::StreamError::Failed) {
+        // GStreamer's own words: "Watchdog triggered", "Internal data stream error."
+        return "it sends no picture".to_string();
+    }
+    error.to_string()
 }
 
 /// Turns the RGBA frames an appsink hands over into textures on the GTK main thread and sends
@@ -1531,17 +1719,21 @@ impl CameraPreview {
                     if let Some(pipeline) = weak_pipeline.upgrade() {
                         let _ = pipeline.set_state(gst::State::Null);
                     }
-                    let _ = event_tx.try_send(EngineEvent::CameraFailed(err.error().to_string()));
+                    let _ = event_tx.try_send(EngineEvent::CameraFailed(camera_failure(&err.error())));
                     return glib::ControlFlow::Break;
                 }
                 glib::ControlFlow::Continue
             })
             .map_err(|e| format!("camera preview bus watch failed: {e}"))?;
+        // Before it starts: dropped after a refusal, it lets go of the camera.
+        let preview = Self { pipeline, _bus_watch: watch };
+        let pipeline = &preview.pipeline;
         pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|_| format!("could not start the camera ({label})"))?;
+            .set_state(gst::State::Ready)
+            .map_err(|_| format!("{label} could not be opened"))?;
+        pipeline.set_state(gst::State::Playing).map_err(|_| CAMERA_REFUSED)?;
         log::info!("call camera: preview from {label}");
-        Ok(Self { pipeline, _bus_watch: watch })
+        Ok(preview)
     }
 }
 
@@ -1552,6 +1744,8 @@ impl Drop for CameraPreview {
     }
 }
 
+/// Builds, adds and links the camera sender chain, returning its elements
+/// so the chain can be torn down when the camera is toggled off.
 fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
     let device = inner
         .video_device
@@ -1621,7 +1815,12 @@ fn build_camera(inner: &Arc<Inner>) -> Result<Vec<gst::Element>, String> {
         return Err(error);
     }
     offer_when_flowing(inner, &gate);
-    sync_all(&refs);
+    // The camera last, when all that takes its pictures runs. It can still refuse.
+    sync_all(&refs[1..]);
+    if elements[0].sync_state_with_parent().is_err() {
+        remove_sender(inner, elements);
+        return Err(CAMERA_REFUSED.to_string());
+    }
     configure_webrtc_transceivers(&inner.webrtcbin);
     *inner
         .camera_encoder
@@ -2565,33 +2764,16 @@ impl CallEngine {
         enumerate_pactl("sinks", "sinks")
     }
 
+    /// Blocking.
     pub(crate) fn enumerate_video_devices() -> Vec<(String, String)> {
-        let mut devices = Vec::new();
-        let Ok(entries) = std::fs::read_dir("/dev") else {
-            return devices;
-        };
-        let mut names: Vec<String> = entries
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| {
-                name.strip_prefix("video")
-                    .is_some_and(|suffix| suffix.chars().all(|c| c.is_ascii_digit()))
-            })
-            .collect();
-        // /dev/video2 before /dev/video10.
-        names.sort_by_key(|name| name[5..].parse::<u32>().unwrap_or(u32::MAX));
-        for name in names {
-            let path = format!("/dev/{name}");
-            // A camera also has metadata nodes; those give no picture.
-            if !is_video_capture_device(&path) {
-                continue;
+        let mut devices = v4l2_cameras();
+        if devices.is_empty() && portal::in_flatpak() {
+            match portal_cameras() {
+                Ok((_, cameras)) => {
+                    devices.extend(cameras.into_iter().map(|camera| (camera.id, camera.label)));
+                }
+                Err(error) => log::info!("camera: none to list: {error}"),
             }
-            let label = std::fs::read_to_string(format!("/sys/class/video4linux/{name}/name"))
-                .ok()
-                .map(|text| text.trim().to_string())
-                .filter(|text| !text.is_empty())
-                .unwrap_or_else(|| path.clone());
-            devices.push((path, label));
         }
         // Two capture nodes of one camera share its name: tell them apart by path.
         let labels: Vec<String> = devices.iter().map(|(_, label)| label.clone()).collect();
@@ -2905,9 +3087,29 @@ impl CallEngine {
             }
         }
 
-        pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|_| "failed to start the call media pipeline".to_string())?;
+        let change_to = |state| {
+            pipeline
+                .set_state(state)
+                .map_err(|_| "failed to start the call media pipeline".to_string())
+        };
+        // What fails here is the sound: a camera that cannot be opened is not in the pipeline.
+        change_to(gst::State::Ready)?;
+        if let Err(error) = change_to(gst::State::Playing) {
+            // The camera may have refused only now: the call goes on without it. It is left out of
+            // the start, and removed from the running call.
+            let camera = inner
+                .camera_elements
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .first()
+                .cloned();
+            camera.ok_or(error)?.set_locked_state(true);
+            let started = change_to(gst::State::Playing);
+            let _ = engine.set_camera_enabled(false);
+            started?;
+            log::warn!("call engine: the camera refused to start, continuing audio-only");
+            inner.send(EngineEvent::CameraFailed(CAMERA_REFUSED.to_string()));
+        }
         engine.set_audio_dsp(dsp);
 
         inner.send(EngineEvent::ConnectionState("Connecting ICE…".to_string()));
@@ -3080,10 +3282,19 @@ fn watch_bus(inner: &Arc<Inner>) {
             MessageView::Error(error)
                 if message.src().is_some_and(|src| src.name().starts_with("call-camera")) =>
             {
-                log::warn!("call camera: {} ({:?})", error.error(), error.debug());
-                // Not for what a camera says while it is switched off.
-                if bus_inner.camera_enabled.load(Ordering::SeqCst) {
-                    bus_inner.send(EngineEvent::CameraFailed(error.error().to_string()));
+                // One that refused to start or was exchanged can have left a message behind.
+                let in_use = message.src().is_some_and(|src| {
+                    let elements = bus_inner.camera_elements.lock();
+                    elements
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .iter()
+                        .any(|element| src == element || src.has_as_ancestor(element))
+                });
+                if in_use {
+                    log::warn!("call camera: {} ({:?})", error.error(), error.debug());
+                    bus_inner.send(EngineEvent::CameraFailed(camera_failure(&error.error())));
+                } else {
+                    log::info!("call camera: {} ({:?}), not in use", error.error(), error.debug());
                 }
                 glib::ControlFlow::Continue
             }
@@ -4258,7 +4469,7 @@ mod tests {
     #[test]
     fn a_camera_that_cannot_be_opened_leaves_the_sound_on() {
         gst::init().expect("gstreamer init");
-        if ["webrtcbin", "rtpopuspay", "opusenc", "v4l2src"]
+        if ["webrtcbin", "rtpopuspay", "opusenc", "v4l2src", "videotestsrc", "vp8enc"]
             .iter()
             .any(|name| gst::ElementFactory::find(name).is_none())
         {
@@ -4292,13 +4503,30 @@ mod tests {
                 let told = std::iter::from_fn(|| heard.try_recv().ok())
                     .any(|event| matches!(event, EngineEvent::ScreenShareFailed(_)));
                 assert!(told, "the window does not know that the screen share is off");
+
+                // What an exchanged camera still says is not about the new one.
+                engine.set_device_preferences(None, None, Some("videotestsrc".to_string()));
+                let camera = || engine.inner.camera_elements.lock().unwrap()[0].clone();
+                engine.set_camera_enabled(true).unwrap();
+                let old = camera();
+                engine.set_camera_enabled(false).unwrap();
+                engine.set_camera_enabled(true).unwrap();
+                for (source, counts) in [(old, false), (camera(), true)] {
+                    let error = gst::message::Error::builder(gst::ResourceError::NotFound, "gone");
+                    bus.post(error.src(&source).build()).unwrap();
+                    while glib::MainContext::ref_thread_default().iteration(false) {}
+                    let told = std::iter::from_fn(|| heard.try_recv().ok())
+                        .any(|event| matches!(event, EngineEvent::CameraFailed(_)));
+                    assert_eq!(told, counts);
+                }
                 engine.stop();
             })
             .unwrap();
     }
 
-    /// A camera that another program holds opens and then fails without a picture. The call may
-    /// not wait for that picture, and the window not freeze when the camera is switched off.
+    /// A camera that another program holds opens and then fails without a picture, or refuses to
+    /// start. The call may not wait for that picture nor end, and the window not freeze when the
+    /// camera is switched off.
     #[test]
     fn a_camera_without_a_picture_does_not_hold_up_the_call() {
         use std::time::{Duration, Instant};
@@ -4312,9 +4540,9 @@ mod tests {
             return;
         }
         let name = |name: &str| Some(name.to_string());
-        let start = move |group: bool, events| {
+        let start = move |group: bool, camera: &str, events| {
             let (audio_input_device, audio_output_device) = (name("audiotestsrc"), name("fakesink"));
-            let (video_device, dsp) = (name("busy"), AudioDspConfig::default());
+            let (video_device, dsp) = (name(camera), AudioDspConfig::default());
             if group {
                 return CallEngine::start_group(
                     GroupCallConfig {
@@ -4345,7 +4573,7 @@ mod tests {
             )
         };
         let (done, finished) = std::sync::mpsc::channel();
-        for group in [true, false] {
+        for (group, camera) in [(true, "busy"), (false, "busy"), (true, "refuses"), (false, "refuses")] {
             let done = done.clone();
             // A frozen call must fail the test, not hold it.
             std::thread::spawn(move || {
@@ -4353,10 +4581,10 @@ mod tests {
                 context
                     .with_thread_default(|| {
                         let (events, heard) = async_channel::unbounded();
-                        let engine = start(group, events).expect("the call starts");
+                        let engine = start(group, camera, events).expect("the call starts");
                         let until = Instant::now() + Duration::from_secs(10);
-                        let (mut failed, mut offered) = (false, false);
-                        while !(failed && offered) && Instant::now() < until {
+                        let (mut failed, mut offered, mut sound) = (false, false, false);
+                        while !(failed && offered && sound) && Instant::now() < until {
                             context.iteration(false);
                             match heard.try_recv() {
                                 Ok(EngineEvent::CameraFailed(_)) => {
@@ -4367,22 +4595,28 @@ mod tests {
                                     EngineEvent::LocalGroupJoinPayload { .. }
                                     | EngineEvent::LocalSignaling(_),
                                 ) => offered = true,
+                                Ok(EngineEvent::AudioLevels { .. }) => sound = true,
                                 Ok(_) => {}
                                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
                             }
                         }
+                        // Switched on once more, one that refuses says so at once.
+                        let refused = engine.set_camera_enabled(true).is_err();
                         engine.stop();
-                        let _ = done.send((group, failed, offered));
+                        let _ = done.send((group, camera, [failed, offered, sound], refused));
                     })
                     .unwrap();
             });
         }
-        for _ in 0..2 {
-            let (group, failed, offered) = finished
+        for _ in 0..4 {
+            let (group, camera, [failed, offered, sound], refused) = finished
                 .recv_timeout(Duration::from_secs(30))
                 .expect("the call hangs");
-            assert!(failed, "group={group}: the window does not know that the camera failed");
-            assert!(offered, "group={group}: the call never makes its offer");
+            let call = format!("group={group}, {camera}");
+            assert!(failed, "{call}: the window does not know that the camera failed");
+            assert!(offered, "{call}: the call never makes its offer");
+            assert!(sound, "{call}: the camera took the sound with it");
+            assert_eq!(refused, camera == "refuses", "{call}");
         }
     }
 
@@ -4420,6 +4654,34 @@ mod tests {
         if let Ok((source, _)) = camera_source(Some("/dev/no-such-camera"), "camera") {
             assert_eq!(source.factory().unwrap().name(), "v4l2src");
         }
+    }
+
+    #[test]
+    fn a_portal_camera_is_asked_for_one_of_its_own_pictures() {
+        gst::init().expect("gstreamer init");
+        let chosen = |offered: &str| portal_camera_caps(&offered.parse::<gst::Caps>().unwrap());
+        assert_eq!(
+            chosen(
+                "video/x-raw(memory:DMABuf),format=DMA_DRM,width=640,height=480,framerate=30/1;\
+                 image/jpeg,width=640,height=480,framerate=30/1;\
+                 video/x-raw,format=YUY2,width=320,height=180,framerate={1/1,30/1};\
+                 video/x-raw,format=YUY2,width=640,height=480,framerate={1/1,15/1,30/1,60/1}"
+            ),
+            "video/x-raw,format=YUY2,width=640,height=480,framerate=30/1;video/x-raw"
+        );
+        // Smaller, rather than a few pictures a second.
+        assert_eq!(
+            chosen(
+                "video/x-raw,format=YUY2,width=640,height=480,framerate=10/1;\
+                 video/x-raw,format=NV12,width=320,height=240,framerate=25/1"
+            ),
+            "video/x-raw,format=NV12,width=320,height=240,framerate=25/1;video/x-raw"
+        );
+        assert_eq!(
+            chosen("video/x-raw,format={NV12,YUY2},width=[320,1920,2],height=[240,1080,2]"),
+            "video/x-raw,format=NV12,width=640,height=480;video/x-raw"
+        );
+        assert_eq!(chosen("image/jpeg,width=640,height=480,framerate=30/1"), "video/x-raw");
     }
 
     #[test]

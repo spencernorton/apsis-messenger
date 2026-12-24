@@ -100,6 +100,8 @@ flatpak install norvitech com.norvitech.ApsisMessenger
 
 *Signed OSTree repository with automatic `flatpak update` support (bundles patched GTK 4.22.4 and TDLib 1.8.71 against GNOME 50 from Flathub). You can also download a standalone `.flatpak` bundle from [norvitech.com/apsis-messenger](https://norvitech.com/apsis-messenger/#install) or build locally from `packaging/flatpak/com.norvitech.ApsisMessenger.yml`.*
 
+*Your desktop asks once whether Apsis Messenger may use the camera, at your first video call or round video. On a desktop that does not share cameras with Flatpak apps, `flatpak override --user --device=all com.norvitech.ApsisMessenger` allows it.*
+
 ### Ubuntu App Store (Snap)
 
 ```bash

@@ -750,7 +750,12 @@ impl ChatActionBar {
         let cancelled_start = cancelled.clone();
         let target_start = target.clone();
         utils::spawn(clone!(#[weak(rename_to = obj)] self, #[weak] dialog, #[weak] status_label, #[weak] timer_label, #[weak] stop_btn, async move {
-            let started = gio::spawn_blocking(|| crate::media_probe::VideoNoteRecorder::start(None)).await;
+            let started = match crate::portal::ask_for_camera().await {
+                // Closed while the desktop asked: the camera stays off.
+                _ if cancelled_start.get() => return,
+                Ok(()) => gio::spawn_blocking(crate::media_probe::VideoNoteRecorder::start).await,
+                Err(error) => Ok(Err(error)),
+            };
             match started {
                 Ok(Ok(rec)) => {
                     // Cancelled while the camera was starting: dropping the recorder stops

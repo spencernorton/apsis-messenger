@@ -32,6 +32,7 @@ use crate::calls::engine::EngineEvent;
 use crate::calls::signaling;
 use crate::i18n::gettext_f;
 use crate::model;
+use crate::portal;
 use crate::strings;
 use crate::utils;
 
@@ -199,6 +200,8 @@ mod imp {
         pub(super) participants_dirty: Cell<bool>,
         /// The portal's screen picker is open.
         pub(super) screencast_pending: Cell<bool>,
+        /// The desktop's question about the camera is open.
+        pub(super) camera_pending: Cell<bool>,
     }
 
     // The engine and crypto handles intentionally do not print their
@@ -327,13 +330,14 @@ impl CallWindow {
         obj.init_common(session);
         obj.set_status(gettext("Calling…"));
         obj.present();
-        // You see yourself while it rings, as in Telegram's own apps.
-        if is_video {
-            obj.widgets().camera_button.set_active(true);
-        }
 
         let client_id = session.client_().id();
         utils::spawn(clone!(#[weak] obj, async move {
+            // Asked, where it has to be, before anybody's phone rings.
+            if is_video && obj.may_use_camera().await {
+                // You see yourself while it rings, as in Telegram's own apps.
+                obj.widgets().camera_button.set_active(true);
+            }
             // How the media may leave this machine is settled before anything is sent.
             let Some(call_route) = obj.choose_route(true).await else {
                 obj.finish_call(gettext("Call cancelled"));
@@ -1733,7 +1737,7 @@ impl CallWindow {
                     // Only now that the engine is in place: it says whether its camera runs, and
                     // no preview opens the camera a second time.
                     if self.widgets().camera_button.is_active() {
-                        self.on_camera_toggled(true);
+                        self.switch_camera(true);
                     } else {
                         self.widgets().camera_button.set_active(true);
                     }
@@ -1780,6 +1784,10 @@ impl CallWindow {
     /// call must not go ahead (refused, the user chose not to connect outside
     /// the proxy, or the Snap may not use the microphone); the reason has been shown.
     async fn choose_route(&self, wants_proxy_tunnel: bool) -> Option<route::CallRoute> {
+        if self.imp().state.borrow().ended {
+            // While the desktop asked about the camera.
+            return None;
+        }
         // A microphone that never opens would keep the call from connecting.
         if !crate::ui::helpers::allowed_by_snap(self, &["audio-record"]).await {
             return None;
@@ -2791,6 +2799,10 @@ impl CallWindow {
         }
         self.widgets().incoming_bar.set_visible(false);
         utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
+            // After a "no" the call is answered with the camera off.
+            if with_video {
+                obj.may_use_camera().await;
+            }
             // How the media may leave this machine is settled before the call is answered.
             let Some(call_route) = obj.choose_route(true).await else {
                 // Still ringing: the user can decline, or answer again.
@@ -3026,7 +3038,46 @@ impl CallWindow {
         });
     }
 
+    /// Whether the camera may be used, for which the desktop may have to ask. After a "no" the
+    /// call goes on without it.
+    async fn may_use_camera(&self) -> bool {
+        let Err(error) = portal::ask_for_camera().await else {
+            return true;
+        };
+        self.imp().state.borrow_mut().want_video = false;
+        self.toast(gettext_f(
+            "Could not start the camera: {error}",
+            &[("error", &error)],
+        ));
+        false
+    }
+
     fn on_camera_toggled(&self, enabled: bool) {
+        if !enabled || !portal::in_flatpak() {
+            self.switch_camera(enabled);
+            return;
+        }
+        if self.imp().camera_pending.replace(true) {
+            return;
+        }
+        utils::spawn(clone!(#[weak(rename_to = obj)] self, async move {
+            let allowed = obj.may_use_camera().await;
+            obj.imp().camera_pending.set(false);
+            if obj.imp().state.borrow().ended || !obj.widgets().camera_button.is_active() {
+                // The call ended, or the camera was switched off again, while the question was open.
+                return;
+            }
+            if allowed {
+                // The cameras can be listed only now.
+                obj.refresh_device_lists();
+                obj.switch_camera(true);
+            } else {
+                obj.widgets().camera_button.set_active(false);
+            }
+        }));
+    }
+
+    fn switch_camera(&self, enabled: bool) {
         let kind = self.imp().state.borrow().kind;
         match kind {
             CallKind::P2p => {
@@ -3156,7 +3207,7 @@ impl CallWindow {
                 }
                 Err(error) => {
                     obj.widgets().screen_button.set_active(false);
-                    if error != "cancelled" {
+                    if error != portal::CANCELLED {
                         obj.toast(gettext_f(
                             "Could not share the screen: {error}",
                             &[("error", &error)],

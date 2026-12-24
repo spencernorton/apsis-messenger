@@ -1,3 +1,14 @@
+apsis-messenger (0.30.2) resolute; urgency=medium
+
+  * Round videos: use the first camera when the chosen one is not connected,
+    as calls already did.
+  * Round videos: do not send a recording that broke off, for example because
+    the camera was unplugged.
+  * Flatpak: ask the desktop for the camera and for the login item, and record
+    round videos with the encoder that its runtime has.
+
+ -- Spencer Norton <apt@globalentry.systems>  Thu, 24 Dec 2026 14:00:00 -0700
+
 apsis-messenger (0.30.1) resolute; urgency=medium
 
   * Round videos: encode with openh264enc from gstreamer1.0-plugins-bad, which
